@@ -1,0 +1,63 @@
+name: macOS checks
+on: push
+permissions:
+  contents: read
+jobs:
+  mac:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { side: before, ref: 800d3b9e32d6ae1de7ea2809dd560bbbca47f962 }
+          - { side: gestures, ref: 8b7dd7a179bb11a23122ab4a6bae5371d7715c39 }
+          - { side: scroll-requests, ref: cb9152f6ab1aa31b3d1a17e1cf080467df91130d }
+    name: mac ${{ matrix.side }}
+    runs-on: macos-26-intel
+    timeout-minutes: 150
+    env:
+      FLAGS: -Xswiftc -Xfrontend -Xswiftc -disable-round-trip-debug-types
+      COVERED: 'LoomUITests\.(ControlYieldTests|MagnifyRotateGestureTests|ScrollGestureTests|PinchFollowsPointerGestureTests|PressGestureTests|DragThresholdTests|DragVelocityTests|LazyDragKeyTests|LongPressDelayTests|GestureBindingTests|PointerLockTests|PerViewDragThresholdTests|CollageDragTests|DragReflowTests|HitOffsetTests|LayoutDirectionTests|LazyAppearanceTests|RenderedTextFindTests|PointerTransformTests|LayerScrollTests|LayerScrollPhysicsTests|LayerScrollFrameRateTests|NavigationResumeTests|ScrollObserverFlushTests|StripWheelTests|PagerTests|InterfaceScaleTests|LazyRowResourceTests|AboveNativesInScrollTests|ScrollGestureVelocityModelTests|ScrollMomentumModelTests|ScrollRubberBandModelTests|AppKitTrackpadPipelineTests|HorizontalScrollViewTests|ScrollToTests|ScrollRevealGapTests|ScrollTargetsTests|ScrollBendTests|DocumentScrollStateTests|ChatHistoryScrollOwnerTests|HorizontalLoadMoreTests|EngineGapsFlowTests|SplitTests|VisibleRectHookTests|ListScrollTests|SwipeScrollWheelTests|NativeScrollFollowTests|AccessibilityScrollAreas)/'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.ref }}
+      - run: |
+          git log --oneline -1 | cat
+          sudo xcode-select --switch /Applications/Xcode_26.2.app
+          swift --version; sw_vers; sysctl -n hw.ncpu; mkdir -p out
+      - name: Build
+        run: |
+          swift build --build-tests $FLAGS > out/build.txt 2>&1 || { grep -E "error:" out/build.txt | sort -u | head -60; tail -30 out/build.txt; exit 1; }
+          tail -3 out/build.txt
+          grep -nE "warning: .*|error: .*" out/build.txt | grep -E "Mac/|Portable/|PointerLock.swift" | sort -u | head -20 || true
+      - name: Portable tests on macOS
+        if: matrix.side != 'before'
+        run: |
+          swift test --skip-build $FLAGS --filter 'LoomUIPortableTests' > out/portable.txt 2>&1 || { grep -E "error:|failed" out/portable.txt | head -40; exit 1; }
+          grep Executed out/portable.txt
+      - name: Covered tests
+        run: |
+          swift test --skip-build $FLAGS --filter "$COVERED" > out/covered.txt 2>&1 || true
+          grep -E "^Test Case .*(passed|failed)" out/covered.txt | sed -E "s/ \([0-9.]+ seconds\)\.?//" | sort > out/covered-results.txt
+          grep -cE "passed$|passed\.$" out/covered-results.txt || true
+          grep "failed" out/covered-results.txt | head -60 || true
+          grep -E "Executed" out/covered.txt | tail -2 || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: covered-${{ matrix.side }}
+          path: out
+      - name: Every interface test
+        continue-on-error: true
+        timeout-minutes: 60
+        run: |
+          swift test --skip-build $FLAGS --filter 'LoomUITests\.' > out/all.txt 2>&1 || true
+          grep -E "^Test Case .*(passed|failed)" out/all.txt | sed -E "s/ \([0-9.]+ seconds\)\.?//" | sort > out/all-results.txt
+          grep -c "passed" out/all-results.txt || true
+          grep "failed" out/all-results.txt | head -100 || true
+          grep -E "Executed" out/all.txt | tail -2 || true
+          tail -5 out/all.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: results-${{ matrix.side }}
+          path: out
