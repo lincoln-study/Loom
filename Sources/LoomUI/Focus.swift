@@ -146,7 +146,7 @@ extension LoomView {
         let frame = absoluteFrame(e)
         var ring = frame.insetBy(dx: -3, dy: -3)
         let radius = max(4, min(e.style.cornerRadius + 3, ring.height / 2))
-        var visible = isAttached(e) && !sequence(first: e, next: { $0.parent }).contains { $0.style.hidden }
+        var visible = LoomLazyAnchor.isAttached(e, in: runtime) && !sequence(first: e, next: { $0.parent }).contains { $0.style.hidden }
         var current = e.layoutParent
         while visible, let ancestor = current {
             if ancestor.kind.isScroll {
