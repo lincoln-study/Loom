@@ -1,0 +1,29 @@
+name: Check
+on: push
+permissions:
+  contents: read
+jobs:
+  suite:
+    name: Every test ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: before, back: 2 }
+          - { name: after, back: 1 }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+      - run: curl --fail --silent --show-error --location --compressed https://www.swift.org/keys/all-keys.asc | gpg --batch --import -
+      - uses: swift-actions/setup-swift@v3
+        with:
+          swift-version: '6.2.3'
+      - run: |
+          git checkout -q HEAD~${{ matrix.back }}
+          git log --oneline -1 | cat
+          swift test --filter 'LoomTests|Loom3DPhysicsTests' > all.txt 2>&1 || true
+          grep -E "error:|atal" all.txt | cut -c1-300 | head -40; grep Executed all.txt | tail -1
+
