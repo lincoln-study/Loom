@@ -100,6 +100,38 @@ final class FieldTests: XCTestCase {
         XCTAssertEqual(screen.accessNodes().first(where: \.focused)?.label, "Middle")
     }
 
+    private func checkTabShowsItsField(_ source: String, from first: String, _ steps: [(modifiers: UInt32, label: String)]) throws {
+        let size = CGSize(width: 200, height: 100), window = CGRect(origin: .zero, size: size)
+        let screen = try Screen(document: LoomCompiler.compile(source), title: "", size: size, state: [:])
+        screen.frame(size, scale: 1, time: 0)
+        XCTAssertTrue(screen.focus(on: first))
+        for (index, step) in steps.enumerated() {
+            screen.key("tab", modifiers: step.modifiers)
+            screen.frame(size, scale: 1, time: Double(index + 1))
+            let field = try XCTUnwrap(screen.accessNodes().first(where: \.focused))
+            XCTAssertEqual(field.label, step.label)
+            XCTAssertTrue(window.contains(field.frame), "\(field.label) is at \(field.frame)")
+        }
+    }
+
+    func testTabScrollsTheFormToItsField() throws {
+        try checkTabShowsItsField("""
+        ScrollView { VStack(spacing: 0) {
+            TextField("First").id("first")
+            Rect().frame(width: 200, height: 500)
+            TextField("Last").id("last")
+        } }
+        """, from: "first", [(0, "Last"), (0, "First"), (1, "Last")])
+    }
+
+    func testTabScrollsAListToARowThatWasNotShown() throws {
+        try checkTabShowsItsField("""
+        ScrollView { List(spacing: 0) { for row in range(60) key row {
+            VStack(spacing: 0) { Rect().frame(width: 200, height: 20 + 9 * (row % 7)); TextField("Field \\(row)").id("field\\(row)") }
+        } } }
+        """, from: "field0", [(0, "Field 1"), (0, "Field 2"), (1, "Field 1"), (1, "Field 0"), (1, "Field 59"), (0, "Field 0")])
+    }
+
     func testFocusLeavesAnInactiveAlternative() throws {
         let document = try LoomCompiler.compile("""
         ViewThatFits {

@@ -41,6 +41,7 @@ final class Screen: LoomRuntimeDelegate {
     private let tooltips: Tooltips
     private static var sessions: UInt32 = 0
     private var scrollRouter = ScrollRouter()
+    private weak var tabTarget: Element?
     private var shown = false
     struct Described: Hashable { let id: UInt64, part: UInt32 }
     var described: [Described: Access.Node] = [:]
@@ -171,6 +172,10 @@ final class Screen: LoomRuntimeDelegate {
         let rowGeneration = session.rowGeneration
         session.keptElements = [painter.field?.element, painter.selection?.element, pinched, painter.pressed, drag, gesture?.element, hoverTarget].compactMap { $0 } + dropTargets
         var root = session.layout(in: size)
+        if let e = tabTarget {
+            tabTarget = nil
+            for _ in 0..<3 where reveal(e) { root = session.layout(in: size) }
+        }
         for _ in 0..<4 {
             let appeared = session.runAppearanceHandlers(), measured = measure()
             guard appeared || measured else { break }
@@ -1418,7 +1423,9 @@ final class Screen: LoomRuntimeDelegate {
         forEachVisibleField(forTab: true) { if !$0.style.disabled { fields.append($0) } }
         guard !fields.isEmpty else { return }
         let at = fields.firstIndex { $0 === painter.field?.element }
-        focus(fields[((at ?? (back ? 0 : -1)) + (back ? -1 : 1) + fields.count) % fields.count])
+        let next = fields[((at ?? (back ? 0 : -1)) + (back ? -1 : 1) + fields.count) % fields.count]
+        focus(next)
+        tabTarget = next
         if selectAll, let field = painter.field { edited(field) { $0.select(0..<$0.length) } }
     }
 
@@ -1436,7 +1443,7 @@ final class Screen: LoomRuntimeDelegate {
         let e = node.element, s = e.style
         guard e.parent != nil || e === runtime.root, !s.hidden, !isBusy(e) else { return }
         loom_host_redraw()
-        if action == .reveal { return reveal(e) }
+        if action == .reveal { return _ = reveal(e) }
         if let link = node.link, action == .press {
             guard node.enabled, !s.disabled else { return }
             return open(e, link)
@@ -1482,11 +1489,12 @@ final class Screen: LoomRuntimeDelegate {
         }
     }
 
-    private func reveal(_ e: Element) {
-        var parent = e.parent
+    private func reveal(_ e: Element) -> Bool {
+        var parent = e.parent, moved = false
         while let scroll = parent {
             defer { parent = scroll.parent }
             guard scroll.kind.isScroll else { continue }
+            let offset = scroll.scrollOffset
             let frame = window(e).bounds(CGRect(origin: .zero, size: e.frame.size)), port = window(scroll).bounds(CGRect(origin: .zero, size: scroll.frame.size))
             func step(_ low: CGFloat, _ high: CGFloat, _ from: CGFloat, _ to: CGFloat) -> CGFloat { low < from ? low - from : high > to ? min(high - to, low - from) : 0 }
             if scroll.kind == .hscroll {
@@ -1495,7 +1503,9 @@ final class Screen: LoomRuntimeDelegate {
                 scroll.scrollOffset.y = max(0, min(scroll.maxScrollOffset, scroll.scrollOffset.y + step(frame.minY, frame.maxY, port.minY, port.maxY)))
                 scroll.sticksToBottom = scroll.scrollOffset.y >= scroll.maxScrollOffset - 0.5
             }
+            moved = moved || scroll.scrollOffset != offset
         }
+        return moved
     }
 
     private func page(_ name: String) {
