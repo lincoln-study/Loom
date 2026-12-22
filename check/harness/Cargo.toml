@@ -1,0 +1,12 @@
+[package]
+name = "harness"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+android-activity = { path = "stub" }
+jni = "0.22"
+log = "0.4"
+safer-ffi = { version = "0.1", default-features = false, features = ["std"] }
+
+[workspace]
