@@ -1,0 +1,41 @@
+name: Portable interface checks
+on: push
+permissions:
+  contents: read
+jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { side: after, ref: 85a6d4c194eb830710cbdabced56afe5b7a94183 }
+          - { side: before, ref: 25ecdfd6e1e9d25e315ff46fc464edc8cc91c5b6 }
+    name: linux ${{ matrix.side }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.ref }}
+      - run: curl --fail --silent --show-error --location --compressed https://www.swift.org/keys/all-keys.asc | gpg --batch --import -
+      - uses: swift-actions/setup-swift@v3
+        with:
+          swift-version: '6.2.3'
+      - name: Build
+        run: |
+          git log --oneline -1 | cat
+          swift build --build-tests > build.txt 2>&1 || { grep -E "error:" build.txt | sort -u | head -40; tail -30 build.txt; exit 1; }
+          tail -2 build.txt
+      - name: All LoomTests and Loom3DPhysicsTests
+        run: |
+          tests=$(swift build --build-tests --show-bin-path)/LoomPackageTests.xctest
+          "$tests" --list-tests | grep -E '^(LoomTests|Loom3DPhysicsTests)\.' | cut -d/ -f1 | sort -u > classes.txt
+          wc -l < classes.txt
+          status=0
+          "$tests" "$(paste -sd, classes.txt)" > all.txt 2>&1 || status=$?
+          echo "exit status $status"
+          grep -E "error:" all.txt | cut -c1-300 | head -60 || true
+          grep -E "^Test Case .*failed" all.txt | head -60 || true
+          grep -E "Executed" all.txt | tail -1
+          grep -E "Test Case 'PointerGestureTests.*passed" all.txt || true
+          exit $status
