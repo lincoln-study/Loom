@@ -148,6 +148,58 @@ final class FieldEditModelTests: XCTestCase {
         XCTAssertEqual(multi.utf16Selection, LoomUTF16Range(start: 11, end: 11))
     }
 
+    func testCompositionStaysWholeOverTheLimitUntilCommit() {
+        var editor = LoomFieldEditor(text: "ab", limit: 3, sessionID: 1)
+        XCTAssertFalse(editor.setComposingText("zhong", newCursorPosition: 1, session: 1).committed)
+        XCTAssertEqual(editor.text, "abzhong")
+        XCTAssertEqual(editor.markedText, "zhong")
+        XCTAssertEqual(editor.utf16Selection, LoomUTF16Range(start: 7, end: 7))
+
+        XCTAssertTrue(editor.commitText("中", newCursorPosition: 1, session: 1).committed)
+        XCTAssertEqual(editor.text, "ab中")
+        XCTAssertNil(editor.marked)
+        XCTAssertEqual(editor.utf16Selection, LoomUTF16Range(start: 3, end: 3))
+        XCTAssertEqual(editor.edit.undoDepth, 1)
+        editor.revert()
+        XCTAssertEqual(editor.text, "ab")
+    }
+
+    func testFinishingAtCapacityTrimsTheCompositionWithoutHistory() {
+        var editor = LoomFieldEditor(text: "a", limit: 1, sessionID: 1)
+        editor.setComposingText("ni", newCursorPosition: 1, session: 1)
+        XCTAssertEqual(editor.text, "ani")
+        XCTAssertEqual(editor.utf16Marked, LoomUTF16Range(start: 1, end: 3))
+
+        XCTAssertTrue(editor.finishComposingText(session: 1).committed)
+        XCTAssertEqual(editor.text, "a")
+        XCTAssertNil(editor.marked)
+        XCTAssertEqual(editor.utf16Selection, LoomUTF16Range(start: 1, end: 1))
+        XCTAssertFalse(editor.edit.revertible)
+    }
+
+    func testMovingTheCompositionTrimsTheTextItLeaves() {
+        var editor = LoomFieldEditor(text: "abcd", limit: 5, sessionID: 1)
+        editor.setSelection(utf16Start: 2, utf16End: 2, session: 1)
+        editor.setComposingText("zhong", newCursorPosition: 1, session: 1)
+        editor.setComposingRegion(utf16Start: 0, utf16End: 7, session: 1)
+        XCTAssertEqual(editor.text, "abzhongcd")
+        XCTAssertEqual(editor.markedText, "abzhong")
+
+        editor.setComposingRegion(utf16Start: 7, utf16End: 9, session: 1)
+        XCTAssertEqual(editor.text, "abzcd")
+        XCTAssertEqual(editor.markedText, "cd")
+        XCTAssertEqual(editor.utf16Selection, LoomUTF16Range(start: 3, end: 3))
+    }
+
+    func testReplacementKeepsItsTargetWhenTheCompositionIsTrimmed() {
+        var editor = LoomFieldEditor(text: "abcd", limit: 5, sessionID: 1)
+        editor.setSelection(utf16Start: 2, utf16End: 2, session: 1)
+        editor.setComposingText("zhong", newCursorPosition: 1, session: 1)
+        editor.replaceText(utf16Start: 7, utf16End: 9, text: "x", newCursorPosition: 1, session: 1)
+        XCTAssertEqual(editor.text, "abzx")
+        XCTAssertEqual(editor.utf16Selection, LoomUTF16Range(start: 4, end: 4))
+    }
+
     func testFilteredIMEInputPreservesSelectionUntilExplicitDeletion() {
         var editor = LoomFieldEditor(text: "hello world", sessionID: 1)
         editor.setSelection(utf16Start: 11, utf16End: 6, session: 1)
