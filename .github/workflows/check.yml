@@ -1,0 +1,94 @@
+name: Check
+on: push
+permissions:
+  contents: read
+jobs:
+  mutate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ed2fb958c1b3df280269ab3362c5e5258f9c6b00
+      - run: curl --fail --silent --show-error --location --compressed https://www.swift.org/keys/all-keys.asc | gpg --batch --import -
+      - uses: swift-actions/setup-swift@v3
+        with:
+          swift-version: '6.2.3'
+      - name: Every test that CI runs, in two halves
+        run: |
+          code=0
+          swift build --build-tests > build.txt 2>&1 || { grep "error:" build.txt | sort -u | head -40; tail -20 build.txt; exit 1; }
+          tail -2 build.txt
+          for half in 'LoomTests\.[A-M]' 'LoomTests\.[N-Z]|Loom3DPhysicsTests'; do
+            swift test --skip-build --filter "$half" > half.txt 2>&1 || code=1
+            echo "== $half"
+            grep -E "error:|Test Case.*failed" half.txt | cut -c1-300 | head -60 || true
+            grep -E "Executed" half.txt | tail -1 || tail -20 half.txt
+          done
+          exit $code
+      - name: Break the logic and see the tests fail
+        if: always()
+        run: |
+          sed -i -E 's/^( +package\.targets\.append\(\.testTarget\(name: "LoomTests", dependencies: \[[^]]*\])\)\)/\1, sources: ["PointerLockRoutingTests.swift", "PointerGestureTests.swift", "GestureSurface.swift", "FixedMeasurer.swift"]))/' Package.swift
+          sed -i -E 's/ \|\| \$0\.name == "LoomUIPortableTests"//' Package.swift
+          git diff Package.swift | cat
+          cat > /tmp/mutate.py <<'SCRIPT'
+          import re, subprocess, sys
+
+          LOCK = "Sources/LoomCore/PointerLock.swift"
+          GESTURE = "Sources/LoomCore/Gesture.swift"
+          CASES = [
+              ("moves of one frame are not summed", LOCK, "            lock.dx += dx\n", "            lock.dx = dx\n"),
+              ("delivered moves are delivered again", LOCK, "        lock.dx = 0\n        lock.dy = 0\n", ""),
+              ("a click in another window locks", LOCK, "let window = pointerWindow, inWindow, window.isKeyWindow", "let window = pointerWindow, window.isKeyWindow"),
+              ("an inactive app locks", LOCK, "window.isKeyWindow, allowsPointerLock, playbackActive,", "window.isKeyWindow, playbackActive,"),
+              ("a view that is not focused locks", LOCK, "        guard window.focusTarget === self else { return }\n", ""),
+              ("the control above does not win the click", LOCK, "        if controlAbove(e, at: p, scrollOnly: false) { return nil }\n", ""),
+              ("a paused view keeps the lock", LOCK, "              playbackActive, !isHiddenOrHasHiddenAncestor, visibleRect.contains(lock.point)", "              !isHiddenOrHasHiddenAncestor, visibleRect.contains(lock.point)"),
+              ("another window keeps the lock", LOCK, "window === lock.window, ", ""),
+              ("two views hold the lock", LOCK, "        LoomPointerLock.owner?.endPointerLock()\n", ""),
+              ("a shortcut keeps the lock", LOCK, "if escape || modifiers.contains(.command)", "if escape"),
+              ("captured scrolls go under the pointer", LOCK, "let p = pointerLockState?.point ?? scroll.location", "let p = scroll.location"),
+              ("captured pinches go under the pointer", LOCK, "let p = pointerLockState?.point ?? pinch.location", "let p = pinch.location"),
+              ("rotate is taken where only magnify is handled", LOCK, "{ $0.style.onRotate != nil && !$0.style.disabled }", "{ $0.style.onMagnify != nil && !$0.style.disabled }"),
+              ("a dropped lock unlocks on its own thread", LOCK, "        DispatchQueue.main.async {\n", "        do {\n"),
+              ("the hint can be wider than the view", LOCK, "min(width - 16, ceil(text.width) + 24)", "ceil(text.width) + 24"),
+              ("a swipe of 50 points counts", GESTURE, "abs(distance) > 50", "abs(distance) >= 50"),
+              ("a swipe ignores right to left", GESTURE, "(distance > 0) != e.rightToLeft ? -1 : 1", "distance > 0 ? -1 : 1"),
+              ("a scroll that turns vertical is still a swipe", GESTURE, "if gestures.swipeDeltaX == 0, abs(dy) > abs(dx) {", "if gestures.swipeDeltaX == 0, abs(dy) > abs(dx) + 1000 {"),
+          ]
+
+          def run():
+              r = subprocess.run(["swift", "test", "--filter", r"LoomTests\.PointerLockRoutingTests/"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+              return r.returncode, r.stdout
+
+          code, out = run()
+          m = re.findall(r"Executed (\d+) tests?, with (\d+) failure", out)
+          print("unchanged:", "exit", code, m[-1] if m else out[-1500:], flush=True)
+          if code != 0:
+              print("\n".join(l for l in out.splitlines() if "error:" in l)[:4000])
+              sys.exit(1)
+          bad = 0
+          for name, path, old, new in CASES:
+              source = open(path, encoding="utf-8").read()
+              if source.count(old) != 1:
+                  print("NOT APPLIED:", name, source.count(old), flush=True)
+                  bad += 1
+                  continue
+              open(path, "w", encoding="utf-8").write(source.replace(old, new))
+              code, out = run()
+              open(path, "w", encoding="utf-8").write(source)
+              m = re.findall(r"Executed (\d+) tests?, with (\d+) failure", out)
+              failed = sorted(set(re.findall(r"error: PointerLockRoutingTests\.(\w+)", out)))
+              if not m:
+                  print("DID NOT BUILD OR CRASHED:", name, "|", " / ".join(l for l in out.splitlines() if "error" in l)[:400], flush=True)
+                  bad += 1
+              elif code == 0:
+                  print("SURVIVED:", name, flush=True)
+                  bad += 1
+              else:
+                  print("caught:", name, "->", ", ".join(failed), flush=True)
+          print("cases", len(CASES), "not caught", bad)
+          sys.exit(1 if bad else 0)
+          SCRIPT
+          python3 /tmp/mutate.py
