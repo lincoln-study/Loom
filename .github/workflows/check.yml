@@ -1,0 +1,125 @@
+name: Portable interface checks
+on: push
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: d68d904238fb1dd211244d93fe8c4df9232b5f21
+          fetch-depth: 20
+      - run: curl --fail --silent --show-error --location --compressed https://www.swift.org/keys/all-keys.asc | gpg --batch --import -
+      - uses: swift-actions/setup-swift@v3
+        with:
+          swift-version: '6.2.3'
+      - name: New tests
+        run: |
+          set -o pipefail
+          swift test --filter 'LoomTests\.(PointerGestureTests|UnsafeInventoryTests)/' > new.txt 2>&1 || { grep -E "error:|warning: unre|failed" new.txt | sort -u | head -80; tail -30 new.txt; exit 1; }
+          grep -E "Test Case.*passed|Executed" new.txt
+          grep -nE "unhandled|(Gesture|GestureHost|GestureRouting|PointerEvents|PointerGestureTests)\.swift.*warning" new.txt | sort -u || true
+      - name: Imports of the shared files
+        run: |
+          for f in $(echo 'Gesture|GestureHost|GestureRouting|PointerEvents' | tr '|' ' '); do
+            grep -Hn "^import" Sources/LoomCore/$f.swift
+            if grep -nE "^(@[a-z_]+ )?import (AppKit|Cocoa|UIKit|QuartzCore|CoreGraphics|CoreText|CoreAnimation|Metal|ImageIO)|canImport|os\(macOS\)|NSView|NSEvent|CALayer" Sources/LoomCore/$f.swift; then exit 1; fi
+          done
+      - name: Unsafe code check
+        run: git diff --unified=0 25bdb7cbfc8ebbe4605f333c8f7516c8a9060312 HEAD -- Sources Tests | scripts/unsafe-diff.sh -
+      - name: Every test that CI runs
+        run: |
+          swift test --filter 'LoomTests|Loom3DPhysicsTests' > all.txt 2>&1 || { grep -E "error:|failed" all.txt | tail -60; exit 1; }
+          grep -E "Executed" all.txt
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: d68d904238fb1dd211244d93fe8c4df9232b5f21
+      - uses: compnerd/gha-setup-swift@main
+        with:
+          swift-version: swift-6.2.3-release
+          swift-build: 6.2.3-RELEASE
+      - name: New tests
+        shell: bash
+        run: |
+          export MSYS2_ARG_CONV_EXCL=/STACK:
+          swift test -Xlinker /STACK:8388608 --filter 'LoomTests\.(PointerGestureTests)/' > new.txt 2>&1 || { grep -E "error:|failed" new.txt | sort -u | head -80; tail -30 new.txt; exit 1; }
+          grep -E "Test Case.*passed|Executed" new.txt
+          grep -nE "unhandled" new.txt || true
+
+  mac:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { side: before, ref: 25bdb7cbfc8ebbe4605f333c8f7516c8a9060312 }
+          - { side: after, ref: d68d904238fb1dd211244d93fe8c4df9232b5f21 }
+    name: mac ${{ matrix.side }}
+    runs-on: macos-26-intel
+    timeout-minutes: 150
+    env:
+      FLAGS: -Xswiftc -Xfrontend -Xswiftc -disable-round-trip-debug-types
+      COVERED: 'LoomUITests\.(ControlYieldTests|MagnifyRotateGestureTests|ScrollGestureTests|PinchFollowsPointerGestureTests|PressGestureTests|DragThresholdTests|DragVelocityTests|LazyDragKeyTests|LongPressDelayTests|GestureBindingTests|PointerLockTests|PerViewDragThresholdTests|CollageDragTests|DragReflowTests|HitOffsetTests|LayoutDirectionTests|LazyAppearanceTests|RenderedTextFindTests|PointerTransformTests|LayerScrollTests|LayerScrollPhysicsTests|LayerScrollFrameRateTests|NavigationResumeTests|ScrollObserverFlushTests|StripWheelTests|PagerTests|InterfaceScaleTests|LazyRowResourceTests|AboveNativesInScrollTests|ScrollGestureVelocityModelTests|ScrollMomentumModelTests|ScrollRubberBandModelTests|AppKitTrackpadPipelineTests|HorizontalScrollViewTests|ScrollToTests|ScrollRevealGapTests|ScrollTargetsTests|ScrollBendTests|DocumentScrollStateTests|ChatHistoryScrollOwnerTests|HorizontalLoadMoreTests|EngineGapsFlowTests|SplitTests|VisibleRectHookTests|ListScrollTests|SwipeScrollWheelTests|NativeScrollFollowTests|AccessibilityScrollAreas)/'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.ref }}
+      - run: |
+          git log --oneline -1 | cat
+          sudo xcode-select --switch /Applications/Xcode_26.2.app
+          swift --version; sw_vers; sysctl -n hw.ncpu; mkdir -p out
+      - name: Keep only the interface tests
+        run: |
+          sources=$(for t in $(echo 'PointerGestureTests|GestureSurface|FixedMeasurer' | tr '|' ' '); do [ -f Tests/LoomTests/$t.swift ] && printf '"%s.swift", ' $t; done | sed 's/, $//')
+          if [ '${{ matrix.side }}' != before ]; then
+            sed -i '' -E "s/^( +\.testTarget\(name: \"LoomTests\", dependencies: \[[^]]*\])\),/\1, sources: [$sources]),/" Package.swift
+            sed -i '' -E '/^ +\.testTarget\(name: "Loom(UI)?Tests"/!{/^ +\.testTarget\(/d;}' Package.swift
+          else
+            sed -i '' -E '/^ +\.testTarget\(name: "LoomUITests"/!{/^ +\.testTarget\(/d;}' Package.swift
+          fi
+          rm Tests/LoomUITests/ImagePixelsTests.swift
+          grep -n "testTarget" Package.swift
+      - name: Build
+        run: |
+          swift build --product LoomPackageTests $FLAGS > out/build.txt 2>&1 || {
+            if grep -q "no product named" out/build.txt; then swift build --build-tests $FLAGS > out/build.txt 2>&1; else false; fi
+          } || { grep -E "error:" out/build.txt | sort -u | head -60; tail -30 out/build.txt; exit 1; }
+          tail -3 out/build.txt
+          grep -nE "warning: .*|error: .*" out/build.txt | grep -E "(Gesture|GestureHost|GestureRouting|PointerEvents|PointerLock|PointerLockBinding|CaptureHintPill|GestureBinding|LazyGestureAnchor|LoomView|KeyRouting)\.swift" | sort -u | head -20 || true
+      - name: Shared tests on macOS
+        if: matrix.side != 'before'
+        run: |
+          swift test --skip-build $FLAGS --filter 'LoomTests\.(PointerGestureTests)/' > out/portable.txt 2>&1 || { grep -E "error:|failed" out/portable.txt | head -40; exit 1; }
+          grep Executed out/portable.txt
+      - name: Covered tests
+        run: |
+          swift test --skip-build $FLAGS --filter "$COVERED" > out/covered.txt 2>&1 || true
+          grep -E "^Test Case .*(passed|failed)" out/covered.txt | sed -E "s/ \([0-9.]+ seconds\)\.?//" | sort > out/covered-results.txt
+          grep -cE "passed$|passed\.$" out/covered-results.txt || true
+          grep "failed" out/covered-results.txt | head -60 || true
+          grep -E "Executed" out/covered.txt | tail -2 || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: covered-${{ matrix.side }}
+          path: out
+      - name: Every interface test
+        continue-on-error: true
+        timeout-minutes: 60
+        run: |
+          swift test --skip-build $FLAGS --filter 'LoomUITests\.' > out/all.txt 2>&1 || true
+          grep -E "^Test Case .*(passed|failed)" out/all.txt | sed -E "s/ \([0-9.]+ seconds\)\.?//" | sort > out/all-results.txt
+          grep -c "passed" out/all-results.txt || true
+          grep "failed" out/all-results.txt | head -100 || true
+          grep -E "Executed" out/all.txt | tail -2 || true
+          tail -5 out/all.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: results-${{ matrix.side }}
+          path: out
