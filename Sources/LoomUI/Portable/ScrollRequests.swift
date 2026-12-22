@@ -1,4 +1,4 @@
-import AppKit
+import Foundation
 import LoomCore
 
 struct LoomScrollRequest {
@@ -14,35 +14,52 @@ struct LoomScrollRequest {
     let animated: Bool
 }
 
-extension LoomView {
-    static let installScrollLibrary: Void = {
+protocol LoomScrollHost: LoomRuntimeDelegate {
+    var runtime: LoomRuntime { get }
+    var layoutEngine: LayoutEngine { get }
+    var scrollRequests: [LoomScrollRequest] { get set }
+
+    func element(id: String) -> Element?
+    func absoluteFrame(_ e: Element) -> CGRect
+    func visualScrollOffset(of e: Element) -> CGPoint
+    func updateNow()
+    func layOutHeldChanges()
+    func cancelReveal(of scroll: Element)
+    func scroll(_ e: Element, byX dx: CGFloat)
+    func scrollVertically(_ e: Element, to offset: CGFloat, animated: Bool)
+}
+
+extension LoomScrollRequest {
+    static func installActions() {
         LoomStandardLibrary.pluginActions["scroll.to"] = { args, call in
-            guard let view = call.origin as? LoomView, let id = args.first?.asString else { return }
+            guard let host = call.origin as? LoomScrollHost, let id = args.first?.asString else { return }
             let anchor = args.count > 1 ? args[1].asString ?? "" : ""
             let animated = args.count > 2 ? args[2].isTruthy : true
             let offset = args.count > 3 ? args[3].asDouble ?? 0 : 0
-            view.requestScroll(LoomScrollRequest(id: id, target: .anchor(anchor, offset: offset.isFinite ? CGFloat(offset) : 0), animated: animated))
+            host.requestScroll(LoomScrollRequest(id: id, target: .anchor(anchor, offset: offset.isFinite ? CGFloat(offset) : 0), animated: animated))
         }
         LoomStandardLibrary.pluginActions["scroll.by"] = { args, call in
-            guard let view = call.origin as? LoomView, let id = args.first?.asString else { return }
+            guard let host = call.origin as? LoomScrollHost, let id = args.first?.asString else { return }
             guard args.count > 1, let delta = args[1].asDouble, delta.isFinite else { return }
             let animated = args.count > 2 ? args[2].isTruthy : true
-            view.requestScroll(LoomScrollRequest(id: id, target: .by(CGFloat(delta)), animated: animated))
+            host.requestScroll(LoomScrollRequest(id: id, target: .by(CGFloat(delta)), animated: animated))
         }
         LoomStandardLibrary.pluginActions["scroll.toOffset"] = { args, call in
-            guard let view = call.origin as? LoomView, let id = args.first?.asString else { return }
+            guard let host = call.origin as? LoomScrollHost, let id = args.first?.asString else { return }
             guard args.count > 1, let offset = args[1].asDouble, offset.isFinite else { return }
             let animated = args.count > 2 ? args[2].isTruthy : true
-            view.requestScroll(LoomScrollRequest(id: id, target: .offset(CGFloat(offset)), animated: animated))
+            host.requestScroll(LoomScrollRequest(id: id, target: .offset(CGFloat(offset)), animated: animated))
         }
         LoomStandardLibrary.pluginActions["scroll.reveal"] = { args, call in
-            guard let view = call.origin as? LoomView, let id = args.first?.asString else { return }
+            guard let host = call.origin as? LoomScrollHost, let id = args.first?.asString else { return }
             let gap = args.count > 1 ? args[1].asDouble ?? 0 : 0
             let animated = args.count > 2 ? args[2].isTruthy : true
-            view.requestScroll(LoomScrollRequest(id: id, target: .reveal(gap: gap.isFinite ? CGFloat(gap) : 0), animated: animated))
+            host.requestScroll(LoomScrollRequest(id: id, target: .reveal(gap: gap.isFinite ? CGFloat(gap) : 0), animated: animated))
         }
-    }()
+    }
+}
 
+extension LoomScrollHost {
     func requestScroll(_ request: LoomScrollRequest) {
         scrollRequests.append(request)
         loomRuntimeNeedsFlush(runtime)
@@ -100,14 +117,14 @@ extension LoomView {
             let target = min(max(0, offset), max(0, scroll.contentSize.width - scroll.frame.width))
             if !scroll.isPager {
                 if !animated {
-                    (scroll.renderObject as? ScrollLayer)?.cancelReveal()
+                    cancelReveal(of: scroll)
                 } else if target != current {
                     scroll.revealAnimationFrom = visualScrollOffset(of: scroll).x
                 }
             }
             self.scroll(scroll, byX: target - current)
         } else {
-            self.scroll(scroll, toOffset: offset, animated: animated)
+            scrollVertically(scroll, to: offset, animated: animated)
         }
     }
 

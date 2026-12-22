@@ -1,4 +1,4 @@
-import AppKit
+import Foundation
 import LoomCore
 
 final class LoomLazyAppearances {
@@ -14,7 +14,16 @@ final class LoomLazyAppearances {
     }
 }
 
-extension LoomView {
+protocol LoomLazyAppearanceHost: AnyObject {
+    var runtime: LoomRuntime { get }
+    var layoutEngine: LayoutEngine { get }
+    var lazyAppearances: LoomLazyAppearances? { get set }
+    var updating: Bool { get }
+
+    func applyPendingChanges()
+}
+
+extension LoomLazyAppearanceHost {
     var activeLazyAppearances: LoomLazyAppearances? {
         if let existing = lazyAppearances, existing.runtime === runtime { return existing.enabled ? existing : nil }
         let created = LoomLazyAppearances(runtime: runtime)
@@ -37,7 +46,7 @@ extension LoomView {
         defer { tracker.flushing = false }
         for _ in 0..<4 {
             guard tracker.appearances.update(runtime, engine: layoutEngine) else { break }
-            update(force: false)
+            applyPendingChanges()
         }
     }
 }
