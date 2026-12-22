@@ -92,6 +92,30 @@ final class KeyTests: XCTestCase {
         XCTAssertEqual(try press("left"), ["got left"])
     }
 
+    func testShiftAndOptionReturnAddALineInAGrowingField() throws {
+        let screen = try open("""
+        state draft = ""
+        VStack { TextField("Message", text: $draft).lineLimit(5).id("draft").onTap { emit("sent", draft) } }
+        """)
+        XCTAssertTrue(screen.focus(on: "draft"))
+        screen.type("one")
+        XCTAssertEqual(try press("enter", modifiers: 1), [])
+        screen.type("two")
+        XCTAssertEqual(try press("enter", modifiers: 4), [])
+        screen.type("three")
+        XCTAssertEqual(try press("enter"), ["sent one\ntwo\nthree"])
+    }
+
+    func testShiftReturnSubmitsAOneLineField() throws {
+        let screen = try open("""
+        state query = ""
+        VStack { TextField("Search", text: $query).id("query").onTap { emit("find", query) } }
+        """)
+        XCTAssertTrue(screen.focus(on: "query"))
+        screen.type("one")
+        XCTAssertEqual(try press("enter", modifiers: 1), ["find one"])
+    }
+
     func testAnEmbeddedScreenGetsKeysBeforeTheOneAroundIt() throws {
         let child = try openWithPass("""
         on key(name) { if name == "left" { emit("child", name) } else { ui.pass() } }
