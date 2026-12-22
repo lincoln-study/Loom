@@ -1,0 +1,114 @@
+name: Portable interface checks
+on: push
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 2ce3ce251a08fe91e62edbf97db10b1d78e5789f
+          fetch-depth: 20
+      - run: curl --fail --silent --show-error --location --compressed https://www.swift.org/keys/all-keys.asc | gpg --batch --import -
+      - uses: swift-actions/setup-swift@v3
+        with:
+          swift-version: '6.2.3'
+      - name: New tests
+        run: |
+          set -o pipefail
+          swift test --filter 'LoomUIPortableTests|LoomTests.UnsafeInventoryTests' > new.txt 2>&1 || { grep -E "error:|warning: unre|failed" new.txt | sort -u | head -80; tail -30 new.txt; exit 1; }
+          grep -E "Test Case.*passed|Executed" new.txt
+          grep -nE "unhandled|warning: .*(Portable|PointerGesture)|Sources/LoomUI/.*warning" new.txt || true
+      - name: Apple imports in the portable part
+        run: |
+          ! grep -rnE "^(@preconcurrency |@testable |@_exported )?import (AppKit|Cocoa|UIKit|QuartzCore|CoreGraphics|CoreText|CoreAnimation|Metal|ImageIO)" Sources/LoomUI/Portable
+          ! grep -rnE "canImport|os\(macOS\)|NSView|NSEvent|CALayer" Sources/LoomUI/Portable
+      - name: Unsafe code check
+        run: git diff --unified=0 2a4a69c31b757c9bcf16192b37851432fcfe3021 HEAD -- Sources Tests | scripts/unsafe-diff.sh -
+      - name: Every test that CI runs
+        run: |
+          swift test --filter 'LoomTests|Loom3DPhysicsTests' > all.txt 2>&1 || { grep -E "error:|failed" all.txt | tail -60; exit 1; }
+          grep -E "Executed" all.txt
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 2ce3ce251a08fe91e62edbf97db10b1d78e5789f
+      - uses: compnerd/gha-setup-swift@main
+        with:
+          swift-version: swift-6.2.3-release
+          swift-build: 6.2.3-RELEASE
+      - name: New tests
+        shell: bash
+        run: |
+          export MSYS2_ARG_CONV_EXCL=/STACK:
+          swift test -Xlinker /STACK:8388608 --filter 'LoomUIPortableTests' > new.txt 2>&1 || { grep -E "error:|failed" new.txt | sort -u | head -80; tail -30 new.txt; exit 1; }
+          grep -E "Test Case.*passed|Executed" new.txt
+          grep -nE "unhandled" new.txt || true
+
+  mac:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { side: before, ref: 2a4a69c31b757c9bcf16192b37851432fcfe3021 }
+          - { side: after, ref: 2ce3ce251a08fe91e62edbf97db10b1d78e5789f }
+    name: mac ${{ matrix.side }}
+    runs-on: macos-26-intel
+    timeout-minutes: 150
+    env:
+      FLAGS: -Xswiftc -Xfrontend -Xswiftc -disable-round-trip-debug-types
+      COVERED: 'LoomUITests\.(ControlYieldTests|MagnifyRotateGestureTests|ScrollGestureTests|PinchFollowsPointerGestureTests|PressGestureTests|DragThresholdTests|DragVelocityTests|LazyDragKeyTests|LongPressDelayTests|GestureBindingTests|PointerLockTests|PerViewDragThresholdTests|CollageDragTests|DragReflowTests|HitOffsetTests|LayoutDirectionTests|LazyAppearanceTests|RenderedTextFindTests|PointerTransformTests|LayerScrollTests|LayerScrollPhysicsTests|LayerScrollFrameRateTests|NavigationResumeTests|ScrollObserverFlushTests|StripWheelTests|PagerTests|InterfaceScaleTests|LazyRowResourceTests|AboveNativesInScrollTests|ScrollGestureVelocityModelTests|ScrollMomentumModelTests|ScrollRubberBandModelTests|AppKitTrackpadPipelineTests|HorizontalScrollViewTests|ScrollToTests|ScrollRevealGapTests|ScrollTargetsTests|ScrollBendTests|DocumentScrollStateTests|ChatHistoryScrollOwnerTests|HorizontalLoadMoreTests|EngineGapsFlowTests|SplitTests|VisibleRectHookTests|ListScrollTests|SwipeScrollWheelTests|NativeScrollFollowTests|AccessibilityScrollAreas)/'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.ref }}
+      - run: |
+          git log --oneline -1 | cat
+          sudo xcode-select --switch /Applications/Xcode_26.2.app
+          swift --version; sw_vers; sysctl -n hw.ncpu; mkdir -p out
+      - name: Keep only the interface tests
+        run: |
+          sed -i '' -E '/^ +\.testTarget\(name: "LoomUI(Portable)?Tests"/!{/^ +\.testTarget\(/d;}' Package.swift
+          grep -n "testTarget" Package.swift
+      - name: Build
+        run: |
+          swift build --build-tests $FLAGS > out/build.txt 2>&1 || { grep -E "error:" out/build.txt | sort -u | head -60; tail -30 out/build.txt; exit 1; }
+          tail -3 out/build.txt
+          grep -nE "warning: .*|error: .*" out/build.txt | grep -E "Mac/|Portable/|PointerLock.swift" | sort -u | head -20 || true
+      - name: Portable tests on macOS
+        if: matrix.side != 'before'
+        run: |
+          swift test --skip-build $FLAGS --filter 'LoomUIPortableTests' > out/portable.txt 2>&1 || { grep -E "error:|failed" out/portable.txt | head -40; exit 1; }
+          grep Executed out/portable.txt
+      - name: Covered tests
+        run: |
+          swift test --skip-build $FLAGS --filter "$COVERED" > out/covered.txt 2>&1 || true
+          grep -E "^Test Case .*(passed|failed)" out/covered.txt | sed -E "s/ \([0-9.]+ seconds\)\.?//" | sort > out/covered-results.txt
+          grep -cE "passed$|passed\.$" out/covered-results.txt || true
+          grep "failed" out/covered-results.txt | head -60 || true
+          grep -E "Executed" out/covered.txt | tail -2 || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: covered-${{ matrix.side }}
+          path: out
+      - name: Every interface test
+        continue-on-error: true
+        timeout-minutes: 60
+        run: |
+          swift test --skip-build $FLAGS --filter 'LoomUITests\.' > out/all.txt 2>&1 || true
+          grep -E "^Test Case .*(passed|failed)" out/all.txt | sed -E "s/ \([0-9.]+ seconds\)\.?//" | sort > out/all-results.txt
+          grep -c "passed" out/all-results.txt || true
+          grep "failed" out/all-results.txt | head -100 || true
+          grep -E "Executed" out/all.txt | tail -2 || true
+          tail -5 out/all.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: results-${{ matrix.side }}
+          path: out
