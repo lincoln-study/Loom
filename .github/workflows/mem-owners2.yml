@@ -1,0 +1,37 @@
+name: Memory owners
+on: push
+permissions:
+  contents: read
+  actions: read
+env:
+  PROBE_SCALE: '2'
+  SCENES: chat-fling-live,media-grid-fling,sticker-grid-fling,voice-playback
+jobs:
+  owners:
+    runs-on: macos-26-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: probe
+      - uses: actions/download-artifact@v4
+        with:
+          name: bench
+          run-id: 51190136055
+          github-token: ${{ github.token }}
+      - name: Categories
+        run: |
+          set +e
+          tar xzf bench.tgz
+          for scene in ${SCENES//,/ }; do python3 probe/mem.py watch gpui $scene 38; done
+          python3 probe/mem.py watch ca chat-fling-live 38
+      - name: Owners
+        run: |
+          set +e
+          for scene in chat-fling-live media-grid-fling voice-playback; do python3 probe/mem.py owners gpui $scene 60; done
+          python3 probe/mem.py owners ca chat-fling-live 60
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: probe
+          path: probe
