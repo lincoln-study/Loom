@@ -445,27 +445,15 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
     var pointerLockState: LoomPointerLock?
     public var inputCaptureHint: String?
     var captureHintPill: LoomCaptureHintPill?
-    weak var magnifyTarget: Element?
-    var pinchRoutingMonitor: Any?
+    var gestures = LoomGestureState()
     var windowInputMonitor: Any?
     weak var documentLiveScroll: Element?
     var documentLiveScrollOffset: CGFloat = 0
-    var magnifyResolved = false
-    var rotateResolved = false
-    weak var pressElement: Element?
-    var pressAnchor: LoomLazyAnchor?
     var lazyAppearances: LoomLazyAppearances?
     var flushingFlights = false
     public internal(set) var windowOverlays: [LoomWindowOverlay] = []
     var keyframeMirrors: [LoomKeyframeMirror] = []
     var pendingChildViews: [ObjectIdentifier: LoomPendingChildView] = [:]
-    weak var scrollTarget: Element?
-    weak var scrollMomentumTarget: Element?
-    var scrollMomentumClaimed = false
-    var scrollPoint: CGPoint = .zero
-    var scrollResolved = false
-    var pressedPoint: CGPoint = .zero
-    weak var rotateTarget: Element?
     var swipeDeltaX: CGFloat = 0
     var frameClock: LoomFrameClock?
     private(set) var fields: [ObjectIdentifier: NSTextField] = [:]
@@ -1080,9 +1068,6 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
     weak var heldVisibleAccessibilityRowProxy: LoomAccessibilityElement?
     var accessibilityElements: [ObjectIdentifier: LoomAccessibilityElement] = [:]
     var accessibilityGroupContext: LoomAccessibilityGroupContext?
-    var dragGesture: LoomDragGesture? {
-        didSet { if oldValue != nil, dragGesture == nil, !isLiveResizing { settleOffscreenRows() } }
-    }
     var reorder: LoomReorder?
     var revealSession: LoomSwipeSession? {
         didSet { noteRevealChange() }
@@ -1710,7 +1695,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         }
     }
 
-    private func settleOffscreenRows() {
+    func settleOffscreenRows() {
         guard layoutEngine.visibleReflowOnly else { return }
         layoutEngine.visibleReflowOnly = false
         if layoutEngine.takeDeferredResize(), committed { update(force: true) }
@@ -4369,7 +4354,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         let point = screenPoint.flatMap { point in
             window.map { convert($0.convertPoint(fromScreen: point), from: nil) }
         }
-        dragGesture = nil
+        endDrag()
         dropToggle()
         endGlassPress(animated: true)
         cancelPressForReorder()
@@ -4397,7 +4382,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         if pointerLockState != nil, routeCapturedPointer(event) { return }
         if LoomOpeningPress.consume(event, from: self) { return }
         windowPointerPress?.trackDrag(to: event.locationInWindow, threshold: pressSlop * renderer.interfaceScale)
-        if pressElement != nil || pressAnchor != nil { pressedPoint = convert(event.locationInWindow, from: nil) }
+        if gestures.pressElement != nil || gestures.pressAnchor != nil { gestures.pressedPoint = convert(event.locationInWindow, from: nil) }
         if selectionMouseDragged(event) {
             if textSelection.hasSelection {
                 pressedLink = nil
@@ -4472,7 +4457,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
             return
         }
         if let onHostPrimaryPointer, onHostPrimaryPointer(event, convert(event.locationInWindow, from: nil)) { return }
-        defer { if pinchRoutingMonitor != nil { endPinchRouting() } }
+        defer { if gestures.pinchMonitor != nil { endPinchRouting() } }
         hostedSubviewPress?.end(in: self)
         if LoomOpeningPress.consume(event, from: self) { return }
         let windowPress = windowPointerPress
@@ -4839,7 +4824,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
 
     public override func magnify(with event: NSEvent) {
         if pointerLockState != nil, routeCapturedPointer(event) { return }
-        if !gestureMagnify(at: convert(event.locationInWindow, from: nil), phase: event.phase, magnification: event.magnification), onHostMagnify?(event) != true { super.magnify(with: event) }
+        if !gestureMagnify(event, at: convert(event.locationInWindow, from: nil)), onHostMagnify?(event) != true { super.magnify(with: event) }
     }
 
     public override func smartMagnify(with event: NSEvent) {
@@ -4848,7 +4833,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
 
     public override func rotate(with event: NSEvent) {
         if pointerLockState != nil, routeCapturedPointer(event) { return }
-        if !gestureRotate(at: convert(event.locationInWindow, from: nil), phase: event.phase, degrees: CGFloat(event.rotation)) { super.rotate(with: event) }
+        if !gestureRotate(event, at: convert(event.locationInWindow, from: nil)) { super.rotate(with: event) }
     }
 
     public func scrollWheel(with event: NSEvent, scrolling e: Element) {
@@ -4859,7 +4844,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
     public func scrollWheel(with event: NSEvent, at p: CGPoint) {
         pendingReveal = nil
         if runtime.hasSwallowsScroll, !paging.isPaging, topmostHit(at: p, hasGuard: { $0.style.swallowsScroll }) { return }
-        if runtime.scrollHandlers, gestureScroll(at: p, phase: event.phase, momentum: event.momentumPhase, dx: event.scrollingDeltaX, dy: event.scrollingDeltaY, timestamp: event.timestamp, precise: event.hasPreciseScrollingDeltas, modifiers: event.modifierFlags, inverted: event.isDirectionInvertedFromDevice) { return }
+        if runtime.scrollHandlers, gestureScroll(event, at: p) { return }
         if handleRevealScrollWheel(event, at: p) {
             if event.phase == .mayBegin, shouldScroll?(event) ?? true { _ = layerScrollMotion.wheel(event, at: p, scrolling: nil) }
             return
@@ -6914,7 +6899,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         #if (DEBUG || LOOM_BENCH) && os(macOS)
         if let window { LoomGPUIHost.attach(window) }
         #endif
-        if window == nil, pinchRoutingMonitor != nil { updatePinchRouting() }
+        if window == nil, gestures.pinchMonitor != nil { updatePinchRouting() }
         updateWindowInputMonitor()
         if window == nil, !windowOverlays.isEmpty { closeWindowOverlays() }
         accessibilityGroupContext = nil
