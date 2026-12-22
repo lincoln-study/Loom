@@ -11,6 +11,25 @@ private final class PointerLockWindow: NSWindow {
     override var occlusionState: NSWindow.OcclusionState { shown ? [.visible] : [] }
 }
 
+private final class TrackpadEvent: NSEvent {
+    private var kind = NSEvent.EventType.magnify
+    private var amount: CGFloat = 0
+    private var place = CGPoint.zero
+
+    convenience init(_ kind: NSEvent.EventType, _ amount: CGFloat, at place: CGPoint) {
+        self.init()
+        self.kind = kind
+        self.amount = amount
+        self.place = place
+    }
+
+    override var type: NSEvent.EventType { kind }
+    override var phase: NSEvent.Phase { .began }
+    override var magnification: CGFloat { amount }
+    override var rotation: Float { Float(amount) }
+    override var locationInWindow: NSPoint { place }
+}
+
 final class PointerLockTests: XCTestCase {
     private var windows: [NSWindow] = []
     private var locks = 0
@@ -362,5 +381,30 @@ final class PointerLockTests: XCTestCase {
         let (plain, _) = try makeView("state n = 0\nRect().frame(width: 300, height: 200).onTap { n += 1 }")
         XCTAssertFalse(plain.capturesGesture(.scrollWheel, at: CGPoint(x: 150, y: 120)))
         XCTAssertFalse(plain.capturesGesture(try scrollEvent(3, phase: 1)))
+    }
+
+    func testTrackpadPinchesReachTheDocumentAtTheLockPointOrUnderThePointer() throws {
+        let (view, _) = try makeView("""
+        state log = []
+        Rect().frame(width: 300, height: 200)
+            .onLook { }
+            .onMagnify { log = log + [[magnification, x, y]] }
+            .onRotate { log = log + [[degrees, x, y]] }
+        """)
+        let place = view.convert(CGPoint(x: 40, y: 30), to: nil)
+        let magnify = TrackpadEvent(.magnify, 0.5, at: place), rotate = TrackpadEvent(.rotate, 30, at: place), swipe = TrackpadEvent(.swipe, 0, at: place)
+        XCTAssertTrue(view.capturesGesture(magnify))
+        XCTAssertTrue(view.capturesGesture(rotate))
+        XCTAssertFalse(view.capturesGesture(swipe))
+        XCTAssertFalse(view.routeCapturedPointer(magnify))
+        view.deliverCapturedGesture(magnify)
+        view.deliverCapturedGesture(rotate)
+        try click(view)
+        XCTAssertTrue(view.pointerLocked)
+        XCTAssertTrue(view.capturesGesture(swipe))
+        for event in [magnify, rotate, swipe] { XCTAssertTrue(view.routeCapturedPointer(event)) }
+        let rows: [[Value]] = [[.double(0.5), .double(40), .double(30)], [.double(30), .double(40), .double(30)],
+                               [.double(0.5), .double(150), .double(120)], [.double(30), .double(150), .double(120)]]
+        XCTAssertEqual(view.runtime.value(of: "log"), .list(rows.map { .list($0) }))
     }
 }

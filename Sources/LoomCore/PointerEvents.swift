@@ -50,6 +50,41 @@ package struct LoomPinchEvent {
     }
 }
 
+package struct LoomScrollEvent {
+    package let location: CGPoint
+    package let phase: LoomEventPhase
+    package let momentum: LoomEventPhase
+    package let dx: CGFloat
+    package let dy: CGFloat
+    package let timestamp: TimeInterval
+    package let precise: Bool
+    package let modifiers: LoomModifierFlags
+    package let inverted: Bool
+
+    package init(location: CGPoint, phase: LoomEventPhase, momentum: LoomEventPhase, dx: CGFloat, dy: CGFloat, timestamp: TimeInterval,
+                 precise: Bool, modifiers: LoomModifierFlags, inverted: Bool) {
+        self.location = location
+        self.phase = phase
+        self.momentum = momentum
+        self.dx = dx
+        self.dy = dy
+        self.timestamp = timestamp
+        self.precise = precise
+        self.modifiers = modifiers
+        self.inverted = inverted
+    }
+}
+
+package enum LoomInputEvent {
+    case keyDown(escape: Bool, modifiers: LoomModifierFlags)
+    case mouseDown(modifiers: LoomModifierFlags, inWindow: Bool)
+    case rightMouseDown
+    case mouseMoved(dx: CGFloat, dy: CGFloat)
+    case scrollWheel(LoomScrollEvent)
+    case pinch(LoomPinchEvent)
+    case swipe
+}
+
 package protocol LoomEventMonitor: AnyObject {
     func cancel()
 }
