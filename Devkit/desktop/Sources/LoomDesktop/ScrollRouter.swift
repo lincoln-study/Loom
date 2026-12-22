@@ -62,6 +62,11 @@ public struct ScrollRouter: Equatable, Sendable {
         lastEventTime = nil
     }
 
+    public func continues(precise: Bool, time: Double) -> Bool {
+        guard precise, time.isFinite, let last = lastEventTime else { return false }
+        return time >= last && time - last <= gestureTimeout
+    }
+
     public mutating func route(
         chain: [ScrollTarget],
         dx: Double,
@@ -72,13 +77,7 @@ public struct ScrollRouter: Equatable, Sendable {
         let safeDX = dx.isFinite ? dx : 0
         let safeDY = dy.isFinite ? dy : 0
 
-        let withinGesture: Bool
-        if precise, time.isFinite, let prev = lastEventTime, time >= prev, (time - prev) <= gestureTimeout {
-            withinGesture = true
-        } else {
-            withinGesture = false
-        }
-
+        let withinGesture = continues(precise: precise, time: time)
         let captured = withinGesture ? ownerID : nil
         let strip = chain.first { $0.axis == .horizontal && $0.maxOffset > 0 && (captured == nil || $0.id == captured) }
         let redirect = strip?.mapsVerticalWheel == true && !(withinGesture && lockedAxis == .vertical)

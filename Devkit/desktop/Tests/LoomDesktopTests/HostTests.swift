@@ -5,6 +5,7 @@ import XCTest
 
 final class HostTests: XCTestCase {
     private let size = CGSize(width: 200, height: 100), point = CGPoint(x: 50, y: 50)
+    private var events: [String] = []
 
     private func open(_ source: String, rightToLeft: Bool = false) throws -> Screen {
         try Screen(document: try LoomCompiler.compile(source), title: "", size: size, state: [:], rightToLeft: rightToLeft)
@@ -477,6 +478,85 @@ final class HostTests: XCTestCase {
         screen.frame(size, scale: 1, time: 2)
         screen.type("b")
         XCTAssertEqual(screen.text("name"), "ab")
+    }
+
+    private func openScrolling(_ source: String) throws -> Screen {
+        let screen = try open(source)
+        screen.clock.uptime = { 0 }
+        screen.emitted = { name, _ in
+            self.events.append(name)
+            return true
+        }
+        events = []
+        screen.frame(size, scale: 1, time: 0)
+        return screen
+    }
+
+    func testAScrollHandlerKeepsTheWheelFromThePage() throws {
+        let screen = try openScrolling("""
+        ScrollView { VStack(spacing: 0) {
+            Rect().frame(width: 200, height: 100).onScroll { emit("handler") }.onTap { emit("top") }
+            Rect().frame(width: 200, height: 400).onTap { emit("below") }
+        } }
+        """)
+        screen.scroll(point, dx: 0, dy: -80, precise: false)
+        screen.scroll(point, dx: 0, dy: -80, precise: true)
+        screen.frame(size, scale: 1, time: 1)
+        click(screen)
+        XCTAssertEqual(events, ["handler", "handler", "top"])
+    }
+
+    func testAScrollStaysWithTheViewItStartedOver() throws {
+        let screen = try openScrolling("""
+        ScrollView { VStack(spacing: 0) {
+            Rect().frame(width: 200, height: 100)
+            Rect().frame(width: 200, height: 100).onScroll { emit("handler") }
+            Rect().frame(width: 200, height: 400).onTap { emit("below") }
+        } }
+        """)
+        for step in 0..<3 {
+            screen.scroll(point, dx: 0, dy: -60, precise: true)
+            screen.frame(size, scale: 1, time: Double(step) * 0.1)
+        }
+        click(screen)
+        XCTAssertEqual(events, ["below"])
+        screen.scroll(point, dx: 0, dy: 60, precise: false)
+        screen.frame(size, scale: 1, time: 1)
+        screen.scroll(point, dx: 0, dy: 60, precise: true)
+        XCTAssertEqual(events, ["below", "handler"])
+        screen.scroll(CGPoint(x: 50, y: 90), dx: 0, dy: 60, precise: true)
+        XCTAssertEqual(events, ["below", "handler", "handler"])
+    }
+
+    func testAListAboveAScrollHandlerThatYieldsStillScrolls() throws {
+        let screen = try openScrolling("""
+        ZStack(alignment: .topLeading) {
+            Rect().frame(width: 200, height: 100).onScroll { emit("handler") }.yieldsToControls()
+            ScrollView { VStack(spacing: 0) {
+                Rect().frame(width: 100, height: 100).onTap { emit("top") }
+                Rect().frame(width: 100, height: 400).onTap { emit("below") }
+            } }.frame(width: 100, height: 100)
+        }
+        """)
+        screen.scroll(CGPoint(x: 150, y: 50), dx: 0, dy: -80, precise: false)
+        XCTAssertEqual(events, ["handler"])
+        screen.scroll(point, dx: 0, dy: -80, precise: false)
+        screen.frame(size, scale: 1, time: 1)
+        click(screen)
+        XCTAssertEqual(events, ["handler", "below"])
+    }
+
+    func testAFocusedFieldOverAScrollHandlerScrollsItsText() throws {
+        let screen = try openScrolling("""
+        VStack { TextField("Message").lineLimit(2).id("draft").frame(width: 200, height: 60) }.onScroll { emit("handler") }
+        """)
+        XCTAssertTrue(screen.focus(on: "draft"))
+        screen.scroll(point, dx: 0, dy: 20, precise: false)
+        XCTAssertEqual(events, ["handler"])
+        screen.type((1...9).map(String.init).joined(separator: "\n"))
+        screen.frame(size, scale: 1, time: 1)
+        screen.scroll(point, dx: 0, dy: 20, precise: false)
+        XCTAssertEqual(events, ["handler"])
     }
 
     func testRootFieldAcceptsTabAndNamedFocusUntilDisabled() throws {

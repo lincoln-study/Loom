@@ -41,6 +41,8 @@ final class Screen: LoomRuntimeDelegate {
     private let tooltips: Tooltips
     private static var sessions: UInt32 = 0
     private var scrollRouter = ScrollRouter()
+    private weak var scrollHandler: Element?
+    private var handlerScrolls = false
     private var shown = false
     struct Described: Hashable { let id: UInt64, part: UInt32 }
     var described: [Described: Access.Node] = [:]
@@ -455,9 +457,9 @@ final class Screen: LoomRuntimeDelegate {
         return true
     }
 
-    private func yields(_ e: Element, at p: CGPoint) -> Bool {
+    private func yields(_ e: Element, at p: CGPoint, scrollOnly: Bool = false) -> Bool {
         guard e.style.yieldsToControls else { return false }
-        let found = hit(p) { $0 === e || $0.kind.isScroll || $0.kind == .list || $0.kind == .hlist || Field.takes($0) || Self.interactive($0) }
+        let found = hit(p) { $0 === e || $0.kind.isScroll || $0.kind == .list || $0.kind == .hlist || !scrollOnly && (Field.takes($0) || Self.interactive($0)) }
         return found.map { !painter.below(e, $0.element) } ?? false
     }
 
@@ -854,9 +856,13 @@ final class Screen: LoomRuntimeDelegate {
         tooltips.dismiss()
         if painter.menu != nil { return }
         if let child = child(p) { return child.scroll(child.local(p), dx: dx, dy: dy, precise: precise) }
-        if let (e, local) = hit(runtime.root, p, { e, _ in e.style.onScroll != nil && !e.style.disabled }), let action = e.style.onScroll {
-            runtime.perform(action: action, on: e, arguments: [.double(dx), .double(dy), .string("changed"), .bool(false), .double(Double(local.x)), .double(Double(local.y)), .double(clock.now), .bool(precise), Self.modifiers(0), .bool(false), .string("")])
+        let editor = painter.field.flatMap { field in
+            field.element.flatMap { e -> (field: Field, id: String, overflow: Double)? in
+                guard Field.multiline(e), hit(p, Field.takes)?.element === e else { return nil }
+                return (field, String(describing: ObjectIdentifier(e)), FieldLayout(e, type, field: field, texts: painter.texts).overflow)
+            }
         }
+        if (editor?.overflow ?? 0) <= 0, handleScroll(at: p, dx: dx, dy: dy, precise: precise) { return hover(p) }
         var targets: [ScrollTarget] = []
         var elements: [String: Element] = [:]
         var node = hit(runtime.root, p) { e, _ in e.kind == .scroll || e.kind == .hscroll }?.element
@@ -873,12 +879,6 @@ final class Screen: LoomRuntimeDelegate {
                 elements[id] = e
             }
             node = e.parent
-        }
-        let editor = painter.field.flatMap { field in
-            field.element.flatMap { e -> (field: Field, id: String, overflow: Double)? in
-                guard Field.multiline(e), hit(p, Field.takes)?.element === e else { return nil }
-                return (field, String(describing: ObjectIdentifier(e)), FieldLayout(e, type, field: field, texts: painter.texts).overflow)
-            }
         }
         if let editor, editor.overflow > 0 {
             targets.insert(ScrollTarget(id: editor.id, axis: .vertical, offset: min(editor.field.scroll, editor.overflow), maxOffset: editor.overflow), at: 0)
@@ -900,6 +900,22 @@ final class Screen: LoomRuntimeDelegate {
             }
         }
         hover(p)
+    }
+
+    private func handleScroll(at p: CGPoint, dx: Double, dy: Double, precise: Bool) -> Bool {
+        let time = clock.now
+        if !scrollRouter.continues(precise: precise, time: time) {
+            let e = hit(runtime.root, p) { e, _ in e.style.onScroll != nil && !e.style.disabled }?.element
+            scrollHandler = e.flatMap { yields($0, at: p, scrollOnly: true) ? nil : $0 }
+            handlerScrolls = scrollHandler != nil
+        }
+        guard handlerScrolls else { return false }
+        scrollRouter.reset()
+        scrollRouter.lastEventTime = time
+        if let e = scrollHandler, let action = e.style.onScroll, let local = window(e).inverse?.apply(p) {
+            runtime.perform(action: action, on: e, arguments: [.double(dx), .double(dy), .string("changed"), .bool(false), .double(Double(local.x)), .double(Double(local.y)), .double(time), .bool(precise), Self.modifiers(0), .bool(false), .string("")])
+        }
+        return true
     }
 
     enum Pinch: UInt32 { case began, changed, ended, cancelled }
