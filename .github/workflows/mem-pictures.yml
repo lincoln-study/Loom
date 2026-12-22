@@ -1,0 +1,25 @@
+name: Picture reads
+on: push
+permissions:
+  contents: read
+jobs:
+  look:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26-intel, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: probe
+      - name: Look
+        run: |
+          ls -d /Applications/Xcode_26*.app | head -20; sw_vers | tail -2; sysctl -n machdep.cpu.brand_string hw.memsize
+          sudo xcode-select --switch /Applications/Xcode_26.2.app || true
+          swiftc -O probe/pictures3.swift -o pictures 2>&1 | grep error: || true
+          echo "TAB | source | side | read | start | pictures made | after the read | our copy dropped | pictures dropped | time"
+          for mode in none data "data as Data" "one buffer from data" remap "remap copy" "remap texture" "no-copy buffer" draw "draw one buffer" "layer renderer" "window layer"; do ./pictures "$mode" context 512 2>&1 | grep "^TAB\|^REG\|rror" || true; done
+          for mode in "data as Data" "one buffer from data" remap "remap texture" "no-copy buffer" "window layer"; do ./pictures "$mode" context 152 2>&1 | grep "^TAB\|^REG\|rror" || true; done
+          for mode in "data as Data" "one buffer from data" remap "no-copy buffer"; do ./pictures "$mode" provider 512 2>&1 | grep "^TAB\|^REG\|rror" || true; done
