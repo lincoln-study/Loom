@@ -441,8 +441,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
     public internal(set) var isPlacingMinimalReveal = false
     var pendingRevealScheduled = false
     private var minimalRevealAlignment: LoomMinimalRevealAlignment?
-    weak var swipeTarget: Element?
-    var pointerLockState: LoomPointerLock?
+    package var pointerLockState: LoomPointerLock?
     public var inputCaptureHint: String?
     var captureHintPill: LoomCaptureHintPill?
     package var gestures = LoomGestureState()
@@ -454,7 +453,6 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
     public internal(set) var windowOverlays: [LoomWindowOverlay] = []
     var keyframeMirrors: [LoomKeyframeMirror] = []
     var pendingChildViews: [ObjectIdentifier: LoomPendingChildView] = [:]
-    var swipeDeltaX: CGFloat = 0
     var frameClock: LoomFrameClock?
     private(set) var fields: [ObjectIdentifier: NSTextField] = [:]
     private var multilineFields: Set<ObjectIdentifier> = []
@@ -4817,7 +4815,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
     func scrollWheelAfterReveal(_ event: NSEvent, at p: CGPoint) {
         if !plugins.isEmpty, plugins.contains(where: { $0.scrollWheel(self, at: p, event: event) }) { return }
         if verticalSliderWheel(event, at: p) { return }
-        if swipeScrollWheel(event, at: p) { return }
+        if gestureSwipe(event, at: p) { return }
         if pagerScrollWheel(event, at: p) { return }
         if segmentsScrollWheel(event, at: p) { return }
         scrollWheelPastSegments(event, at: p)
@@ -4895,38 +4893,6 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         if layerScrollMotion.wheel(event, at: p, scrolling: nil) { return }
         if onUnconsumedScrollWheel?(event) == true { return }
         super.scrollWheel(with: event)
-    }
-
-    func swipeScrollWheel(_ event: NSEvent, at p: CGPoint) -> Bool {
-        switch event.phase {
-        case .began:
-            swipeDeltaX = 0
-            let vertical = abs(event.scrollingDeltaY) > abs(event.scrollingDeltaX)
-            swipeTarget = vertical ? nil : hit(runtime.root, p, { $0.style.onSwipe != nil })?.0
-            return swipeTarget != nil && event.scrollingDeltaY == 0
-        case .changed:
-            guard swipeTarget != nil else { return false }
-            if swipeDeltaX == 0, abs(event.scrollingDeltaY) > abs(event.scrollingDeltaX) {
-                swipeTarget = nil
-                return false
-            }
-            swipeDeltaX += event.scrollingDeltaX
-            return swipeDeltaX != 0
-        case .ended:
-            guard let e = swipeTarget else { return false }
-            swipeTarget = nil
-            let dx = swipeDeltaX
-            swipeDeltaX = 0
-            guard abs(dx) > 50, !e.style.disabled, let action = e.style.onSwipe else { return true }
-            runtime.perform(action: action, on: e, arguments: [.int((dx > 0) != e.rightToLeft ? -1 : 1)])
-            return true
-        case .cancelled:
-            swipeTarget = nil
-            swipeDeltaX = 0
-            return false
-        default:
-            return false
-        }
     }
 
     private let warmQueue = DispatchQueue(label: "loom.text.warm", qos: .userInitiated)

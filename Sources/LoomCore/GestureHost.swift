@@ -29,6 +29,8 @@ package struct LoomGestureState {
     package var scrollMomentumClaimed = false
     weak var scrollMomentumTarget: Element?
     var scrollPoint: CGPoint = .zero
+    weak var swipeTarget: Element?
+    var swipeDeltaX: CGFloat = 0
 
     package init() {}
 
