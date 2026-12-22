@@ -1,4 +1,4 @@
-import AppKit
+import Foundation
 import LoomCore
 
 struct LoomLazyAnchor {
@@ -8,7 +8,7 @@ struct LoomLazyAnchor {
     let origin: Element
 }
 
-extension LoomView {
+extension LoomGestureHost {
     func lazyAnchor(for e: Element) -> LoomLazyAnchor? {
         var path: [Int] = []
         var x = e
@@ -60,9 +60,9 @@ extension LoomView {
     }
 
     func currentPressElement() -> Element? {
-        guard let anchor = pressAnchor else { return pressElement }
-        let e = resolveLazyAnchor(anchor, current: pressElement)
-        pressElement = e
+        guard let anchor = gestures.pressAnchor else { return gestures.pressElement }
+        let e = resolveLazyAnchor(anchor, current: gestures.pressElement)
+        gestures.pressElement = e
         return e
     }
 }
