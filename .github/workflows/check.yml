@@ -1,0 +1,92 @@
+name: Check
+on: push
+permissions:
+  contents: read
+jobs:
+  swift:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+      - run: curl --fail --silent --show-error --location --compressed https://www.swift.org/keys/all-keys.asc | gpg --batch --import -
+      - uses: swift-actions/setup-swift@v3
+        with:
+          swift-version: '6.2.3'
+      - name: New tests on the old code
+        run: |
+          git log --oneline -3 | cat
+          git checkout -q HEAD~2 -- Sources/LoomCore
+          git status -s
+          swift test --filter FieldEditModelTests > old.txt 2>&1 || true
+          grep -E "error:|Executed|failed|passed" old.txt | tail -60
+          grep -q "Executed .* with [1-9][0-9]* failure" old.txt
+      - name: New tests on the new code
+        run: |
+          git checkout -q HEAD -- Sources/LoomCore
+          swift test --filter 'FieldEditModelTests|LoomTextEditTests|FieldBatchUndoTests|FieldUnicodeRepresentationTests|TextLimitGraphemePrefixTests|TextDeletionUnionTests' > new.txt 2>&1 || { tail -80 new.txt; exit 1; }
+          grep -E "Executed|warning: .*(FieldEditModel|LoomTextEdit)" new.txt
+      - name: Every test that CI runs
+        run: |
+          swift test --filter 'LoomTests|Loom3DPhysicsTests' > all.txt 2>&1 || { grep -E "error:|failed" all.txt | tail -60; exit 1; }
+          grep -E "Executed" all.txt
+      - name: Unsafe code check
+        run: git fetch -q --depth 1 https://github.com/TelegramMessenger/Loom.git main && git diff --unified=0 HEAD~2 HEAD -- Sources Tests Devkit | scripts/unsafe-diff.sh -
+
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: Devkit/android
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+      - run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          rustup toolchain install 1.100.0 --profile minimal -c clippy -t aarch64-linux-android -t x86_64-linux-android
+          echo "RUSTUP_TOOLCHAIN=1.100.0" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+      - name: Build for a phone, before and after
+        run: |
+          git stash list; git checkout -q HEAD~2 -- src/ime.rs
+          cargo ndk -t arm64-v8a --platform 28 clippy --release --locked 2> before.txt || { tail -40 before.txt; exit 1; }
+          git checkout -q HEAD -- src/ime.rs
+          touch src/ime.rs
+          cargo ndk -t arm64-v8a --platform 28 clippy --release --locked 2> after.txt || { tail -40 after.txt; exit 1; }
+          grep -c "^warning" before.txt after.txt || true
+          grep -A6 "ime.rs" after.txt | head -60 || true
+          cargo ndk -t arm64-v8a --platform 28 build --release --locked 2>&1 | tail -5
+          ls -l target/aarch64-linux-android/release/libloom_android.a
+      - name: Build the tests for the emulator
+        run: |
+          build() { cargo ndk -t x86_64 --platform 28 test --no-run --locked --message-format json 2> link.txt > out.json; }
+          if ! build; then
+            grep -o "undefined symbol: [A-Za-z0-9_]*" link.txt out.json | sed 's/.*: //' | sort -u > missing.txt
+            wc -l missing.txt; test -s missing.txt || { tail -60 link.txt; exit 1; }
+            sed 's/.*/void &(void) {}/' missing.txt > host.c
+            "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" --target=x86_64-linux-android28 -c host.c -o host.o
+            export RUSTFLAGS="-C link-arg=$PWD/host.o"
+            build || { tail -60 link.txt; exit 1; }
+          fi
+          jq -r 'select(.reason=="compiler-artifact" and .profile.test and .executable).executable' out.json > tests.txt
+          cat tests.txt; cp "$(head -1 tests.txt)" "$RUNNER_TEMP/loom-tests"
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          script: |
+            adb push "$RUNNER_TEMP/loom-tests" /data/local/tmp/loom-tests
+            adb shell chmod 755 /data/local/tmp/loom-tests
+            adb shell getprop ro.build.version.release
+            adb shell /data/local/tmp/loom-tests --test-threads=1
