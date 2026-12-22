@@ -6694,15 +6694,6 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         if hasTooltips { syncTooltips() }
     }
 
-    private func notifyScrollObservers(_ e: Element, runtime: LoomRuntime?) {
-        let observers = scrollObservers
-        for (_, strips, observer) in observers {
-            if let runtime, self.runtime !== runtime { break }
-            if e.kind == .hscroll, !strips { continue }
-            observer(e)
-        }
-    }
-
     public func scrollElement(id: String) -> Element? {
         if scrollsByIDGeneration != runtime.scrollTargetGeneration {
             scrollsByID.removeAll(keepingCapacity: true)

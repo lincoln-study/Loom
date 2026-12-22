@@ -1,12 +1,7 @@
-import AppKit
+import LoomGeometry
 import QuartzCore
 
 final class LoomScrollBend {
-    static let depth: CGFloat = 25
-    static let lead: CGFloat = 4
-    static let fade: CGFloat = 6
-    private static let strips = 8
-
     let clip = CALayer()
     let viewport = CALayer()
     let edge = CALayer()
@@ -18,7 +13,7 @@ final class LoomScrollBend {
         guard let type = LoomLensRuntime.portalType else { return nil }
         clip.masksToBounds = true
         clip.addSublayer(viewport)
-        for _ in 0 ..< Self.strips {
+        for _ in 0 ..< LoomScrollBendLayout.stripCount {
             let strip = CALayer()
             strip.anchorPoint = CGPoint(x: 0.5, y: 0)
             strip.masksToBounds = true
@@ -32,10 +27,10 @@ final class LoomScrollBend {
             edge.addSublayer(strip)
             parts.append((strip, portal))
         }
-        let stops = (0 ... 5).map { CGFloat($0) / 5 }
+        let stops = LoomScrollBendLayout.fadeStops
         edgeMask.locations = stops.map { NSNumber(value: Double($0)) }
-        edgeMask.colors = stops.map { CGColor(gray: 0, alpha: 1 - $0 * $0) }
-        edgeMask.startPoint = CGPoint(x: 0, y: 1 - Self.fade / Self.depth)
+        edgeMask.colors = stops.map { CGColor(gray: 0, alpha: LoomScrollBendLayout.fadeAlpha(at: $0)) }
+        edgeMask.startPoint = CGPoint(x: 0, y: 1 - LoomScrollBendLayout.fade / LoomScrollBendLayout.depth)
         edgeMask.endPoint = CGPoint(x: 0, y: 1)
         edge.mask = edgeMask
     }
@@ -52,25 +47,16 @@ final class LoomScrollBend {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
-        let depth = Self.depth
-        let start = max(0, size.height - depth + Self.lead)
-        let full = CGRect(origin: .zero, size: size)
-        viewport.frame = full
-        clip.frame = CGRect(x: 0, y: 0, width: size.width, height: start)
-        edge.frame = CGRect(x: 0, y: size.height - depth, width: size.width, height: depth)
+        let layout = LoomScrollBendLayout(size)
+        viewport.frame = layout.viewport
+        clip.frame = layout.clip
+        edge.frame = layout.edge
         edgeMask.frame = edge.bounds
-        let step = CGFloat.pi / 2 / CGFloat(Self.strips)
-        let length = 2 * sin(step / 2) * depth
-        for (index, part) in parts.enumerated() {
-            let angle = CGFloat(index) * step
-            var transform = CATransform3DIdentity
-            transform.m34 = 1 / 240
-            transform = CATransform3DTranslate(transform, 0, sin(angle) * depth, (1 - cos(angle)) * depth)
-            transform = CATransform3DRotate(transform, angle + step / 2, 1, 0, 0)
-            part.strip.bounds = CGRect(x: 0, y: 0, width: size.width, height: length)
-            part.strip.position = CGPoint(x: size.width / 2, y: Self.lead)
-            part.strip.transform = transform
-            part.portal.frame = full.offsetBy(dx: 0, dy: -start - CGFloat(index) * length)
+        for (part, strip) in zip(parts, layout.strips) {
+            part.strip.bounds = strip.bounds
+            part.strip.position = strip.position
+            part.strip.transform = CATransform3D(strip.transform)
+            part.portal.frame = strip.portal
         }
     }
 }
