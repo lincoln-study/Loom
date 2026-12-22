@@ -1,0 +1,65 @@
+name: Desktop
+on: push
+permissions:
+  contents: read
+jobs:
+  desktop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      LOOM_HOST_LIBRARY: ${{ github.workspace }}/Devkit/gpui/target/release
+      LD_LIBRARY_PATH: ${{ github.workspace }}/Devkit/gpui/target/release
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy libfontconfig-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers pkg-config > /dev/null
+          curl --fail --silent --show-error --location --compressed https://www.swift.org/keys/all-keys.asc | gpg --batch --import -
+      - uses: swift-actions/setup-swift@v3
+        with:
+          swift-version: '6.2.3'
+      - uses: actions/cache@v4
+        with:
+          path: |
+            Devkit/gpui/target
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: gpui-${{ hashFiles('Devkit/gpui/Cargo.lock', 'Devkit/gpui/src/**') }}
+          restore-keys: gpui-
+      - name: Host library
+        working-directory: Devkit/gpui
+        run: |
+          cargo rustc --release --locked --lib --crate-type cdylib --features capture -- -C link-arg=-Wl,-soname,libloom_gpui.so 2>&1 | tail -3
+          find target/release -name 'libloom_gpui.so' | head
+          test -e target/release/libloom_gpui.so || cp "$(find target/release -name 'libloom_gpui*.so' | head -1)" target/release/libloom_gpui.so
+      - name: New tests on the old code
+        working-directory: Devkit/desktop
+        run: |
+          git checkout -q HEAD~2 -- Sources
+          swift build --build-tests > build.txt 2>&1 || { grep -E "error:" build.txt | head -30; tail -15 build.txt; exit 1; }
+          swift test --skip-build --filter "$(cat ../../check/filter.txt)" > old.txt 2>&1 || true
+          grep -E "error:|Executed" old.txt | tail -30
+          grep -qE "Executed .* with [1-9][0-9]* failure" old.txt
+      - name: New tests on the new code
+        working-directory: Devkit/desktop
+        run: |
+          git checkout -q HEAD -- Sources
+          swift build --build-tests > build.txt 2>&1 || { grep -E "error:" build.txt | head -30; exit 1; }
+          grep -E "warning: .*LoomDesktop" build.txt | head || true
+          swift test --skip-build --filter "$(cat ../../check/filter.txt)" > new.txt 2>&1 || { grep -E "error:|Executed|atal" new.txt | tail -30; exit 1; }
+          grep Executed new.txt
+      - name: All desktop tests, before and after
+        if: always()
+        working-directory: Devkit/desktop
+        run: |
+          swift test --skip-build --filter LoomDesktopTests > all.txt 2>&1 || true
+          grep -E "error:|Executed|atal" all.txt | tail -40
+          git checkout -q HEAD~2 -- Sources Tests
+          swift build --build-tests > build.txt 2>&1 || { grep -E "error:" build.txt | head -30; exit 1; }
+          swift test --skip-build --filter LoomDesktopTests > base.txt 2>&1 || true
+          echo "== before the change"; grep -E "error:|Executed|atal" base.txt | tail -40
+          git checkout -q HEAD -- Sources Tests
+      - name: Unsafe code check
+        run: git diff HEAD~2 HEAD~1 | bash scripts/unsafe-diff.sh -
