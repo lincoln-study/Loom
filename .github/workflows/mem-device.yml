@@ -1,0 +1,19 @@
+name: Metal device check
+on: push
+permissions:
+  contents: read
+jobs:
+  look:
+    runs-on: macos-26-intel
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: probe
+      - name: Look
+        run: |
+          sw_vers; uname -m; sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize
+          ls -d /Applications/Xcode_26* || true
+          system_profiler SPDisplaysDataType | head -40
+          swiftc -O probe/tiny.swift -o tiny 2>&1 | grep -v warning | head -20
+          ./tiny pass; echo "exit $?"
