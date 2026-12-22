@@ -14,6 +14,11 @@ public enum LayoutBenchError: Error, CustomStringConvertible {
     }
 }
 
+final class ProbeWindow: NSWindow {
+    private static let probe = ProcessInfo.processInfo.environment["PROBE_SCALE"].flatMap(Double.init)
+    override var backingScaleFactor: CGFloat { Self.probe.map { CGFloat($0) } ?? super.backingScaleFactor }
+}
+
 public final class Stage: SceneStage {
     public static let framesPerSecond = 120
     public static let period = 1 / Double(framesPerSecond)
@@ -36,7 +41,7 @@ public final class Stage: SceneStage {
                         layers: { stickers.layer(for: $0) }, trust: .app, rendersInitially: false)
         stickers.attach(to: view)
         images.stickers = stickers
-        window = NSWindow(contentRect: bounds.offsetBy(dx: -12000, dy: -12000), styleMask: [.borderless], backing: .buffered, defer: false)
+        window = ProbeWindow(contentRect: bounds.offsetBy(dx: -12000, dy: -12000), styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.acceptsMouseMovedEvents = true
         WindowColorSpace.apply(to: window)

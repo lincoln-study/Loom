@@ -1,0 +1,99 @@
+name: Memory probe
+on: push
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Machine
+        run: |
+          sudo xcode-select --switch /Applications/Xcode_26.2.app
+          xcrun -f metal || xcodebuild -downloadComponent MetalToolchain
+          sw_vers; sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize; swift --version 2>&1 | head -2; cargo --version
+          system_profiler SPDisplaysDataType
+          cat > /tmp/gpu.swift <<'SWIFT'
+          import AppKit
+          import Metal
+          for device in MTLCopyAllDevices() {
+              print(device.name, "unified", device.hasUnifiedMemory, "working set", device.recommendedMaxWorkingSetSize >> 20, "max buffer", device.maxBufferLength >> 20)
+              for family in 1...12 { if let f = MTLGPUFamily(rawValue: 1000 + family) { print("apple\(family)", device.supportsFamily(f), terminator: " ") } }
+              print()
+          }
+          for screen in NSScreen.screens { print(screen.frame, screen.backingScaleFactor, screen.maximumFramesPerSecond) }
+          SWIFT
+          swift /tmp/gpu.swift
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            Devkit/gpui/target
+          key: probe-rust-${{ hashFiles('Devkit/gpui/Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            probe-rust-${{ hashFiles('Devkit/gpui/Cargo.lock') }}-
+            probe-rust-
+      - name: Build the backend
+        run: |
+          set -o pipefail
+          time bash Devkit/gpui/build.sh 2>&1 | tail -20
+      - name: Build the bench
+        run: |
+          set -o pipefail
+          export LOOM_BENCH=1
+          time swift build -c release --scratch-path .build/bench --product LoomLayoutBench 2>&1 | tail -15
+          bin=$(swift build -c release --scratch-path .build/bench --product LoomLayoutBench --show-bin-path | tail -1)
+          mkdir -p out/bin && cp "$bin/LoomLayoutBench" out/bin/ && cp -R "$bin"/*.bundle out/bin/ && cp -R Devkit/gpui/target/LoomGPUI.bundle out/
+          du -sh out/bin out/LoomGPUI.bundle
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bench
+          path: out
+      - name: Official numbers
+        run: |
+          for backend in gpui ca; do for scene in voice-playback sticker-grid-fling chat-fling-live; do
+            for scale in 1 2; do
+              PROBE_SCALE=$scale tools/arena/arena run $scene --backend $backend --runs 4 --json /tmp/$backend-$scene-$scale.json 2>/tmp/err.txt || { tail -20 /tmp/err.txt; continue; }
+              python3 - /tmp/$backend-$scene-$scale.json "$backend $scene x$scale" <<'PY'
+          import json, sys
+          for name, bench in json.load(open(sys.argv[1]))["benches"].items():
+              t = bench["tracks"]
+              print("ARENA", sys.argv[2], "memory", t["memory"]["batches"], "time", t["time"]["batches"], "instr", t["instructions"]["batches"], {k: t[k]["batches"] for k in t if k in ("submissions", "idle", "dropped", "gpu", "energy")})
+          PY
+            done
+          done; done
+      - name: Where the memory is
+        env:
+          LOOM_GPUI_STATS: '1'
+          PROBE_SCALE: '2'
+        run: |
+          mkdir -p probe
+          export LOOM_GPUI_BUNDLE="$PWD/out/LoomGPUI.bundle"
+          for backend in gpui ca; do for scene in voice-playback sticker-grid-fling chat-fling-live; do
+            tag=$backend-$scene
+            LOOM_BACKEND=$backend out/bin/LoomLayoutBench --child --backend $backend --scenario $scene --loop 45 > probe/$tag.out 2>&1 &
+            pid=$!
+            for at in 1 2 3; do
+              sleep 9
+              kill -0 $pid || break
+              sudo footprint $pid > probe/$tag-footprint-$at.txt 2>&1 || true
+            done
+            sudo vmmap --summary $pid > probe/$tag-vmmap.txt 2>&1 || true
+            sudo vmmap $pid > probe/$tag-regions.txt 2>&1 || true
+            sudo heap -s $pid > probe/$tag-heap.txt 2>&1 || true
+            sudo footprint $pid > probe/$tag-footprint-4.txt 2>&1 || true
+            wait $pid || true
+            echo "=================== $tag"
+            for at in 1 2 3 4; do grep -m1 -i footprint: probe/$tag-footprint-$at.txt || true; done
+            sed -n '1,60p' probe/$tag-footprint-3.txt
+            sed -n '/ReadOnly portion/,$p' probe/$tag-vmmap.txt | head -70
+            head -60 probe/$tag-heap.txt
+            grep 'MB:' probe/$tag.out | sed 's/.*| MB:/MB:/' | tail -3
+          done; done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: probe
+          path: probe
