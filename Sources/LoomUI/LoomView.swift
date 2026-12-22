@@ -59,10 +59,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
             firstScrollGeneration = -1
             scrollsByIDGeneration = -1
             heldScrolls.removeAll()
-            loadMoreGeneration = -1
-            loadMoreTargets.removeAll()
-            loadMoreScrolls.removeAll()
-            loadMoreGates.removeAll()
+            pageLoader = LoomPageLoader()
             accessibilityGroupContext = nil
             refreshTooltipDocument()
             updateWindowInputMonitor()
@@ -260,7 +257,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         set { storedUpdatesNativeContentOnScroll = newValue }
     }
     var scrollObservers: [(id: Int, strips: Bool, observer: (Element) -> Void)] = []
-    var loadMoreGates: [String: LoomLoadMoreGate] = [:]
+    private var pageLoader = LoomPageLoader()
     private weak var cachedFirstScroll: Element?
     private var firstScrollGeneration = -1
     private struct CachedScroll {
@@ -333,9 +330,6 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         var movesRows = false
     }
     private var heldScrolls: [ObjectIdentifier: HeldScroll] = [:]
-    var loadMoreGeneration = -1
-    var loadMoreTargets: [LoomLoadMoreTarget] = []
-    var loadMoreScrolls: [LoomLoadMoreScroll] = []
     var geometryTargets: [LoomGeometryTarget] = []
     var scrollRequests: [LoomScrollRequest] = []
     var hapticState: LoomHapticState?
@@ -2291,6 +2285,8 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         onUpdate?(metrics)
         checkLoadMore()
     }
+
+    func checkLoadMore(scrolled: Element? = nil) { pageLoader.check(runtime, scrolled: scrolled) }
 
     private func updateContextInk(_ ink: LoomContextInk.DisplayList, force: Bool) {
         let first = !committed
