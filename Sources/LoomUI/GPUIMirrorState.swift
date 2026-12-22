@@ -2,6 +2,21 @@
 import AppKit
 import IOSurface
 
+extension GPUIColor {
+    private static let sRGB = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+
+    static func packed(_ color: CGColor) -> UInt32 {
+        guard color.pattern == nil, let channels = color.converted(to: sRGB, intent: .defaultIntent, options: nil)?.components, channels.count == 4 else { return 0 }
+        let packed = channels.reduce(UInt32(0)) { $0 << 8 | UInt32((max(0, min(1, $1.isFinite ? $1 : 0)) * 255).rounded()) }
+        return packed & 0xFF == 0 ? 0 : packed
+    }
+
+    static func unpacked(_ color: UInt32) -> CGColor {
+        func channel(_ shift: UInt32) -> CGFloat { CGFloat(color >> shift & 0xFF) / 255 }
+        return CGColor.loomSRGB(red: channel(24), green: channel(16), blue: channel(8), alpha: channel(0))
+    }
+}
+
 struct GPUILayerGeometry {
     private final class Matrix {
         let value: CATransform3D

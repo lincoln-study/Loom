@@ -5,7 +5,7 @@ mod paint;
 
 use anyhow::{Context, Result, bail, ensure};
 use damage::Damage;
-use frame::{Changes, Resources, Texture};
+use frame::{Changes, Frame, Resources, Texture};
 use gpui::{DevicePixels, Scene, Size, size};
 use gpui_renderer_metal::MetalRenderer;
 use list::List;
@@ -124,11 +124,11 @@ impl Surface {
         Ok(())
     }
 
-    fn stage(&mut self, bytes: &[u8]) -> Result<()> {
+    fn stage<'a>(&mut self, frame: impl Into<Frame<'a>>) -> Result<()> {
         let mut changes = Changes::default();
         let start = std::time::Instant::now();
         let runs = frame::read(
-            bytes,
+            frame,
             &self.list,
             &mut self.spare,
             &self.renderer,
@@ -152,8 +152,8 @@ impl Surface {
         Ok(())
     }
 
-    fn prepare(&mut self, bytes: &[u8]) -> Result<()> {
-        self.stage(bytes)?;
+    fn prepare<'a>(&mut self, frame: impl Into<Frame<'a>>) -> Result<()> {
+        self.stage(frame)?;
         if self.painted || self.pending == Damage::None {
             return Ok(());
         }
@@ -262,8 +262,8 @@ impl Surface {
         }
     }
 
-    fn read(&mut self, bytes: &[u8]) -> Result<Vec<u8>> {
-        self.prepare(bytes)?;
+    fn read<'a>(&mut self, frame: impl Into<Frame<'a>>) -> Result<Vec<u8>> {
+        self.prepare(frame)?;
         if self.pending != Damage::None {
             let damage = self.pending_bounds();
             let command_buffer =
@@ -326,14 +326,24 @@ pub fn loom_gpui_v2_destroy(id: u64) {
 }
 
 #[ffi_export]
-pub fn loom_gpui_v2_stage(id: u64, frame: c_slice::Ref<'_, u8>) -> bool {
-    with_surface(id, |surface| surface.stage(&frame))
+pub fn loom_gpui_v2_stage(
+    id: u64,
+    records: c_slice::Ref<'_, u8>,
+    pictures: c_slice::Ref<'_, c_slice::Ref<'_, u8>>,
+) -> bool {
+    let (records, pictures) = (&*records, &*pictures);
+    with_surface(id, |surface| surface.stage(Frame { records, pictures }))
 }
 
 #[ffi_export]
-pub fn loom_gpui_v2(id: u64, frame: c_slice::Ref<'_, u8>) -> bool {
+pub fn loom_gpui_v2(
+    id: u64,
+    records: c_slice::Ref<'_, u8>,
+    pictures: c_slice::Ref<'_, c_slice::Ref<'_, u8>>,
+) -> bool {
+    let (records, pictures) = (&*records, &*pictures);
     with_surface(id, |surface| {
-        surface.prepare(&frame)?;
+        surface.prepare(Frame { records, pictures })?;
         surface.draw_if_needed();
         Ok(())
     })
@@ -356,7 +366,7 @@ pub fn loom_gpui_v2_statistics(id: u64, mut out: c_slice::Mut<'_, f64>) -> bool 
     })
 }
 
-fn headless(w: u32, h: u32, scale: f32, frame: &[u8]) -> Result<Vec<u8>> {
+fn headless<'a>(w: u32, h: u32, scale: f32, frame: impl Into<Frame<'a>>) -> Result<Vec<u8>> {
     Surface::new(
         MetalRenderer::new_headless(Default::default())?,
         w,
@@ -371,16 +381,18 @@ pub fn loom_gpui_v2_render(
     w: u32,
     h: u32,
     scale: f32,
-    frame: c_slice::Ref<'_, u8>,
+    records: c_slice::Ref<'_, u8>,
+    pictures: c_slice::Ref<'_, c_slice::Ref<'_, u8>>,
     mut output: c_slice::Mut<'_, u8>,
 ) -> bool {
+    let (records, pictures) = (&*records, &*pictures);
     guard(|| {
         dimensions(w, h)?;
         ensure!(
             output.len() == (w * h * 4) as usize,
             "invalid output buffer"
         );
-        let data = headless(w, h, scale, &frame)?;
+        let data = headless(w, h, scale, Frame { records, pictures })?;
         for (src, dst) in data
             .as_chunks::<4>()
             .0

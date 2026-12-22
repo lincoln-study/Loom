@@ -1,0 +1,80 @@
+name: Pictures by reference
+on: push
+permissions:
+  contents: read
+  actions: read
+env:
+  PROBE_SCALE: '2'
+jobs:
+  bench:
+    runs-on: macos-26-intel
+    timeout-minutes: 170
+    steps:
+      - uses: actions/checkout@v4
+      - name: Machine
+        run: |
+          sudo xcode-select --switch /Applications/Xcode_26.2.app
+          xcrun -f metal || xcodebuild -downloadComponent MetalToolchain
+          sw_vers; sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            Devkit/gpui/target
+          key: probe-rust-intel-${{ hashFiles('Devkit/gpui/Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            probe-rust-intel-${{ hashFiles('Devkit/gpui/Cargo.lock') }}-
+            probe-rust-intel-
+      - uses: actions/download-artifact@v4
+        with:
+          name: bench
+          run-id: 51190136055
+          github-token: ${{ github.token }}
+          path: base
+      - name: Build
+        run: |
+          set -o pipefail
+          tar xzf base/bench.tgz -C base && ls base/out
+          export LOOM_BENCH=1
+          time bash Devkit/gpui/build.sh 2>&1 | grep -v "^ *Compiling" | tail -60
+          time swift build -c release --scratch-path .build/bench --product LoomLayoutBench 2>&1 | grep -v "^\[" | tail -80
+          bin=$(swift build -c release --scratch-path .build/bench --product LoomLayoutBench --show-bin-path | tail -1)
+          mkdir -p out/bin && cp "$bin/LoomLayoutBench" out/bin/ && cp -R "$bin"/*.bundle out/bin/ && cp -R Devkit/gpui/target/LoomGPUI.bundle out/
+          tar czf bench.tgz out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bench-pictures
+          path: bench.tgz
+      - name: Numbers
+        run: |
+          set +e
+          python3 probe/mem.py pair base/out,out media-grid-fling,chat-fling-live,chat-albums-loading,media-viewer-morph,profile-parallax,voice-playback 5
+  rest:
+    needs: bench
+    runs-on: macos-26-intel
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            probe
+            tools/arena
+      - uses: actions/download-artifact@v4
+        with:
+          name: bench-pictures
+      - uses: actions/download-artifact@v4
+        with:
+          name: bench
+          run-id: 51190136055
+          github-token: ${{ github.token }}
+          path: base
+      - name: Numbers
+        run: |
+          set +e
+          tar xzf bench.tgz; tar xzf base/bench.tgz -C base
+          python3 probe/mem.py pair base/out,out $(python3 -c "import json; done='media-grid-fling chat-fling-live chat-albums-loading media-viewer-morph profile-parallax voice-playback'.split(); first='sticker-grid-fling media-grid-zoom emoji-picker-fling gift-grid-live everything-window chat-history-prepend'.split(); names=[n for n, b in json.load(open('tools/arena/benches.json'))['benches'].items() if b['kind'] == 'layout' and n not in done]; print(','.join([n for n in first if n in names] + [n for n in names if n not in first]))") 4
+      - name: Categories
+        run: |
+          set +e
+          for scene in chat-fling-live media-grid-fling; do python3 probe/mem.py watch gpui $scene 38; done
