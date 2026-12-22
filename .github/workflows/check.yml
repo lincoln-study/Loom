@@ -1,0 +1,49 @@
+name: Portable interface checks
+on: push
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+      - run: curl --fail --silent --show-error --location --compressed https://www.swift.org/keys/all-keys.asc | gpg --batch --import -
+      - uses: swift-actions/setup-swift@v3
+        with:
+          swift-version: '6.2.3'
+      - name: New tests
+        run: |
+          set -o pipefail
+          swift test --filter 'LoomUIPortableTests|LoomTests.UnsafeInventoryTests' > new.txt 2>&1 || { grep -E "error:|warning: unre|failed" new.txt | sort -u | head -80; tail -30 new.txt; exit 1; }
+          grep -E "Test Case.*passed|Executed" new.txt
+          grep -nE "unhandled|warning: .*(Portable|PointerGesture)|Sources/LoomUI/.*warning" new.txt || true
+      - name: Apple imports in the portable part
+        run: |
+          ! grep -rnE "^(@preconcurrency |@testable |@_exported )?import (AppKit|Cocoa|UIKit|QuartzCore|CoreGraphics|CoreText|CoreAnimation|Metal|ImageIO)" Sources/LoomUI/Portable
+          ! grep -rnE "canImport|os\(macOS\)|NSView|NSEvent|CALayer" Sources/LoomUI/Portable
+      - name: Unsafe code check
+        run: git diff --unified=0 HEAD~2 HEAD -- Sources Tests | scripts/unsafe-diff.sh -
+      - name: Every test that CI runs
+        run: |
+          swift test --filter 'LoomTests|Loom3DPhysicsTests' > all.txt 2>&1 || { grep -E "error:|failed" all.txt | tail -60; exit 1; }
+          grep -E "Executed" all.txt
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: compnerd/gha-setup-swift@main
+        with:
+          swift-version: swift-6.2.3-release
+          swift-build: 6.2.3-RELEASE
+      - name: New tests
+        shell: bash
+        run: |
+          export MSYS2_ARG_CONV_EXCL=/STACK:
+          swift test -Xlinker /STACK:8388608 --filter 'LoomUIPortableTests' > new.txt 2>&1 || { grep -E "error:|failed" new.txt | sort -u | head -80; tail -30 new.txt; exit 1; }
+          grep -E "Test Case.*passed|Executed" new.txt
+          grep -nE "unhandled" new.txt || true
