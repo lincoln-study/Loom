@@ -248,6 +248,43 @@ package extension LoomGestureHost {
         return deliverScroll(e, at: p, dx: dx, dy: dy, phase: name, momentum: false, timestamp: timestamp, precise: precise, modifiers: modifiers, inverted: inverted)
     }
 
+    func gestureScroll(_ event: LoomScrollEvent, at p: CGPoint) -> Bool {
+        gestureScroll(at: p, phase: event.phase, momentum: event.momentum, dx: event.dx, dy: event.dy,
+                      timestamp: event.timestamp, precise: event.precise, modifiers: event.modifiers, inverted: event.inverted)
+    }
+
+    func gestureSwipe(at p: CGPoint, phase: LoomEventPhase, dx: CGFloat, dy: CGFloat) -> Bool {
+        switch phase {
+        case .began:
+            gestures.swipeDeltaX = 0
+            let vertical = abs(dy) > abs(dx)
+            gestures.swipeTarget = vertical ? nil : hit(runtime.root, p, { $0.style.onSwipe != nil })?.0
+            return gestures.swipeTarget != nil && dy == 0
+        case .changed:
+            guard gestures.swipeTarget != nil else { return false }
+            if gestures.swipeDeltaX == 0, abs(dy) > abs(dx) {
+                gestures.swipeTarget = nil
+                return false
+            }
+            gestures.swipeDeltaX += dx
+            return gestures.swipeDeltaX != 0
+        case .ended:
+            guard let e = gestures.swipeTarget else { return false }
+            gestures.swipeTarget = nil
+            let distance = gestures.swipeDeltaX
+            gestures.swipeDeltaX = 0
+            guard abs(distance) > 50, !e.style.disabled, let action = e.style.onSwipe else { return true }
+            runtime.perform(action: action, on: e, arguments: [.int((distance > 0) != e.rightToLeft ? -1 : 1)])
+            return true
+        case .cancelled:
+            gestures.swipeTarget = nil
+            gestures.swipeDeltaX = 0
+            return false
+        default:
+            return false
+        }
+    }
+
     func scrollHandler(at p: CGPoint) -> Element? {
         guard let e = hit(runtime.root, p, { $0.style.onScroll != nil && !$0.style.disabled })?.0 else { return nil }
         if e.style.yieldsToControls, controlAbove(e, at: p, scrollOnly: true) { return nil }
