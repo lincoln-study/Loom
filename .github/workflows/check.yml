@@ -1,0 +1,42 @@
+name: Interface tests on macOS
+on: push
+permissions:
+  contents: read
+jobs:
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 120
+    env:
+      FLAGS: -Xswiftc -Xfrontend -Xswiftc -disable-round-trip-debug-types
+      COVERED: 'LoomUITests\.(ControlYieldTests|MagnifyRotateGestureTests|ScrollGestureTests|PinchFollowsPointerGestureTests|PressGestureTests|DragThresholdTests|DragVelocityTests|PerViewDragThresholdTests|CollageDragTests|DragReflowTests|HitOffsetTests|LayoutDirectionTests|PointerLockTests|LazyAppearanceTests|RenderedTextFindTests|PointerTransformTests|LayerScrollTests|LayerScrollFrameRateTests|NavigationResumeTests|ScrollObserverFlushTests|StripWheelTests|PagerTests|InterfaceScaleTests|LazyRowResourceTests|AboveNativesInScrollTests|ScrollGestureVelocityModelTests|ScrollMomentumModelTests|ScrollRubberBandModelTests|AppKitTrackpadPipelineTests|HorizontalScrollViewTests)/'
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo xcode-select --switch /Applications/Xcode_26.2.app
+          swift --version; sw_vers; sysctl -n hw.ncpu; mkdir -p out
+      - name: Build
+        run: |
+          swift build --build-tests $FLAGS > out/build.txt 2>&1 || { grep -E "error:" out/build.txt | sort -u | head -60; tail -30 out/build.txt; exit 1; }
+          tail -3 out/build.txt
+      - name: Covered tests
+        run: |
+          swift test --skip-build $FLAGS --filter "$COVERED" > out/covered.txt 2>&1 || true
+          grep -E "^Test Case .*(passed|failed)" out/covered.txt | sed -E "s/ \([0-9.]+ seconds\)\.?//" | sort > out/covered-results.txt
+          grep -cE "passed$|passed\.$" out/covered-results.txt || true
+          grep "failed" out/covered-results.txt | head -60 || true
+          grep -E "Executed" out/covered.txt | tail -2 || true
+      - name: Every interface test
+        continue-on-error: true
+        timeout-minutes: 50
+        run: |
+          swift test --skip-build $FLAGS --filter 'LoomUITests\.' > out/all.txt 2>&1 || true
+          grep -E "^Test Case .*(passed|failed)" out/all.txt | sed -E "s/ \([0-9.]+ seconds\)\.?//" | sort > out/all-results.txt
+          grep -c "passed" out/all-results.txt || true
+          grep "failed" out/all-results.txt | head -100 || true
+          grep -E "Executed" out/all.txt | tail -2 || true
+          tail -5 out/all.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: results
+          path: out
