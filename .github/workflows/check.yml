@@ -18,8 +18,11 @@ jobs:
           swift-version: '6.2.3'
       - name: The step of the project's own workflow
         run: |
-          python3 -c 'import yaml; steps = yaml.safe_load(open("lab/xplat.txt"))["jobs"]["portable"]["steps"]; open("step.sh", "w").write(next(s for s in steps if "LoomTests" in s.get("name", ""))["run"])'
-          cat step.sh
-          bash --noprofile --norc -eo pipefail step.sh > all.txt 2>&1 && bad=0 || bad=$?
-          grep -E "error:|Executed .* tests|too long" all.txt | cut -c1-300 | tail -40
+          part() { python3 -c 'import sys, yaml; steps = yaml.safe_load(open(sys.argv[1]))["jobs"]["portable"]["steps"]; print(next(s for s in steps if "LoomTests" in s.get("name", ""))["run"])' "$1"; }
+          part lab/xplat_main.txt > before.sh; part lab/xplat.txt > after.sh; diff before.sh after.sh || true
+          for kind in before after; do
+            bash --noprofile --norc -eo pipefail $kind.sh > $kind.txt 2>&1 && bad=0 || bad=$?
+            echo "SUMMARY $kind: exit $bad"
+            grep -E "error:|Executed .* tests|too long" $kind.txt | cut -c1-300 | sort | uniq -c | tail -40
+          done
           exit $bad
