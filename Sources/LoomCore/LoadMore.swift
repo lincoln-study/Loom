@@ -109,7 +109,7 @@ public final class LoomLoadMoreTracker {
                     if fire { request(pager.id) }
                     continue
                 }
-                if !tokens.contains(pager.token) { tokens.append(pager.token) }
+                tokens.append(pager.token)
                 if let first = shared {
                     pager.threshold = max(first.hasMore ? first.threshold : 0, pager.hasMore ? pager.threshold : 0)
                     pager.hasMore = pager.hasMore || first.hasMore
