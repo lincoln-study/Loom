@@ -1,0 +1,62 @@
+name: Check
+on: push
+permissions:
+  contents: read
+jobs:
+  mac:
+    runs-on: macos-26-intel
+    timeout-minutes: 170
+    env:
+      FLAGS: -Xswiftc -Xfrontend -Xswiftc -disable-round-trip-debug-types
+      COVERED: 'LoomUITests\.(ControlYieldTests|MagnifyRotateGestureTests|ScrollGestureTests|PinchFollowsPointerGestureTests|PressGestureTests|DragThresholdTests|DragVelocityTests|LazyDragKeyTests|LongPressDelayTests|PointerLockTests|PerViewDragThresholdTests|CollageDragTests|DragReflowTests|HitOffsetTests|LayoutDirectionTests|LazyAppearanceTests|RenderedTextFindTests|PointerTransformTests|LayerScrollTests|LayerScrollPhysicsTests|LayerScrollFrameRateTests|NavigationResumeTests|ScrollObserverFlushTests|StripWheelTests|PagerTests|InterfaceScaleTests|LazyRowResourceTests|AboveNativesInScrollTests|ScrollGestureVelocityModelTests|ScrollMomentumModelTests|ScrollRubberBandModelTests|AppKitTrackpadPipelineTests|HorizontalScrollViewTests|ScrollToTests|ScrollRevealGapTests|ScrollTargetsTests|ScrollBendTests|DocumentScrollStateTests|ChatHistoryScrollOwnerTests|HorizontalLoadMoreTests|EngineGapsFlowTests|SplitTests|VisibleRectHookTests|ListScrollTests|SwipeScrollWheelTests|NativeScrollFollowTests|WheelGuardTests|SwipeDragTests|PagerRevealEdgeTests|SectionDirectionTests|SectionFolderSwitchTests|DocumentEventsTests|EditorFocusLayoutTests|FocusTests|FocusableOptOutTests|KeyRoutingTests|LoomSwipeTrackerTests|ShortcutKeyRoutingTests|SwipeActionsTests|TooltipTests)/'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: c90f8c2a6bc1d2a4b39b3943345b6fd070b222cc
+          fetch-depth: 30
+      - run: |
+          git log --oneline -1 | cat
+          sudo xcode-select --switch /Applications/Xcode_26.2.app
+          swift --version; sw_vers; sysctl -n hw.ncpu; mkdir -p out
+      - name: Keep only the tests of this change
+        run: |
+          sed -i '' -E 's/^( +\.testTarget\(name: "LoomTests", dependencies: \[[^]]*\])\),/\1, sources: ["PointerLockRoutingTests.swift", "PointerGestureTests.swift", "GestureSurface.swift", "FixedMeasurer.swift"]),/' Package.swift
+          sed -i '' -E '/^ +\.testTarget\(name: "Loom(UI)?Tests"/!{/^ +\.testTarget\(/d;}' Package.swift
+          rm Tests/LoomUITests/ImagePixelsTests.swift
+          grep -n "testTarget" Package.swift
+      - name: Build
+        run: |
+          swift build --build-tests $FLAGS > out/build.txt 2>&1 || { grep -E "error:" out/build.txt | sort -u | head -60; tail -30 out/build.txt; exit 1; }
+          tail -3 out/build.txt
+          grep -E "warning: |error: " out/build.txt | grep -E "(PointerLock|PointerLockBinding|CaptureHintPill|GestureBinding|PointerEvents|Gesture|GestureHost|LoomView|PointerLockTests|PointerLockRoutingTests)\.swift" | sort -u | head -20 || true
+      - name: Shared tests on macOS
+        run: |
+          swift test --skip-build $FLAGS --filter 'LoomTests\.(PointerLockRoutingTests|PointerGestureTests)/' > out/shared.txt 2>&1 || { grep -E "error:|failed" out/shared.txt | head -40; exit 1; }
+          grep -E "Executed" out/shared.txt
+      - name: Pointer lock and wheel tests
+        run: |
+          swift test --skip-build $FLAGS --filter "$COVERED" > out/covered.txt 2>&1 || true
+          grep -E "^Test Case .*PointerLockTests.*(passed|failed)" out/covered.txt || true
+          grep -E "^Test Case .*(passed|failed)" out/covered.txt | sed -E "s/ \([0-9.]+ seconds\)\.?//" | sort > out/covered-results.txt
+          grep -cE "passed" out/covered-results.txt || true
+          grep -E "failed|error:" out/covered.txt | head -60 || true
+          grep -E "Executed" out/covered.txt | tail -2 || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: covered
+          path: out
+      - name: Every interface test
+        continue-on-error: true
+        timeout-minutes: 60
+        run: |
+          swift test --skip-build $FLAGS --filter 'LoomUITests\.' > out/all.txt 2>&1 || true
+          grep -E "^Test Case .*(passed|failed)" out/all.txt | sed -E "s/ \([0-9.]+ seconds\)\.?//" | sort > out/all-results.txt
+          grep -c "passed" out/all-results.txt || true
+          grep "failed" out/all-results.txt | head -100 || true
+          grep -E "Executed" out/all.txt | tail -2 || true
+          tail -5 out/all.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: results
+          path: out
