@@ -1,0 +1,67 @@
+name: Every macOS test
+on:
+  push:
+    branches: [check-mac-a4]
+permissions:
+  contents: read
+concurrency:
+  group: check-mac-a4
+  cancel-in-progress: true
+jobs:
+  suite:
+    name: macOS ${{ matrix.name }}
+    runs-on: macos-26-intel
+    timeout-minutes: 80
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: change, ref: '02f4232a021b92b7179678f8be94b62ba1760067' }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - run: sudo xcode-select --switch /Applications/Xcode_26.2.app
+      - uses: swift-actions/setup-swift@v3
+        with: { swift-version: '6.2.3' }
+      - name: Build everything
+        run: |
+          git checkout -qf "${{ matrix.ref }}"
+          git log --oneline -1 | cat
+          set -o pipefail
+          swift build --build-tests -Xswiftc -Xfrontend -Xswiftc -disable-round-trip-debug-types > build.txt 2>&1 || { grep -E "error:" build.txt | sort -u | head -40; tail -5 build.txt; exit 1; }
+          tail -2 build.txt
+      - name: All tests of LoomUI, going on after a crash
+        run: |
+          cat > suite.py <<'PY'
+          import re, subprocess
+          out = subprocess.run(["swift", "test", "list", "--skip-build"], capture_output=True, text=True).stdout
+          rest = sorted({l.split("/")[0] for l in out.splitlines() if re.match(r"(LoomUITests|LoomUIPortableTests|LoomTests|LoomNavigationTests)\.", l)})
+          print(len(rest), "classes", flush=True)
+          passed, skipped, failed, crashed, messages = 0, 0, {}, [], []
+          for turn in range(25):
+              if not rest: break
+              pattern = "^(" + "|".join(re.escape(c) for c in rest) + ")/"
+              try:
+                  p = subprocess.run(["swift", "test", "--skip-build", "--filter", pattern], capture_output=True, timeout=1500)
+                  text, code = (p.stdout + b"\n" + p.stderr).decode("utf-8", "replace"), p.returncode
+              except subprocess.TimeoutExpired as e:
+                  text, code = ((e.stdout or b"") + b"\n" + (e.stderr or b"")).decode("utf-8", "replace"), "timeout"
+              passed += len(re.findall(r"Test Case '-\[[^\]]+\]' passed", text))
+              skipped += len(re.findall(r"Test Case '-\[[^\]]+\]' skipped", text))
+              for m in re.finditer(r"([\w+]+\.swift:\d+): error: -\[([\w.]+ \w+)\] : (.{0,170})", text):
+                  failed.setdefault(m[2], []).append(f"{m[1]} {m[3]}")
+              begun = {m for m in re.findall(r"Test Case '-\[([\w.]+) \w+\]' started", text)}
+              left = [c for c in rest if c not in begun]
+              if "unexpected signal" not in text and code in (0, 1) and (not left or not begun): break
+              last = re.findall(r"Test Case '-\[([\w.]+ \w+)\]' started", text)
+              crashed.append((last[-1] if last else "?", code, " ".join(re.findall(r"[\w/]+\.swift:\d+: Fatal error[^\n]{0,120}", text)[-1:])))
+              if not begun: break
+              rest = left
+          print(f"RESULT passed {passed} skipped {skipped} failed {len(failed)} crashed {len(crashed)} classes left {len(rest) if crashed and not begun else 0}")
+          for name in sorted(failed): print("FAILED", name, "|", failed[name][0], f"(+{len(failed[name]) - 1})" if len(failed[name]) > 1 else "")
+          for c in crashed: print("CRASHED", *c)
+          PY
+          python3 suite.py
