@@ -635,6 +635,26 @@ final class PhysicsTests: XCTestCase {
         XCTAssertEqual(force.y, -10 * w.mass(load), accuracy: 0.5)
     }
 
+    func testEveryKindOfJointKeepsTheImpulseThatCarriesItsBody() {
+        for type in [P2JointType.distance, .revolute, .weld, .mouse, .motor, .prismatic, .wheel] {
+            let w = P2World()
+            w.gravity = V2(0, 10)
+            let hook = w.createBody(P2BodyDef(type: .static))
+            let load = w.createBody(P2BodyDef(type: .dynamic, position: V2(0, 2)))
+            w.addShape(load, .box(0.5, 0.5))
+            var definition = P2JointDef(type: type, bodyA: hook, bodyB: load)
+            definition.localAnchorA = V2(0, type == .distance || type == .motor ? 0 : 2)
+            definition.length = 2
+            definition.target = V2(0, 2)
+            definition.linearOffset = V2(0, 2)
+            definition.maxForce = 100
+            definition.maxTorque = 100
+            let joint = w.createJoint(definition)
+            for _ in 0..<120 { w.step(1 / 60.0, substeps: 4) }
+            XCTAssertEqual(w.jointImpulse(joint), 10 * w.mass(load) / 240, accuracy: 0.001, "\(type)")
+        }
+    }
+
     func testRejectsNonFiniteInput() {
         let w = P2World()
         let b = w.createBody(P2BodyDef(type: .dynamic, position: V2(.nan, .infinity)))
