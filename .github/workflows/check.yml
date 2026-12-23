@@ -1,0 +1,30 @@
+name: Check
+on: push
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: c90f8c2a6bc1d2a4b39b3943345b6fd070b222cc
+      - uses: compnerd/gha-setup-swift@main
+        with:
+          swift-version: swift-6.2.3-release
+          swift-build: 6.2.3-RELEASE
+      - name: New tests
+        shell: bash
+        run: |
+          export MSYS2_ARG_CONV_EXCL=/STACK:
+          git log --oneline -1 | cat
+          for i in 1 2 3; do
+            code=0
+            swift test -Xlinker /STACK:8388608 --filter 'LoomTests\.PointerLockRoutingTests/' --filter 'LoomTests\.PointerGestureTests/' > new.txt 2>&1 || code=$?
+            echo "try $i, exit code $code, $(wc -l < new.txt) lines"
+            if [ -s new.txt ]; then break; fi
+          done
+          grep -E "error:|failed" new.txt | sort -u | head -60 || true
+          grep -E "Test Case.*passed|Executed" new.txt || tail -40 new.txt
+          exit $code
