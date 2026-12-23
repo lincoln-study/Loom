@@ -36,6 +36,29 @@ final class GLTFJPEGTests: XCTestCase {
         }
     }
 
+    func testTransformKeepsEveryRounding() {
+        var state: UInt64 = 7
+        func next(_ count: Int) -> Int {
+            state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            return Int(state >> 33) % count
+        }
+        let edges: [Int16] = [.min, .max, -1, 0, 1]
+        let shapes: [(String, Int, UInt32, (Int) -> Int16)] = [
+            ("flat", 40, 0xD199_0E98, { place in place == 0 ? Int16(next(51) - 25) : 0 }),
+            ("one row", 40, 0x3AA5_89AF, { place in place < 8 ? Int16(next(13) - 6) : 0 }),
+            ("one column", 40, 0x3E6D_4847, { place in place % 8 == 0 ? Int16(next(13) - 6) : 0 }),
+            ("few", 40, 0x8E33_22C7, { _ in next(5) == 0 ? Int16(next(13) - 6) : 0 }),
+            ("all", 40, 0xE5F0_3036, { _ in Int16(next(5) - 2) }),
+            ("largest", 65535, 0x759F_8CA7, { _ in edges[next(5)] })
+        ]
+        for (name, highest, checksum, value) in shapes {
+            let table = (0..<64).map { _ in 1 + next(highest) }
+            let coefficients = (0..<(12 * 64)).map { value($0 % 64) }
+            let samples = GLTFJPEGTransform.samples(coefficients, table, columns: 4, rows: 3)
+            XCTAssertEqual(LoomInflater.crc32(samples[...]), checksum, name)
+        }
+    }
+
     func testRejectsImagesOverThePixelLimitAndCutFiles() throws {
         for sample in samples {
             let jpeg = try bytes(sample)

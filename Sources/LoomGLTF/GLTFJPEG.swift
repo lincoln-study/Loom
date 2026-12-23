@@ -362,25 +362,24 @@ struct GLTFJPEG {
         let isRGB = isRGB
         return GLTFPNG.Image.render(width: width, height: height, maxDimension: maxDimension) { y, pixels, start in
             for index in planes.indices { expand(samples[index], planes[index], row: y, to: &lines[index]) }
-            var target = start
-            for x in 0..<width {
-                let first = Int(lines[0][x])
-                if planes.count == 1 {
-                    pixels[target] = UInt8(first)
-                    pixels[target + 1] = UInt8(first)
-                    pixels[target + 2] = UInt8(first)
-                } else if isRGB {
-                    pixels[target] = UInt8(first)
-                    pixels[target + 1] = lines[1][x]
-                    pixels[target + 2] = lines[2][x]
-                } else {
-                    let blue = Int(lines[1][x]) - 128, red = Int(lines[2][x]) - 128
-                    pixels[target] = GLTFJPEGTransform.byte(first + (91881 * red + 32768) >> 16)
-                    pixels[target + 1] = GLTFJPEGTransform.byte(first + (32768 - 22554 * blue - 46802 * red) >> 16)
-                    pixels[target + 2] = GLTFJPEGTransform.byte(first + (116130 * blue + 32768) >> 16)
+            let first = lines[0], second = lines[lines.count / 2], third = lines[lines.count - 1]
+            if isRGB || lines.count == 1 {
+                for x in 0..<width {
+                    let target = start + x * 4
+                    pixels[target] = first[x]
+                    pixels[target + 1] = second[x]
+                    pixels[target + 2] = third[x]
+                    pixels[target + 3] = 255
                 }
+                return
+            }
+            for x in 0..<width {
+                let target = start + x * 4
+                let light = Int(first[x]), blue = Int(second[x]) - 128, red = Int(third[x]) - 128
+                pixels[target] = GLTFJPEGTransform.byte(light + (91881 * red + 32768) >> 16)
+                pixels[target + 1] = GLTFJPEGTransform.byte(light + (32768 - 22554 * blue - 46802 * red) >> 16)
+                pixels[target + 2] = GLTFJPEGTransform.byte(light + (116130 * blue + 32768) >> 16)
                 pixels[target + 3] = 255
-                target += 4
             }
         }
     }
@@ -399,11 +398,17 @@ struct GLTFJPEG {
             }
             func value(_ x: Int) -> Int { down == 1 ? Int(samples[near + x]) : Int(samples[near + x]) * 3 + Int(samples[other + x]) }
             let shift = down == 1 ? 2 : 4, left = down == 1 ? 1 : 8, right = down == 1 ? 2 : 7
+            var middle = value(0), before = middle
             for x in 0..<plane.width {
-                let middle = value(x)
-                line[x * 2] = UInt8((middle * 3 + (x == 0 ? middle : value(x - 1)) + left) >> shift)
-                line[x * 2 + 1] = UInt8((middle * 3 + (x == plane.width - 1 ? middle : value(x + 1)) + right) >> shift)
+                let after = x == plane.width - 1 ? middle : value(x + 1)
+                line[x * 2] = UInt8((middle * 3 + before + left) >> shift)
+                line[x * 2 + 1] = UInt8((middle * 3 + after + right) >> shift)
+                (before, middle) = (middle, after)
             }
+            return
+        }
+        if across == 1 {
+            line.replaceSubrange(0..<width, with: samples[near..<(near + width)])
             return
         }
         for x in 0..<width { line[x] = samples[near + x / across] }
@@ -513,42 +518,43 @@ enum GLTFJPEGTransform {
             for column in 0..<columns {
                 let block = (row * columns + column) * 64
                 let corner = row * 8 * stride + column * 8
-                for index in 0..<64 { work[index] = Int(coefficients[block + index]) * table[index] }
-                for x in 0..<8 { turn(&work, x, 8, scale: 11, isLast: false) }
+                for x in 0..<8 {
+                    turn(scale: 11, from: { Int(coefficients[block + x + $0 * 8]) &* table[x + $0 * 8] }, to: { work[x + $0 * 8] = $1 })
+                }
                 for y in 0..<8 {
-                    turn(&work, y * 8, 1, scale: 18, isLast: true)
-                    for x in 0..<8 { result[corner + y * stride + x] = byte(work[y * 8 + x] + 128) }
+                    let start = corner + y * stride
+                    turn(scale: 18, from: { work[y * 8 + $0] }, to: { result[start + $0] = byte($1 &+ 128) })
                 }
             }
         }
         return result
     }
 
-    private static func turn(_ work: inout [Int], _ start: Int, _ step: Int, scale: Int, isLast: Bool) {
-        let v0 = work[start], v1 = work[start + step], v2 = work[start + step * 2], v3 = work[start + step * 3]
-        let v4 = work[start + step * 4], v5 = work[start + step * 5], v6 = work[start + step * 6], v7 = work[start + step * 7]
+    @inline(__always)
+    private static func turn(scale: Int, from read: (Int) -> Int, to write: (Int, Int) -> Void) {
+        let v0 = read(0), v1 = read(1), v2 = read(2), v3 = read(3), v4 = read(4), v5 = read(5), v6 = read(6), v7 = read(7)
+        let half = 1 &<< (scale - 1)
         if v1 | v2 | v3 | v4 | v5 | v6 | v7 == 0 {
-            let value = isLast ? (v0 + 16) >> 5 : v0 << 2
-            for index in 0..<8 { work[start + index * step] = value }
+            let value = (v0 &<< 13 &+ half) &>> scale
+            for index in 0..<8 { write(index, value) }
             return
         }
-        let shared = (v2 + v6) * 4433
-        let even2 = shared - v6 * 15137, even3 = shared + v2 * 6270
-        let even0 = (v0 + v4) << 13, even1 = (v0 - v4) << 13
-        let a0 = even0 + even3, a3 = even0 - even3, a1 = even1 + even2, a2 = even1 - even2
-        let mix = (v7 + v3 + v5 + v1) * 9633
-        let z1 = (v7 + v1) * -7373, z2 = (v5 + v3) * -20995
-        let z3 = (v7 + v3) * -16069 + mix, z4 = (v5 + v1) * -3196 + mix
-        let b0 = v7 * 2446 + z1 + z3, b1 = v5 * 16819 + z2 + z4
-        let b2 = v3 * 25172 + z2 + z3, b3 = v1 * 12299 + z1 + z4
-        let half = 1 << (scale - 1)
-        work[start] = (a0 + b3 + half) >> scale
-        work[start + step * 7] = (a0 - b3 + half) >> scale
-        work[start + step] = (a1 + b2 + half) >> scale
-        work[start + step * 6] = (a1 - b2 + half) >> scale
-        work[start + step * 2] = (a2 + b1 + half) >> scale
-        work[start + step * 5] = (a2 - b1 + half) >> scale
-        work[start + step * 3] = (a3 + b0 + half) >> scale
-        work[start + step * 4] = (a3 - b0 + half) >> scale
+        let shared = (v2 &+ v6) &* 4433
+        let even2 = shared &- v6 &* 15137, even3 = shared &+ v2 &* 6270
+        let even0 = (v0 &+ v4) &<< 13, even1 = (v0 &- v4) &<< 13
+        let a0 = even0 &+ even3, a3 = even0 &- even3, a1 = even1 &+ even2, a2 = even1 &- even2
+        let mix = (v7 &+ v3 &+ v5 &+ v1) &* 9633
+        let z1 = (v7 &+ v1) &* -7373, z2 = (v5 &+ v3) &* -20995
+        let z3 = (v7 &+ v3) &* -16069 &+ mix, z4 = (v5 &+ v1) &* -3196 &+ mix
+        let b0 = v7 &* 2446 &+ z1 &+ z3, b1 = v5 &* 16819 &+ z2 &+ z4
+        let b2 = v3 &* 25172 &+ z2 &+ z3, b3 = v1 &* 12299 &+ z1 &+ z4
+        write(0, (a0 &+ b3 &+ half) &>> scale)
+        write(7, (a0 &- b3 &+ half) &>> scale)
+        write(1, (a1 &+ b2 &+ half) &>> scale)
+        write(6, (a1 &- b2 &+ half) &>> scale)
+        write(2, (a2 &+ b1 &+ half) &>> scale)
+        write(5, (a2 &- b1 &+ half) &>> scale)
+        write(3, (a3 &+ b0 &+ half) &>> scale)
+        write(4, (a3 &- b0 &+ half) &>> scale)
     }
 }
