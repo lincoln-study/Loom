@@ -49,6 +49,21 @@ final class ImageShotTests: XCTestCase {
         }
     }
 
+    func testAnImageTakesTheCornersOfItsFrame() throws {
+        func image(_ name: String, _ mode: String, _ modifiers: String = "", height: Int = 40) -> String { "Image(\"\(name)\").contentMode(\"\(mode)\").frame(width: 40, height: \(height))\(modifiers)" }
+        func rounded(_ image: String) throws -> Data { try shot("ZStack { \(image) }.frame(width: 40, height: 40).cornerRadius(20).clip()") }
+        for (name, mode, clips) in [("photo", "fill", true), ("photo", "fit", false), ("photo", "stretch", false), ("wide", "fill", true), ("wide", "center", true), ("wide", "fit", false), ("wide", "stretch", false)] {
+            let square = try shot(image(name, mode)), round = try rounded(image(name, mode))
+            XCTAssertNotEqual(round, square, "\(name) \(mode)")
+            XCTAssertEqual(try shot(image(name, mode, ".cornerRadius(20)")), clips ? round : square, "\(name) \(mode)")
+            XCTAssertEqual(try shot(image(name, mode, ".cornerRadius(20).clip()")), round, "\(name) \(mode)")
+        }
+        XCTAssertEqual(try rounded(image("photo", "fit")), try rounded(image("photo", "fill", height: 30)))
+        for modifiers in [".cornerRadius(8)", ".cornerRadius(8).clip()"] {
+            XCTAssertEqual(try shot(image("plate", "center", modifiers)), try shot(image("plate", "center")), modifiers)
+        }
+    }
+
     func testAnSVGIconStretchesToItsFrame() throws {
         func drawn(_ name: String, _ mode: String) throws -> Data {
             try shot("Image(\"\(name)\").contentMode(\"\(mode)\").frame(width: 40, height: 20)")

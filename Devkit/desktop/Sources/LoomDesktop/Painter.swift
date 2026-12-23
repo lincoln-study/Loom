@@ -1043,7 +1043,7 @@ final class Painter {
         switch e.kind {
         case .text: text(e, look, c, inner, visible)
         case .image:
-            asking(for: e.frame.size, look.padding) { picture(e, look, c, inner, s.clip ? radii : Radii(), blur: shown?.blur ?? look.blur) }
+            asking(for: e.frame.size, look.padding) { picture(e, look, c, inner, radii.isZero || s.clip || LoomImagePlacement(s.contentMode)?.clips == true ? radii : Radii(), blur: shown?.blur ?? look.blur) }
             if !s.checkmark.isEmpty { checkmark(e, look, c, inner, turn: turn) }
         case .svg:
             if let vector = s.vector {
@@ -1259,7 +1259,7 @@ final class Painter {
         let s = e.style, name = face.name
         if !s.checkmark.isEmpty, !images.takesInk(name), images.symbolSize(name, s.symbol) == nil, let size = images.size(name), size.width > 0, size.height > 0, size != rect.size {
             let place = LoomImagePlacement.center.rect(of: size, in: rect)
-            if s.clip { return c.clipping(rect, radii) { image(e, face, $0, place, Radii(), blur: blur) } }
+            if s.clip || !radii.isZero { return c.clipping(rect, radii) { image(e, face, $0, place, Radii(), blur: blur) } }
             return image(e, face, c, place, radii, blur: blur)
         }
         let tint = face.tint ?? (images.takesInk(name) && !s.originalColors ? palette.ink(foreground(e), "accent") : nil)
@@ -1299,7 +1299,7 @@ final class Painter {
             }
             let parts = parts(placement, of: size, in: rect, on: c)
             switch placement {
-            case .fit, .stretch: parts.forEach { body(c, $0.picture) }
+            case .fit where radii.isZero, .stretch where radii.isZero: parts.forEach { body(c, $0.picture) }
             default: c.clipping(rect, radii) { c in parts.forEach { part in c.clipping(part.target, Radii()) { body($0, part.picture) } } }
             }
         case let .bitmap(id, scale)?:

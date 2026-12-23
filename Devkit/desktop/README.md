@@ -67,7 +67,7 @@ Not simulated: soft bodies, particle ropes and cloth, fluids and grains, letters
 
 ## Rounded clips
 
-A rounded `clip()` cuts everything in the view. Boxes and pictures get the corners themselves. If a path, text, a shadow or a radial gradient reaches into a corner, the renderer masks the whole view. Without effects these are cut by the rectangle.
+A rounded `clip()` cuts everything in the view. Boxes and pictures get the corners themselves. If a path, text, a shadow, a radial gradient or a picture that doesn't fill the view reaches into a corner, the renderer masks the whole view. Without effects these are cut by the rectangle.
 
 ## Blur
 

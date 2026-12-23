@@ -26,6 +26,10 @@ struct Area {
         left - margin <= o.right && right + margin >= o.left && top - margin <= o.bottom && bottom + margin >= o.top
     }
 
+    func contains(_ o: Area, within margin: Double = 0) -> Bool {
+        left - margin <= o.left && right + margin >= o.right && top - margin <= o.top && bottom + margin >= o.bottom
+    }
+
     func shared(_ o: Area) -> Area {
         guard touches(o) else { return .nowhere }
         return Area(left: max(left, o.left), top: max(top, o.top), right: min(right, o.right), bottom: min(bottom, o.bottom))

@@ -517,8 +517,15 @@ struct Canvas {
     }
 
     func image(_ id: UInt32, _ rect: CGRect, picture: CGRect, _ radii: Radii, time: Double, tint: Ink?) -> Bool {
+        let fills = Area(picture).contains(Area(rect), within: 0.01), seen = fills ? rect : rect.intersection(picture)
+        guard fills || !seen.isNull else { return true }
+        guard fills || radii.isZero else {
+            var drawn = false
+            clipping(rect, radii) { drawn = $0.image(id, seen, picture: picture, Radii(), time: time, tint: tint) }
+            return drawn
+        }
         let whole = t.area(picture)
-        let (r, c) = shaped(rect, radii)
+        let (r, c) = shaped(seen, radii)
         guard r.width > 0, r.height > 0 else { return true }
         let ink = tint?.packed ?? 0, unseen = tint != nil && ink & 0xff == 0
         if c.isSmooth { loom_smooth_corners(true) }
