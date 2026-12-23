@@ -124,6 +124,12 @@ final class ScrollActions {
         e.kind == .hscroll ? e.scrollOffset.x : e.scrollOffset.y
     }
 
+    private func goal(_ scroll: Element) -> CGFloat {
+        guard let motion = motions[ObjectIdentifier(scroll)], motion.scroll === scroll,
+              let target = motion.target, target.style.id == motion.request.id else { return position(scroll) }
+        return revisedOffset(motion.request, target, scroll) ?? motion.to
+    }
+
     private func clamp(_ e: Element, _ value: CGFloat) -> CGFloat {
         e.kind == .hscroll ? LoomScrollTargeting.clampedOffset(value, contentLength: e.contentSize.width, viewportLength: e.frame.width) : min(e.maxScrollOffset, max(0, value))
     }
@@ -140,7 +146,7 @@ final class ScrollActions {
             return target.kind.isScroll ? (target, target.leadingScrollOffset(value)) : nil
         case let .by(delta):
             guard target.kind.isScroll else { return nil }
-            let current = target.kind == .hscroll ? target.leadingScrollOffset(position(target)) : position(target)
+            let current = target.kind == .hscroll ? target.leadingScrollOffset(goal(target)) : goal(target)
             return (target, target.leadingScrollOffset(current + delta))
         case let .anchor(anchor, _) where target.kind.isScroll:
             let end = LoomScrollTargeting.isEndAnchor(anchor)
