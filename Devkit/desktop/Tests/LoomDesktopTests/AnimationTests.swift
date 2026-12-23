@@ -123,6 +123,22 @@ final class AnimationTests: XCTestCase {
         XCTAssertNil(try still.paint(3, ["on": .bool(true)]).wake)
     }
 
+    func testBorderSidesGrowWhileTheSameSidesAreShown() throws {
+        func sides(_ border: String) throws -> [Insets] {
+            let stage = try box(border + #".animation(duration: 1, curve: "linear")"#)
+            _ = try stage.paint(2)
+            _ = try stage.paint(3, ["on": .bool(true)])
+            let middle = try stage.paint(3.5), end = try stage.paint(4.1)
+            XCTAssertEqual(middle.wake != nil, middle.look.sides != end.look.sides)
+            XCTAssertNil(end.wake)
+            return [middle.look.sides, end.look.sides]
+        }
+        XCTAssertEqual(try sides(##".border("#000000", top: on ? 60 : 4, leading: 2)"##),
+                       [Insets(top: 32, leading: 2, bottom: 0, trailing: 0), Insets(top: 60, leading: 2, bottom: 0, trailing: 0)])
+        let switched = Insets(top: 0, leading: 0, bottom: 8, trailing: 0)
+        XCTAssertEqual(try sides(##".border("#000000", top: on ? 0 : 4, bottom: on ? 8 : 0)"##), [switched, switched])
+    }
+
     func testPathGeometryUpdatesGlassWithoutRefitting() throws {
         let a = try XCTUnwrap(PathFrame("M0 0 H80 V40 Z"))
         let b = try XCTUnwrap(PathFrame("M0 0 H40 V40 Z"))

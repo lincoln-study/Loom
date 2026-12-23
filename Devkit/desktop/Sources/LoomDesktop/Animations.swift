@@ -25,6 +25,8 @@ extension Insets: Blended {
         func side(_ from: CGFloat, _ to: CGFloat) -> CGFloat { max(0, CGFloat(Double(from).blended(Double(to), t))) }
         return Insets(top: side(top, to.top), leading: side(leading, to.leading), bottom: side(bottom, to.bottom), trailing: side(trailing, to.trailing))
     }
+
+    fileprivate var shownSides: [Bool] { [top > 0, leading > 0, bottom > 0, trailing > 0] }
 }
 
 extension Radii: Blended {
@@ -153,6 +155,7 @@ struct Shown {
     var fill: Tone
     var border: Double
     var edge: Tone
+    var sides: Insets
     var dividerInk: Ink?
     var gradientColors: [Ink]?
     var gradientStops: [Double]?
@@ -419,7 +422,7 @@ final class Animations {
         var paint = 0
         var center: Track<CGPoint>, size: Track<CGSize>, padding: Track<Insets>, opacity: Track<Double>, turn: Track<Turn>
         var radii: Track<Radii>, fill: Track<Tone>, border: Track<Double>, edge: Track<Tone>
-        var path: MorphingPath, stroke: Track<StrokeTrim>
+        var path: MorphingPath, stroke: Track<StrokeTrim>, sides: Track<Insets>
 
         init(_ e: Element, _ look: Shown) {
             element = e
@@ -436,10 +439,11 @@ final class Animations {
             edge = Track(look.edge)
             path = MorphingPath(e.style.pathData)
             stroke = Track(StrokeTrim(e.style.stroke))
+            sides = Track(look.sides)
         }
 
         var running: Bool {
-            center.running || size.running || padding.running || opacity.running || turn.running || radii.running || fill.running || border.running || edge.running || path.running || stroke.running
+            center.running || size.running || padding.running || opacity.running || turn.running || radii.running || fill.running || border.running || edge.running || path.running || stroke.running || sides.running
         }
     }
 
@@ -577,6 +581,8 @@ final class Animations {
         out.border = max(0, motion.border.aim(look.border, curve, at: time))
         out.edge = motion.edge.aim(look.edge, recolor, at: time)
         out.pathFrame = motion.path.aim(s.pathData, fits: s.contentMode != "original", in: out.frame.size, curve, at: time)
+        let grows = LoomPathMorph.start(from: motion.sides.target, to: look.sides, commands: \.shownSides) != nil
+        out.sides = motion.sides.aim(look.sides, grows ? curve : nil, at: time)
         if e.kind == .svg || !s.pathData.isEmpty {
             let trim = motion.stroke.aim(StrokeTrim(s.stroke), curve, at: time)
             if motion.stroke.running { out.pathStroke = trim }
