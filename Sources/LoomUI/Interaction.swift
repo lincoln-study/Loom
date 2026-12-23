@@ -261,3 +261,99 @@ extension LoomView {
         ripple.fade()
     }
 }
+
+extension Element {
+    var defaultHoverFeedback: Bool { LoomView.buttonHoverFallback && defaultFeedback }
+
+    var defaultFeedback: Bool { LoomView.buttonFeedback && takesButtonFeedback }
+}
+
+extension Renderer {
+    func stateBackground(_ e: Element, pressed on: Bool, hovered: Bool) -> CGColor? {
+        if on, let press = e.style.pressColor { return theme.color(press, default: "highlight") }
+        if hovered, let color = theme.colorOrNil(e.hoverFill(feedback: e.defaultHoverFeedback)) { return color }
+        if e.kind == .slider || e.kind == .progress || e.kind == .stepSlider { return nil }
+        return theme.colorOrNil(e.style.background) ?? (e.renderObject as? LoomLayer)?.groupBackground
+    }
+
+    private func stateContent(_ e: Element) -> LoomStateContent? {
+        guard e.style.hasStateContent, let owner = e.stateOwner else { return nil }
+        statefulTargets.add(owner)
+        return e.stateContent(of: owner, pressed: pressTarget === owner, hovered: hoverTarget === owner)
+    }
+
+    func prepareState(_ l: LoomLayer, _ e: Element) {
+        guard e.style.hasStateContent || l.hasState else { return }
+        let content = stateContent(e), tint = theme.colorOrNil(content?.tint)
+        if let i = l as? ImageLayer {
+            i.stateImage = content?.image
+            i.stateTint = tint
+        } else if let t = l as? TextLayer {
+            t.stateColor = tint
+        }
+    }
+
+    func applyStateContent(_ t: Element?) {
+        guard let t = t else { return }
+        func visit(_ e: Element) {
+            if e.style.hasStateContent, e.stateOwner === t, let l = e.renderObject as? LoomLayer {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                prepareState(l, e)
+                l.configure(e, theme: theme)
+                CATransaction.commit()
+            }
+            e.children.forEach(visit)
+        }
+        visit(t)
+    }
+}
+
+extension LoomCursor {
+    var shape: NSCursor? {
+        switch self {
+        case .arrow: return .arrow
+        case .pointingHand: return .pointingHand
+        case .iBeam: return .iBeam
+        case .iBeamVertical: return .iBeamCursorForVerticalLayout
+        case .crosshair: return .crosshair
+        case .openHand: return .openHand
+        case .closedHand: return .closedHand
+        case .resizeLeft: return .resizeLeft
+        case .resizeRight: return .resizeRight
+        case .resizeLeftRight: return .resizeLeftRight
+        case .resizeUp: return .resizeUp
+        case .resizeDown: return .resizeDown
+        case .resizeUpDown: return .resizeUpDown
+        case .resizeNorthWestSouthEast: return LoomCursor.system("_windowResizeNorthWestSouthEastCursor")
+        case .resizeNorthEastSouthWest: return LoomCursor.system("_windowResizeNorthEastSouthWestCursor")
+        case .operationNotAllowed: return .operationNotAllowed
+        case .dragCopy: return .dragCopy
+        case .dragLink: return .dragLink
+        case .contextualMenu: return .contextualMenu
+        case .disappearingItem: return .disappearingItem
+        }
+    }
+
+    private static func system(_ selector: String) -> NSCursor? {
+        let sel = NSSelectorFromString(selector)
+        guard NSCursor.responds(to: sel) else { return nil }
+        return NSCursor.perform(sel)?.takeUnretainedValue() as? NSCursor
+    }
+}
+
+extension LoomView {
+    static func cursor(named name: String) -> NSCursor? { LoomCursor(name: name)?.shape }
+
+    func elementCursor(at p: CGPoint) -> NSCursor? {
+        guard Self.buttonPointer || pointerCensus.contains(.cursor), let (e, local) = hit(runtime.root, p, {
+            !$0.style.cursor.isEmpty || ($0.kind == .stepSlider && isInteractive($0)) ||
+                (Self.buttonPointer && !$0.style.disabled && ($0.kind == .button || $0.style.onTap != nil) && $0.style.accessibilityRole != "none")
+        }) else { return nil }
+        if e.style.cursor.isEmpty && e.kind != .stepSlider { return .pointingHand }
+        if e.style.cursor.isEmpty {
+            return (e.renderObject as? StepSliderLayer)?.stepRects.contains { $0.contains(local) } == true ? .pointingHand : nil
+        }
+        return LoomView.cursor(named: e.style.cursor)
+    }
+}

@@ -3880,7 +3880,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
                 return
             }
         }
-        if colored || e.defaultFeedback || e.style.ripple != nil || e.style.pressOpacity >= 1 { return }
+        guard e.dimsOnPress(feedback: e.defaultFeedback) else { return }
         let dim = Float(e.style.pressOpacity)
         guard let (l, base) = pressTarget(e) else {
             for c in e.children { setPressedChildren(c, on) }
