@@ -16,8 +16,8 @@ final class VectorShapeGeometryTests: XCTestCase {
         return (node, content)
     }()
 
-    private func style(_ t: CGAffineTransform = CGAffineTransform(scaleX: 2, y: 2), dash: [NSNumber]? = nil, dashPhase: CGFloat = 0) -> VectorStrokeStyle? {
-        VectorStrokeStyle(dashed.node, in: dashed.content, transform: t, dash: dash, dashPhase: dashPhase)
+    private func style(_ t: CGAffineTransform = CGAffineTransform(scaleX: 2, y: 2), dash: LoomStrokeDash? = nil) -> VectorStrokeStyle? {
+        VectorStrokeStyle(dashed.node, in: dashed.content, transform: t, dash: dash)
     }
 
     func testAStrokeGrowsWithTheDrawing() throws {
@@ -31,11 +31,11 @@ final class VectorShapeGeometryTests: XCTestCase {
     }
 
     func testDashesOfTheModifierReplaceTheOwnOnesAndKeepTheirSize() throws {
-        let replaced = try XCTUnwrap(style(dash: [4, 1], dashPhase: 7))
+        let replaced = try XCTUnwrap(style(dash: LoomStrokeDash(pattern: [4, 1], phase: 7)))
         XCTAssertEqual(replaced.dash, [4, 1])
         XCTAssertEqual(replaced.dashPhase, 7)
-        XCTAssertEqual(try XCTUnwrap(style(dashPhase: 7)).dashPhase, 3, "a phase without dashes changes nothing")
-        let plain = try XCTUnwrap(VectorStrokeStyle(VectorNode(), in: VectorContent(), transform: .identity, dash: nil, dashPhase: 7))
+        XCTAssertEqual(try XCTUnwrap(style(dash: LoomStrokeDash(.record(["phase": .int(7)])))).dashPhase, 3, "a phase without dashes changes nothing")
+        let plain = try XCTUnwrap(VectorStrokeStyle(VectorNode(), in: VectorContent(), transform: .identity, dash: nil))
         XCTAssertNil(plain.dash)
         XCTAssertEqual(plain.dashPhase, 0)
     }
@@ -55,7 +55,7 @@ final class VectorShapeGeometryTests: XCTestCase {
         var blunt = VectorNode()
         blunt.strokeWidth = 4
         blunt.miter = 1
-        let short = try XCTUnwrap(VectorStrokeStyle(blunt, in: VectorContent(), transform: .identity, dash: nil, dashPhase: 0))
+        let short = try XCTUnwrap(VectorStrokeStyle(blunt, in: VectorContent(), transform: .identity, dash: nil))
         XCTAssertEqual(short.reach(mitered: true), 2 * CGFloat(2).squareRoot(), accuracy: 1e-9)
     }
 

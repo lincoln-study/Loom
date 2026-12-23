@@ -68,10 +68,6 @@ extension LoomLayer {
 }
 
 extension LoomSurfaceValues {
-    static func dashPattern(_ v: Value) -> [NSNumber]? {
-        LoomSurfaceStyle.dashPattern(v)?.map { NSNumber(value: $0) }
-    }
-
     static func matrix(_ v: Value) -> CATransform3D? { CATransform3D(loom: v) }
 
     static func applySampling(_ name: String, to layer: CALayer) {

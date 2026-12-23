@@ -2,19 +2,23 @@ import Foundation
 import LoomCore
 import LoomGeometry
 
+extension LoomStrokeDash {
+    var lengths: [NSNumber] { pattern.map { NSNumber(value: $0) } }
+}
+
 struct VectorStrokeStyle {
     let width: CGFloat
     let miterLimit: CGFloat
     let dash: [NSNumber]?
     let dashPhase: CGFloat
 
-    init?(_ node: VectorNode, in content: VectorContent, transform: CGAffineTransform, dash: [NSNumber]?, dashPhase: CGFloat) {
+    init?(_ node: VectorNode, in content: VectorContent, transform: CGAffineTransform, dash: LoomStrokeDash?) {
         guard let scale = Self.uniformScale(transform) else { return nil }
         width = CGFloat(node.strokeWidth) * scale
         miterLimit = CGFloat(node.miter)
         if let dash {
-            self.dash = dash
-            self.dashPhase = dashPhase
+            self.dash = dash.lengths
+            dashPhase = CGFloat(dash.phase)
         } else if node.dashCount > 0 {
             self.dash = content.dashes[Int(node.dashStart)..<Int(node.dashStart + node.dashCount)].map { NSNumber(value: Double(CGFloat($0) * scale)) }
             self.dashPhase = CGFloat(node.dashOffset) * scale

@@ -22,6 +22,22 @@ extension VectorContent {
     }
 }
 
+final class VectorPen {
+    let trim: StrokeTrim
+    let dash: LoomStrokeDash?
+    let cap: String
+    let join: String
+    let unit: Double
+
+    init(_ stroke: LoomStrokeOverride?, trim: StrokeTrim?, unit: Double) {
+        self.trim = trim ?? stroke?.trim ?? StrokeTrim(start: 0, end: 1)
+        dash = stroke?.dash
+        cap = stroke?.cap ?? ""
+        join = stroke?.join ?? ""
+        self.unit = unit
+    }
+}
+
 extension Canvas {
     @discardableResult
     func trace(_ c: VectorContent, _ n: VectorNode, stroke: StrokeTrim? = nil, dash: StrokeDash? = nil) -> Bool {
@@ -41,11 +57,24 @@ extension Canvas {
         }
     }
 
-    func vector(_ v: LoomVector, _ rect: CGRect, current: Ink, tint: Ink?) {
+    func traceStroke(_ c: VectorContent, _ n: VectorNode, trim: StrokeTrim, dash: LoomStrokeDash?, unit: Double) {
+        let shifted = dash.flatMap { StrokeDash($0.pattern, phase: $0.phase, scale: unit / t.magnitude) }
+        loom_path_begin()
+        let complete = trace(c, n, stroke: trim, dash: shifted)
+        if !complete {
+            loom_path_begin()
+            trace(c, n, stroke: trim)
+        }
+        guard let dash, shifted == nil || !complete else { return }
+        for length in dash.pattern { loom_path_dash(Float(length * unit)) }
+    }
+
+    func vector(_ v: LoomVector, _ rect: CGRect, current: Ink, tint: Ink?, stroke: LoomStrokeOverride? = nil, trim: StrokeTrim? = nil) {
         guard rect.width > 0, rect.height > 0 else { return }
         let c = v.content
         var inner = self
         inner.t = Affine(c.fit(rect.size)).then(.translation(Double(rect.minX), Double(rect.minY))).then(t)
+        if stroke != nil || trim != nil { inner.pen = VectorPen(stroke, trim: trim, unit: t.magnitude) }
         inner.nodes(c, 0, c.nodes.count, current, tint)
     }
 
@@ -151,12 +180,14 @@ extension Canvas {
             if let fill = paint(n.fill, n.fillOpacity) { loom_path_fill(fill.ink.packed, n.evenOdd) }
         }
         if !n.stroke.isNone, n.strokeWidth > 0 {
-            loom_path_begin()
-            trace(c, n)
-            if n.dashCount > 0 {
+            if let pen, pen.dash != nil {
+                traceStroke(c, n, trim: pen.trim, dash: pen.dash, unit: pen.unit)
+            } else {
+                loom_path_begin()
+                trace(c, n, stroke: pen?.trim)
                 for i in Int(n.dashStart)..<Int(n.dashStart + n.dashCount) { loom_path_dash(Float(Double(c.dashes[i]) * t.magnitude)) }
             }
-            if let stroke = paint(n.stroke, n.strokeOpacity) { loom_path_stroke(stroke.ink.packed, Float(Double(n.strokeWidth) * t.magnitude), UInt32(n.cap), UInt32(n.join)) }
+            if let stroke = paint(n.stroke, n.strokeOpacity) { loom_path_stroke(stroke.ink.packed, Float(Double(n.strokeWidth) * t.magnitude), UInt32(LoomStrokeCap(stored: Int(n.cap), override: pen?.cap ?? "").rawValue), UInt32(LoomStrokeJoin(stored: Int(n.join), override: pen?.join ?? "").rawValue)) }
         }
     }
 

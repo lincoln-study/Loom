@@ -74,6 +74,7 @@ struct Canvas {
     var scale = 1.0
     var clips: [RoundedClip] = []
     var blend: Blend?
+    var pen: VectorPen?
 
     func moved(_ x: Double, _ y: Double, opacity: Double) -> Canvas {
         var canvas = self

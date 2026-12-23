@@ -10,9 +10,7 @@ final class SurfaceValuesPolicyTests: XCTestCase {
         XCTAssertEqual(LoomSurfaceValues.unplaced(v), .record(["radius": .null, "cornerRadius": .int(6)]))
     }
 
-    func testStrokeAndFilters() {
-        XCTAssertNil(LoomSurfaceStyle.dashPattern(.list([])))
-        XCTAssertEqual(LoomSurfaceStyle.dashPattern(.record(["pattern": .list([.int(-1), .null, .double(2.5)])])), [0, 0, 2.5])
+    func testSamplingAndBlendFilters() {
         let filters = LoomSurfaceStyle.samplingFilters("trilinear")
         XCTAssertEqual(filters.minify, .trilinear)
         XCTAssertEqual(filters.magnify, .linear)

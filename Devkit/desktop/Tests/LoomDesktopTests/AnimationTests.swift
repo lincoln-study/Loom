@@ -106,6 +106,23 @@ final class AnimationTests: XCTestCase {
         XCTAssertEqual(try points(small, large, ""), [nil, nil])
     }
 
+    func testAChangedStrokeGrowsAlongPathsAndDrawings() throws {
+        let line = #".animation(duration: 1, curve: "linear")"#
+        for shape in [##"Path("M0 0 H100").border("#ff0000", 2)"##, ##"Svg("""<svg viewBox="0 0 100 10"><path d="M0 5 H100" stroke="#ff0000"/></svg>""")"##] {
+            let stage = try Stage("state on = false\n\(shape)\(line).stroke(start: on ? 0.5 : 0, end: on ? 1 : 0.25).frame(width: 100, height: 10).id(\"box\")")
+            XCTAssertNil(try stage.paint(2).look.pathStroke)
+            _ = try stage.paint(3, ["on": .bool(true)])
+            let middle = try stage.paint(3.5), end = try stage.paint(4.1)
+            XCTAssertNotNil(middle.wake)
+            XCTAssertEqual(middle.look.pathStroke, StrokeTrim(start: 0.25, end: 0.625))
+            XCTAssertNil(end.wake)
+            XCTAssertNil(end.look.pathStroke)
+        }
+        let still = try Stage("state on = false\nRect()\(line).stroke(end: on ? 1 : 0.25).frame(width: 100, height: 10).id(\"box\")")
+        _ = try still.paint(2)
+        XCTAssertNil(try still.paint(3, ["on": .bool(true)]).wake)
+    }
+
     func testPathGeometryUpdatesGlassWithoutRefitting() throws {
         let a = try XCTUnwrap(PathFrame("M0 0 H80 V40 Z"))
         let b = try XCTUnwrap(PathFrame("M0 0 H40 V40 Z"))

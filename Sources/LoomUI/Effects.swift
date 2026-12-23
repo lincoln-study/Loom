@@ -462,7 +462,7 @@ extension Renderer {
 
     private func applyBoxBorder(_ l: LoomLayer, _ s: ElementStyle, _ border: LoomBorderLayer?, width: CGFloat, radii: LoomCornerRadii?, needsPath: Bool) {
         let sides = s.borderSides
-        let dashed = LoomSurfaceValues.dashPattern(s.dash)
+        let dashed = LoomStrokeDash(s.dash)
         let strokeBorder = sides == .null && width > 0 && (dashed != nil || needsPath)
         guard sides != .null || strokeBorder else {
             if border != nil { l.removeAnimation(forKey: "borderWidth") }
@@ -494,8 +494,8 @@ extension Renderer {
             b.strokeColor = color
             if b.lineWidth != width, !l.geometryOnly, let shapeCurve { b.add(shapeCurve.animation(keyPath: "lineWidth", from: (b.presentation() ?? b).lineWidth), forKey: "lineWidth") }
             b.lineWidth = width
-            b.lineDashPattern = dashed
-            b.lineDashPhase = LoomSurfaceValues.number(s.dash, "phase", default: 0)
+            b.lineDashPattern = dashed?.lengths
+            b.lineDashPhase = CGFloat(dashed?.phase ?? 0)
         } else {
             let w = l.bounds.width, h = l.bounds.height
             func side(_ name: String) -> CGFloat { max(0, LoomEffects.number(LoomEffects.field(sides, name)) ?? 0) }
@@ -855,8 +855,7 @@ extension Renderer {
         var t = LoomEffects.pathTransform(path, in: l.bounds, style: s)
         layer.frame = l.bounds
         let newPath = path.copy(using: &t)
-        let strokeStart = LoomSurfaceValues.number(s.stroke, "start", default: 0)
-        let strokeEnd = LoomSurfaceValues.number(s.stroke, "end", "value", default: s.stroke.asDouble.map { CGFloat($0) } ?? 1)
+        let trim = StrokeTrim(s.stroke), strokeStart = CGFloat(trim.start), strokeEnd = CGFloat(trim.end)
         if let curve = curve, existing != nil {
             let p = layer.presentation() ?? layer
             if let new = newPath, let old = LoomPathMorph.start(from: p.path, to: new, commands: LoomSurfaceValues.elementCount) {
@@ -877,9 +876,9 @@ extension Renderer {
         layer.fillColor = fill
         layer.strokeColor = stroke
         layer.lineWidth = s.borderWidth
-        if let d = LoomSurfaceValues.dashPattern(s.dash) {
-            layer.lineDashPattern = d
-            layer.lineDashPhase = LoomSurfaceValues.number(s.dash, "phase", default: 0)
+        if let dash = LoomStrokeDash(s.dash) {
+            layer.lineDashPattern = dash.lengths
+            layer.lineDashPhase = CGFloat(dash.phase)
         } else {
             layer.lineDashPattern = nil
         }

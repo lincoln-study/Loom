@@ -290,9 +290,7 @@ struct VectorLayerBuilder {
     let bounds: CGRect
     let current: CGColor
     let tint: CGColor?
-    let lineCap: String
-    let lineJoin: String
-    let dash: Value
+    let stroke: LoomStrokeOverride?
     var strokes: [VectorShapeLayer] = []
     var ink = VectorInk()
     var count = 0
@@ -384,7 +382,7 @@ struct VectorLayerBuilder {
             }
         }
         if !n.stroke.isNone, n.strokeWidth > 0 {
-            guard let style = VectorStrokeStyle(n, in: c, transform: t, dash: LoomSurfaceValues.dashPattern(dash), dashPhase: LoomSurfaceValues.number(dash, "phase", default: 0)) else { failed = true; return }
+            guard let style = VectorStrokeStyle(n, in: c, transform: t, dash: stroke?.dash) else { failed = true; return }
             let a = alpha * CGFloat(n.strokeOpacity)
             let made = LoomVectorLayerTools.makeStroke(
                 bounds: bounds,
@@ -392,8 +390,8 @@ struct VectorLayerBuilder {
                 width: style.width,
                 cap: Int(n.cap),
                 join: Int(n.join),
-                overrideCap: lineCap,
-                overrideJoin: lineJoin,
+                overrideCap: stroke?.cap ?? "",
+                overrideJoin: stroke?.join ?? "",
                 miterLimit: style.miterLimit,
                 dash: style.dash,
                 dashPhase: style.dashPhase
@@ -457,7 +455,7 @@ extension Renderer {
             if host.drawn.rebuildsLayers(for: key, strokeStyle: style, shown: host.builtLayers, resized: sizeChanged) {
                 host.clear()
                 host.contents = nil
-                var b = VectorLayerBuilder(c: v.content, p: prepared, bounds: host.bounds, current: current, tint: tint, lineCap: s.lineCap, lineJoin: s.lineJoin, dash: s.dash)
+                var b = VectorLayerBuilder(c: v.content, p: prepared, bounds: host.bounds, current: current, tint: tint, stroke: LoomStrokeOverride(s))
                 if b.build(into: host, fit: v.content.fit(host.bounds.size)) {
                     host.builtLayers = true
                     host.masksToBounds = b.ink.overflows(host.bounds)
