@@ -969,6 +969,13 @@ public final class Element {
         return k
     }
 
+    public var sitsInARow: Bool {
+        switch layoutParentKind {
+        case .hstack, .hscroll, .hlist, .button: return true
+        default: return false
+        }
+    }
+
     @inline(__always)
     var alignCode: UInt8 {
         let c = storedStyle.alignCode

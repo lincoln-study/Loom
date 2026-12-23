@@ -679,7 +679,7 @@ final class Painter {
     private func divider(_ e: Element, _ c: Canvas, _ slot: CGRect) {
         let ink = palette.ink(e.style.foreground ?? e.style.background, "separator")
         let hair: CGFloat = 0.5
-        if e.layoutParentKind == .hstack {
+        if e.sitsInARow {
             c.fill(CGRect(x: slot.minX, y: slot.minY, width: min(slot.width, max(hair, slot.width >= 1 && e.style.width != nil ? slot.width : hair)), height: slot.height), ink)
         } else {
             let height = e.style.height ?? hair
