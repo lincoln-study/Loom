@@ -52,6 +52,7 @@ struct SVGStyleSheet {
         "color", "fill", "fill-opacity", "fill-rule", "clip-rule", "clip-path", "stroke", "stroke-opacity", "stroke-width", "stroke-linecap",
         "stroke-linejoin", "stroke-miterlimit", "stroke-dasharray", "stroke-dashoffset", "paint-order", "opacity", "display", "visibility", "overflow", "stop-color",
         "stop-opacity", "filter", "mask", "transform-origin", "transform-box", "marker", "marker-start", "marker-mid", "marker-end",
+        "font-size",
     ]
     static let paints: Set<String> = ["color", "fill", "stroke", "stop-color"]
     private static let maximumCompounds = 16
