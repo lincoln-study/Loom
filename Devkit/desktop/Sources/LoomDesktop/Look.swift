@@ -42,6 +42,8 @@ final class Look {
     let bounded: Bool
     let blend: Blend?
     let oneSided: Bool
+    let masked: Bool
+    let answers: Bool
     let opacity: Double
     let padding: Insets
     let blur: Double
@@ -71,6 +73,8 @@ final class Look {
         bounded = s.clip || scrolls
         guarded = s.preventsCapture
         oneSided = s.hidesBackface
+        masked = s.mask != .null
+        answers = s.pressColor != nil || s.hoverColor != nil
         opacity = Self.opacity(e)
         padding = s.padding
         blur = min(200, max(0, Double(s.blur)))
@@ -91,7 +95,7 @@ final class Look {
     private static func surface(_ e: Element, _ palette: Palette) -> Surface {
         let s = e.style
         guard e.kind != .textField, e.kind != .searchField, s.shadow <= 0, s.shadowStyle == .null, s.pathData.isEmpty, s.gradient == .null, s.backdrop == .null,
-              s.borderSides == .null, s.dash == .null, s.mask == .null, s.shader == .null, s.pressColor == nil, s.hoverColor == nil else { return .custom }
+              s.borderSides == .null, s.dash == .null, s.mask == .null, s.shader == .null else { return .custom }
         let ink: Ink?
         switch e.kind {
         case .circle, .rect: ink = palette.ink(s.background ?? s.foreground)
@@ -104,6 +108,8 @@ final class Look {
     }
 
     func moves(_ e: Element) -> Bool { posed || e.rightToLeft }
+
+    func turns(_ e: Element) -> Bool { oneSided || moves(e) }
 
     func radii(_ e: Element, _ size: CGSize) -> Radii {
         if e.kind == .circle { return Radii(Double(min(size.width, size.height) / 2)) }

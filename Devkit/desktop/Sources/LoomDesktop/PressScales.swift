@@ -28,6 +28,8 @@ struct PressScales {
     private var reducesMotion = false
     private var motions: [Motion] = []
 
+    var isIdle: Bool { motions.isEmpty }
+
     static func dims(_ e: Element) -> Bool {
         let s = e.style
         guard s.pressOpacity < 1, s.pressScale == 1 || liftsGlass(e), s.pressColor == nil, s.hoverColor == nil, !Field.takes(e) else { return false }

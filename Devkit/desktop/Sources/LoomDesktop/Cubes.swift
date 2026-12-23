@@ -59,13 +59,13 @@ final class Cubes {
     private static let turning = LoomCurve(kind: .timing("easeInOut"), duration: LoomCubeGeometry.settleDuration, delay: 0)
     private static let fading = LoomCurve(kind: .timing("easeOut"), duration: LoomCubeGeometry.settleDuration, delay: 0)
 
-    private let nodes: Set<Int32>
+    private let nodes: NodeMarks
     private var motions: [ObjectIdentifier: Motion] = [:]
     private var paint = 0
     private var time = 0.0
 
     init(_ document: Document) {
-        nodes = Set(document.nodes.indices.lazy.filter { document.nodes[$0].props.contains { $0.key == .cube } }.map(Int32.init))
+        nodes = NodeMarks(document, [.cube])
     }
 
     func begin(at time: Double) {
@@ -75,10 +75,9 @@ final class Cubes {
         self.time = time
     }
 
-    func rest(_ e: Element) -> Face? {
-        guard !nodes.isEmpty, let parent = e.layoutParent, nodes.contains(parent.node) else { return nil }
-        return Face(e)
-    }
+    func covers(_ e: Element) -> Bool { !nodes.isEmpty && e.layoutParent.map { nodes.contains($0.node) } == true }
+
+    func rest(_ e: Element) -> Face? { covers(e) ? Face(e) : nil }
 
     func face(_ e: Element) -> (face: Face, moving: Bool)? {
         guard var face = rest(e), let parent = e.layoutParent else { return nil }

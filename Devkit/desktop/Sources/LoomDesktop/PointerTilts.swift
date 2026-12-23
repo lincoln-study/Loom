@@ -30,7 +30,7 @@ final class PointerTilts {
         }
     }
 
-    private let nodes: Set<Int32>
+    private let nodes: NodeMarks
     private var bindings: [ObjectIdentifier: Binding] = [:]
     private var targets: [ObjectIdentifier: SIMD3<Double>] = [:]
     private var paint = 0
@@ -42,7 +42,7 @@ final class PointerTilts {
     var scale = 1.0
 
     init(_ document: Document) {
-        nodes = Set(document.nodes.indices.lazy.filter { document.nodes[$0].props.contains { $0.key == .pointerTransform } }.map(Int32.init))
+        nodes = NodeMarks(document, [.pointerTransform])
     }
 
     func begin(at time: Double, reducesMotion: Bool) {
@@ -55,8 +55,10 @@ final class PointerTilts {
         self.reducesMotion = reducesMotion
     }
 
+    func covers(_ e: Element) -> Bool { nodes.contains(e.node) }
+
     func tilt(_ e: Element, _ palette: Palette, _ generation: Int) -> Tilt? {
-        guard !nodes.isEmpty, nodes.contains(e.node), case let .record(fields) = e.style.pointerTransform, let reference = Self.reference(e, fields["reference"]?.asString) else { return nil }
+        guard covers(e), case let .record(fields) = e.style.pointerTransform, let reference = Self.reference(e, fields["reference"]?.asString) else { return nil }
         let binding = bind(e, to: reference)
         if binding.value != e.style.pointerTransform || binding.generation != generation {
             let (rest, controls) = LoomPointerTransformControls.split(e.style.pointerTransform)
