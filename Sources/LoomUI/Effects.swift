@@ -249,7 +249,7 @@ extension Renderer {
         guard given != nil || !hadShadow || old != path else { return }
         let start = given ?? (hadShadow ? (animates ? l.displayed.shadowPath : old) : Renderer.outline(of: l.displayed))
         l.animatesShadowPath = false
-        if let shapeCurve, let start = start.map(Renderer.roundable), let end = path.map(Renderer.roundable), start != end, LoomSurfaceValues.elementCount(start) == LoomSurfaceValues.elementCount(end) {
+        if let shapeCurve, let end = path.map(Renderer.roundable), let start = LoomPathMorph.start(from: start.map(Renderer.roundable), to: end, commands: LoomSurfaceValues.elementCount) {
             l.add(shapeCurve.animation(keyPath: "shadowPath", from: start, to: end), forKey: "shadowPath")
             l.animatesShadowPath = true
         } else {
@@ -443,7 +443,7 @@ extension Renderer {
             return
         }
         guard shape.path != path else { return }
-        if LoomSurfaceValues.elementCount(shape.path) != LoomSurfaceValues.elementCount(path) {
+        if LoomPathMorph.start(from: shape.path, to: path, commands: LoomSurfaceValues.elementCount) == nil {
             shape.removeAnimation(forKey: "path")
             shape.animatesPath = false
         } else if let shapeCurve {
@@ -859,7 +859,7 @@ extension Renderer {
         let strokeEnd = LoomSurfaceValues.number(s.stroke, "end", "value", default: s.stroke.asDouble.map { CGFloat($0) } ?? 1)
         if let curve = curve, existing != nil {
             let p = layer.presentation() ?? layer
-            if let old = p.path, let new = newPath, old != new, LoomSurfaceValues.elementCount(old) == LoomSurfaceValues.elementCount(new) {
+            if let new = newPath, let old = LoomPathMorph.start(from: p.path, to: new, commands: LoomSurfaceValues.elementCount) {
                 layer.add(curve.animation(keyPath: "path", from: old), forKey: "path")
             }
             if p.strokeStart != strokeStart { layer.add(curve.animation(keyPath: "strokeStart", from: p.strokeStart), forKey: "strokeStart") }

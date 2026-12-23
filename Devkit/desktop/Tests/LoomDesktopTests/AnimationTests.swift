@@ -88,6 +88,24 @@ final class AnimationTests: XCTestCase {
         XCTAssertNil(try stage.paint(3.1).look.pathFrame)
     }
 
+    func testAChangedPathMorphsIntoPlace() throws {
+        func points(_ from: String, _ to: String, _ modifiers: String) throws -> [[Float]?] {
+            let stage = try Stage("state on = false\nPath(on ? \"\(to)\" : \"\(from)\")\(modifiers).fill(\"#ff0000\").frame(width: 100, height: 100).id(\"box\")")
+            _ = try stage.paint(2)
+            _ = try stage.paint(3, ["on": .bool(true)])
+            let middle = try stage.paint(3.5), end = try stage.paint(4.1)
+            XCTAssertEqual(middle.wake != nil, middle.look.pathFrame != nil)
+            XCTAssertNil(end.wake)
+            return [middle.look.pathFrame?.content.points, end.look.pathFrame?.content.points]
+        }
+        let line = #".animation(duration: 1, curve: "linear")"#, small = "M0 0 L10 0 L10 10 Z", large = "M0 0 L100 0 L100 100 Z"
+        XCTAssertEqual(try points(small, large, line + #".contentMode("original")"#), [[0, 0, 55, 0, 55, 55], nil])
+        XCTAssertEqual(try points(small, large, line), [nil, nil])
+        XCTAssertEqual(try points("M0 0 L10 0 L10 5 Z", large, line), [[0, 12.5, 100, 12.5, 100, 87.5], nil])
+        XCTAssertEqual(try points(small, "M0 0 L10 0 L10 10 L0 10 Z", line), [nil, nil])
+        XCTAssertEqual(try points(small, large, ""), [nil, nil])
+    }
+
     func testPathGeometryUpdatesGlassWithoutRefitting() throws {
         let a = try XCTUnwrap(PathFrame("M0 0 H80 V40 Z"))
         let b = try XCTUnwrap(PathFrame("M0 0 H40 V40 Z"))

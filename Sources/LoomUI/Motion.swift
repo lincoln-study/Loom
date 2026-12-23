@@ -378,9 +378,8 @@ extension Renderer {
                 } else {
                     continue
                 }
-                let count = LoomSurfaceValues.elementCount(paths[0])
                 let a = make("path", paths, track: track)
-                target.add(paths.allSatisfy({ LoomSurfaceValues.elementCount($0) == count }) ? a : LoomRevealMask.discrete(a), forKey: "loom.kf.path")
+                target.add(LoomPathMorph.joins(paths.map(LoomSurfaceValues.elementCount)) ? a : LoomRevealMask.discrete(a), forKey: "loom.kf.path")
             default:
                 continue
             }

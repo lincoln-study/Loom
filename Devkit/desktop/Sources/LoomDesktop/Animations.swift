@@ -202,7 +202,7 @@ private struct GradientTrack<Item> {
     }
 }
 
-struct PathFrame {
+struct PathFrame: Blended {
     let content: VectorContent
     let node: VectorNode
 
@@ -218,14 +218,62 @@ struct PathFrame {
         self.node = node
     }
 
-    fileprivate func blended(_ other: PathFrame, by fraction: Double) -> PathFrame {
-        if fraction == 0 { return self }
-        if fraction == 1 { return other }
+    static func fit(_ box: CGRect, in size: CGSize) -> Affine {
+        guard box.width > 0 || box.height > 0 else { return Affine() }
+        let k = min(box.width > 0 ? Double(size.width / box.width) : .infinity, box.height > 0 ? Double(size.height / box.height) : .infinity)
+        let dx = (Double(size.width) - Double(box.width) * k) / 2, dy = (Double(size.height) - Double(box.height) * k) / 2
+        return Affine.translation(-Double(box.minX), -Double(box.minY)).then(.scale(k, k)).then(.translation(dx, dy))
+    }
+
+    fileprivate func refitted(from old: PathFrame, to new: PathFrame, in size: CGSize) -> PathFrame {
+        guard let from = old.content.box(old.node), let to = new.content.box(new.node), from != to,
+              let back = Self.fit(to, in: size).inverse else { return self }
+        let move = Self.fit(from, in: size).then(back)
         var result = content
-        result.points = zip(content.points, other.content.points).map { a, b in
-            Float(Double(a) + (Double(b) - Double(a)) * fraction)
+        for i in stride(from: 0, to: result.points.count - 1, by: 2) {
+            let point = move.apply(Double(result.points[i]), Double(result.points[i + 1]))
+            result.points[i] = Float(point.x)
+            result.points[i + 1] = Float(point.y)
         }
         return PathFrame(content: result, node: node)
+    }
+
+    func blended(_ to: PathFrame, _ t: Double) -> PathFrame {
+        if t == 0 { return self }
+        if t == 1 { return to }
+        var result = content
+        result.points = zip(content.points, to.content.points).map { a, b in
+            Float(Double(a) + (Double(b) - Double(a)) * t)
+        }
+        return PathFrame(content: result, node: node)
+    }
+}
+
+private struct MorphingPath {
+    private var data: String
+    private var track: Track<PathFrame>?
+
+    init(_ data: String) { self.data = data }
+
+    var running: Bool { track != nil }
+
+    mutating func aim(_ next: String, fits: Bool, in size: CGSize, _ curve: LoomCurve?, at time: Double) -> PathFrame? {
+        if next != data {
+            let old = track?.target ?? PathFrame(data), shown = track?.value(at: time) ?? old
+            track = nil
+            data = next
+            if let curve, let old, let shown, let new = PathFrame(next),
+               let start = LoomPathMorph.start(from: fits ? shown.refitted(from: old, to: new, in: size) : shown, to: new, commands: \.content.verbs) {
+                var morph = Track(start)
+                _ = morph.aim(new, curve, at: time)
+                track = morph
+            }
+        }
+        guard let target = track?.target, let shown = track?.aim(target, curve, at: time), track?.running == true else {
+            track = nil
+            return nil
+        }
+        return shown
     }
 }
 
@@ -243,10 +291,7 @@ private struct PathTrack {
         }
         frames = decoded
         segments = LoomKeyframeSegments(count: decoded.count, in: k, named: "path")
-        let first = decoded[0].content
-        discrete = decoded.dropFirst().contains {
-            $0.content.verbs != first.verbs || $0.content.points.count != first.points.count
-        }
+        discrete = !LoomPathMorph.joins(decoded.map(\.content.verbs))
     }
 
     func sample(_ progress: Double) -> PathFrame? {
@@ -256,7 +301,7 @@ private struct PathTrack {
             return frames[min(index, frames.count - 1)]
         }
         guard let part = segments.sample(at: progress), part.fraction.isFinite else { return nil }
-        return frames[part.from].blended(frames[part.to], by: part.fraction)
+        return frames[part.from].blended(frames[part.to], part.fraction)
     }
 }
 
@@ -325,8 +370,9 @@ private struct DesktopKeyframes {
             }
             look.gradientStops = gradientStops?.sample(u, count: max(2, count)) { a, b, t in a + (b - a) * t }
         }
-        if !e.style.pathData.isEmpty { look.pathFrame = path?.sample(u) }
-        guard look.pathFrame != nil || fill != nil || !tracks.isEmpty || look.gradientColors != nil || look.gradientStops != nil || look.gradientAngle != nil else { return false }
+        let shape = path?.sample(u)
+        if let shape { look.pathFrame = shape }
+        guard shape != nil || fill != nil || !tracks.isEmpty || look.gradientColors != nil || look.gradientStops != nil || look.gradientAngle != nil else { return false }
         func sample(_ name: String) -> Double? {
             guard let value = tracks[name]?.value(at: u), value.isFinite else { return nil }
             return value
@@ -369,6 +415,7 @@ final class Animations {
         var paint = 0
         var center: Track<CGPoint>, size: Track<CGSize>, padding: Track<Insets>, opacity: Track<Double>, turn: Track<Turn>
         var radii: Track<Radii>, fill: Track<Tone>, border: Track<Double>, edge: Track<Tone>
+        var path: MorphingPath
 
         init(_ e: Element, _ look: Shown) {
             element = e
@@ -383,10 +430,11 @@ final class Animations {
             fill = Track(look.fill)
             border = Track(look.border)
             edge = Track(look.edge)
+            path = MorphingPath(e.style.pathData)
         }
 
         var running: Bool {
-            center.running || size.running || padding.running || opacity.running || turn.running || radii.running || fill.running || border.running || edge.running
+            center.running || size.running || padding.running || opacity.running || turn.running || radii.running || fill.running || border.running || edge.running || path.running
         }
     }
 
@@ -523,6 +571,7 @@ final class Animations {
         out.fill = motion.fill.aim(look.fill, state ? hover : recolor, at: time)
         out.border = max(0, motion.border.aim(look.border, curve, at: time))
         out.edge = motion.edge.aim(look.edge, recolor, at: time)
+        out.pathFrame = motion.path.aim(s.pathData, fits: s.contentMode != "original", in: out.frame.size, curve, at: time)
         return present(motion, out)
     }
 }
