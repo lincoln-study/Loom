@@ -98,6 +98,57 @@ final class AudioMixerTests: XCTestCase {
         XCTAssertFalse(session.isPlaying("loop"))
     }
 
+    private func frameByFrame(_ clip: LoomAudioClip, loop: Bool, from first: Int, mono: Bool, step: Double, count: Int) -> [SIMD2<Float>] {
+        let left = clip.samples(channel: 0), right = clip.samples(channel: clip.channels - 1), end = left.count
+        func frame(_ index: Int) -> SIMD2<Float> {
+            guard loop || (first..<end).contains(index) else { return .zero }
+            let index = max(first, index) % end
+            return mono ? SIMD2(repeating: (left[index] + right[index]) * 0.5) : SIMD2(left[index], right[index])
+        }
+        var (place, part) = (first, 0.0)
+        var sound: [SIMD2<Float>] = []
+        while sound.count < count, loop || place < end {
+            let (a, b, c, d) = (frame(place - 1), frame(place), frame(place + 1), frame(place + 2))
+            let one = (c - a) * 0.5
+            let two = a - b * 2.5 + c * 2 - d * 0.5
+            let three = (d - a) * 0.5 + (b - c) * 1.5
+            let time = Float(part)
+            sound.append(((three * time + two) * time + one) * time + b)
+            part += step
+            while part >= 1 { (place, part) = (place + 1, part - 1) }
+        }
+        return sound + [SIMD2<Float>](repeating: .zero, count: count - sound.count)
+    }
+
+    func testAVoiceSoundsTheSameInRunsAsFrameByFrame() {
+        var seed: UInt32 = 1
+        for (length, rate, pitch) in [(1, 48000, 1.0), (2, 44100, 3.7), (3, 96000, 0.8), (700, 48000, 1), (1024, 44100, 1), (1025, 48000, 1.3), (3000, 22050, 0.25), (9000, 96000, 4)] {
+            for channels in 1...2 {
+                let samples = (0..<(length * channels)).map { _ in
+                    seed = seed &* 1_664_525 &+ 1_013_904_223
+                    return Float(seed >> 8) / 8_388_608 - 1
+                }
+                let clip = LoomAudioClip(name: "noise", samples: samples, channels: channels, sourceRate: rate)
+                for (loop, mono, first) in [(false, false, 0), (false, true, length / 2), (false, false, length), (true, true, 0), (true, false, length / 2), (true, false, length)] {
+                    let reader = LoomAudioReader(clip, loop: loop, from: (Double(first) + 0.5) / Double(rate), mono: mono)
+                    var (left, right) = (LoomAudioRamp(0), LoomAudioRamp(1))
+                    left.move(to: 0.9)
+                    right.move(to: 0.2)
+                    var (slowLeft, slowRight) = (left, right)
+                    var sound: [SIMD2<Float>] = []
+                    for count in [1, 6, 400, 293, 512] {
+                        var run = [SIMD2<Float>](repeating: .zero, count: count)
+                        reader.add(count, to: &run, rate: pitch, left: &left, right: &right)
+                        sound += run
+                    }
+                    let expected = frameByFrame(clip, loop: loop, from: first, mono: mono, step: Double(rate) / LoomAudioEngine.sampleRate * pitch, count: sound.count)
+                        .map { $0 * SIMD2(slowLeft.next(), slowRight.next()) }
+                    XCTAssertEqual(sound, expected, "\(length) frames at \(rate), \(channels) channels, loop \(loop), mono \(mono), from \(first)")
+                }
+            }
+        }
+    }
+
     func testMusicCrossfades() {
         session.playMusic(tone("first", hertz: 300, seconds: 4), fade: 0)
         XCTAssertEqual(level(render(0.2).left), 0.354, accuracy: 0.01)
