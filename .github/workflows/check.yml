@@ -1,0 +1,83 @@
+name: Check
+on: push
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 90debec7201aa05008bc0f755fe05a59609ec3f6
+          fetch-depth: 30
+      - run: curl --fail --silent --show-error --location --compressed https://www.swift.org/keys/all-keys.asc | gpg --batch --import -
+      - uses: swift-actions/setup-swift@v3
+        with:
+          swift-version: '6.2.3'
+      - name: Shared files
+        run: |
+          for f in PointerLock PointerEvents Gesture GestureHost GestureRouting; do
+            grep -Hn "^import" Sources/LoomCore/$f.swift
+            if grep -nE "^(@[a-z_]+ )?import (AppKit|Cocoa|UIKit|QuartzCore|CoreGraphics|CoreText|CoreAnimation|Metal|ImageIO)|canImport|os\(macOS\)|NSView|NSEvent|CALayer" Sources/LoomCore/$f.swift; then exit 1; fi
+          done
+          git diff --unified=0 ed1bf6498daa0b443b002f3ca49f4318f0b786a0 HEAD -- Sources Tests | scripts/unsafe-diff.sh -
+          git diff --stat ed1bf6498daa0b443b002f3ca49f4318f0b786a0 HEAD | cat
+          echo "Imports that this change removes or adds"
+          git diff ed1bf6498daa0b443b002f3ca49f4318f0b786a0 HEAD -- Sources | grep -E '^[+-]\s*(@_exported )?(@preconcurrency )?import '
+          if git diff ed1bf6498daa0b443b002f3ca49f4318f0b786a0 HEAD -- Sources | grep -E '^\+\s*(@_exported )?(@preconcurrency )?import ' | grep -vE 'import (Foundation|LoomCore|struct LoomCore\.LoomPointerCapture)$'; then echo "An import was added"; exit 1; fi
+          if git diff ed1bf6498daa0b443b002f3ca49f4318f0b786a0 HEAD -- Sources | grep -E '^\+.*canImport'; then exit 1; fi
+      - name: New tests
+        run: |
+          set -o pipefail
+          swift test --filter 'LoomTests\.(PointerLockRoutingTests|PointerGestureTests|UnsafeInventoryTests)/' > new.txt 2>&1 || { grep -E "error:|failed" new.txt | sort -u | head -80; tail -30 new.txt; exit 1; }
+          grep -E "Test Case.*passed|Executed" new.txt
+          grep -nE "(PointerLock|PointerEvents|Gesture|GestureHost|GestureRouting|PointerLockRoutingTests)\.swift.*warning" new.txt | sort -u || true
+      - name: Every test that CI runs, in two halves
+        run: |
+          code=0
+          swift build --build-tests > build.txt 2>&1 || { grep "error:" build.txt | sort -u | head -40; tail -20 build.txt; exit 1; }
+          tail -2 build.txt
+          for half in 'LoomTests\.[A-M]' 'LoomTests\.[N-Z]|Loom3DPhysicsTests'; do
+            swift test --skip-build --filter "$half" > half.txt 2>&1 || code=1
+            echo "== $half"
+            grep -E "error:|Test Case.*failed" half.txt | cut -c1-300 | head -60 || true
+            grep -E "Executed" half.txt | tail -1 || tail -20 half.txt
+          done
+          exit $code
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 90debec7201aa05008bc0f755fe05a59609ec3f6
+      - uses: compnerd/gha-setup-swift@main
+        with:
+          swift-version: swift-6.2.3-release
+          swift-build: 6.2.3-RELEASE
+      - name: New tests
+        shell: bash
+        run: |
+          export MSYS2_ARG_CONV_EXCL=/STACK:
+          git log --oneline -1 | cat
+          for i in 1 2 3; do
+            code=0
+            swift test -Xlinker /STACK:8388608 --filter 'LoomTests\.PointerLockRoutingTests/' --filter 'LoomTests\.PointerGestureTests/' > new.txt 2>&1 || code=$?
+            echo "try $i, exit code $code, $(wc -l < new.txt) lines"
+            if [ -s new.txt ]; then break; fi
+          done
+          grep -E "error:|failed" new.txt | sort -u | head -60 || true
+          grep -E "Test Case.*passed|Executed" new.txt || tail -40 new.txt
+          exit $code
+      - name: Every test, as the project runs them
+        shell: bash
+        run: |
+          export MSYS2_ARG_CONV_EXCL=/STACK:
+          code=0
+          swift test -Xlinker /STACK:8388608 > all.txt 2>&1 || code=$?
+          echo "exit code $code"
+          grep -E "error:|Test Case.*failed" all.txt | cut -c1-300 | sort -u | head -60 || true
+          grep -E "Executed" all.txt | tail -1 || tail -30 all.txt
+          exit $code
