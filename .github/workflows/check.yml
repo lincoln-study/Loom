@@ -1,0 +1,156 @@
+name: Check
+on:
+  push:
+    branches: [check-fixes]
+permissions:
+  contents: read
+concurrency:
+  group: check-fixes
+  cancel-in-progress: true
+env:
+  # The newest main plus only the new tests, and the finished branch.
+  BEFORE: '406290bc4d87ba253a6e2045723d9ee88cd263f5'
+  AFTER: '5163e6cba5882e26321a27a92ffb65e9a6500866'
+  NEW_TESTS: 'BoxModelTests|LazyGridLayoutTests|LibraryStandardHelpersTests|NumericTextTests|SVGTests|TiledObjectTests'
+  MAC_TESTS: 'LoomUIPortableTests|LoomUITests\.(LazyGridTests|LayoutTests|SVG)'
+jobs:
+  before:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - run: curl --fail --silent --show-error --location --compressed https://www.swift.org/keys/all-keys.asc | gpg --batch --import -
+      - uses: swift-actions/setup-swift@v3
+        with: { swift-version: '6.2.3' }
+      - name: New tests without the change (they have to fail)
+        run: |
+          git checkout -q "$BEFORE"
+          set -o pipefail
+          swift build --build-tests 2>&1 | grep -E "error:|warning: unre|Compiling|Build" | tail -4
+          swift test --skip-build --filter "$NEW_TESTS" > before.txt 2>&1 || true
+          grep -E "error:|Executed" before.txt | sed -E "s#^/[^ ]*/##" | cut -c1-260 | sort -u | tee "$RUNNER_TEMP/before.txt" | tail -80
+          grep -q "Executed" before.txt
+  portable:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - run: curl --fail --silent --show-error --location --compressed https://www.swift.org/keys/all-keys.asc | gpg --batch --import -
+      - uses: swift-actions/setup-swift@v3
+        with: { swift-version: '6.2.3' }
+      - name: All tests with the change
+        run: |
+          git checkout -qf "$AFTER"
+          set -o pipefail
+          swift build --build-tests 2>&1 | grep -E "error:|warning:|Build" | sort | uniq -c | sort -rn | head -20
+          status=0
+          swift test --skip-build --filter 'LoomTests\.[A-K]|LoomUIPortableTests|LoomNavigationTests' > after-1.txt 2>&1 || status=1
+          swift test --skip-build --filter 'LoomTests\.[L-Z]|Loom3DPhysicsTests' > after-2.txt 2>&1 || status=1
+          grep -hE "error:|Fatal|signal" after-1.txt after-2.txt | cut -c1-260 | sort -u | head -80
+          grep -hE "Executed" after-1.txt after-2.txt | sort -u | sort -k2 -rn | head -3
+          grep -hoE "error: \w+\.\w+" after-1.txt after-2.txt | cut -c8- | sort -u > failed.txt
+          exit $status
+      - name: The failed tests without the change
+        if: ${{ failure() }}
+        run: |
+          test -s failed.txt
+          cp failed.txt "$RUNNER_TEMP/failed.txt"
+          git checkout -qf "$BEFORE"
+          swift build --build-tests 2>&1 | grep -E "error:|Build" | tail -4
+          swift test --skip-build --filter "$(sed 's#\.#/#' "$RUNNER_TEMP/failed.txt" | paste -sd'|')" 2>&1 | grep -E "error:|Fatal|signal|Executed" | cut -c1-260 | sort -u | tail -80
+          git checkout -qf "$AFTER"
+      - name: Unsafe code and Apple imports
+        if: ${{ !cancelled() }}
+        run: |
+          base=$(git merge-base "$BEFORE" "$AFTER")
+          git diff "$base" "$AFTER" -- Sources Devkit > diff.txt
+          echo "added unsafe:"; grep -E "^\+.*\b(Unsafe[A-Z]\w*|unsafeBitCast|withUnsafe\w*|unmanaged)" diff.txt | grep -v "^+++" || echo none
+          echo "added comments:"; grep -E "^\+\s*(//|/\*)" diff.txt || echo none
+          echo "added Apple imports:"; grep -E "^\+\s*(@\w+(\(\w+\))? )?import (AppKit|Cocoa|UIKit|QuartzCore|CoreGraphics|CoreText|CoreImage|Metal|MetalKit|AVFoundation|AVKit|WebKit|CoreVideo|CoreMedia|ImageIO)" diff.txt || echo none
+          echo "removed Apple imports:"; grep -cE "^-\s*(@\w+(\(\w+\))? )?import (AppKit|Cocoa|UIKit|QuartzCore|CoreGraphics|CoreText|CoreImage|Metal|MetalKit|AVFoundation|AVKit|WebKit|CoreVideo|CoreMedia|ImageIO)" diff.txt || true
+  desktop:
+    needs: before
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: ./.github/actions/setup-ffmpeg
+      - name: Packages
+        run: |
+          sudo timeout 90 apt-get update || sudo timeout 90 apt-get update
+          sudo timeout 600 apt-get install -y --no-install-recommends imagemagick libasound2-dev libfontconfig-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers pkg-config
+      - run: curl --fail --silent --show-error --location --compressed https://www.swift.org/keys/all-keys.asc | gpg --batch --import -
+      - uses: swift-actions/setup-swift@v3
+        with: { swift-version: '6.2.3' }
+      - name: Package the desktop app with the change
+        run: |
+          git checkout -qf "$AFTER"
+          cd Devkit/desktop && ./package.sh 2>&1 | tail -5
+          library=$(dirname "$(find ../gpui/target/release -name libloom_gpui.so | head -1)")
+          test -n "$library"
+          echo "LOOM_HOST_LIBRARY=$(realpath "$library")" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$(realpath "$library")" >> "$GITHUB_ENV"
+      - name: All desktop tests with the change
+        if: ${{ !cancelled() }}
+        working-directory: Devkit/desktop
+        run: |
+          git checkout -qf "$AFTER"
+          status=0
+          swift test --filter 'LoomDesktopTests|SurfaceLifecycleTests|HostInputTests' > after.txt 2>&1 || status=1
+          grep -E "error:|Fatal|signal" after.txt | cut -c1-260 | sort -u | head -60; grep -E "Executed" after.txt | sort -u | sort -k2 -rn | head -3
+          exit $status
+      - name: The project's own checks of the app
+        if: ${{ !cancelled() }}
+        working-directory: Devkit/desktop
+        run: |
+          status=0
+          python3 Tests/ime/check.py replay dist/LoomDesktop || status=1
+          python3 Tests/drop/check.py dist/LoomDesktop || status=1
+          python3 Tests/selection/check.py dist/LoomDesktop || status=1
+          mkdir -p shots && dist/LoomDesktop/LoomDesktop --shot shots/home.png && dist/LoomDesktop/LoomDesktop dist/LoomDesktop/demo/welcome.loom --click 60,220 --click 200,220 --type Loom --scroll 200,500,0,-200 --shot shots/welcome.png || status=1
+          exit $status
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots
+          if-no-files-found: ignore
+          path: Devkit/desktop/shots/
+  mac:
+    needs: before
+    if: ${{ !cancelled() }}
+    runs-on: macos-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - run: sudo xcode-select --switch /Applications/Xcode_26.2.app
+      - uses: swift-actions/setup-swift@v3
+        with: { swift-version: '6.2.3' }
+      - name: Build everything with the change
+        run: |
+          git checkout -qf "$AFTER"
+          set -o pipefail
+          swift build --build-tests -Xswiftc -Xfrontend -Xswiftc -disable-round-trip-debug-types > build.txt 2>&1 || { grep -E "error:" build.txt | sort -u | head -40; tail -5 build.txt; exit 1; }
+          tail -2 build.txt
+      - name: Tests of the changed parts on macOS
+        run: |
+          status=0
+          swift test --skip-build --filter "$NEW_TESTS|$MAC_TESTS" > mac.txt 2>&1 || status=1
+          grep -E "error:|Fatal|signal" mac.txt | cut -c1-260 | sort -u | head -60; grep -E "Executed" mac.txt | sort -u | sort -k2 -rn | head -3
+          exit $status
