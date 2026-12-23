@@ -16,6 +16,7 @@ use std::{
 
 const ELLIPSIS: &str = "\u{2026}";
 const MAX_TEXT: usize = 1 << 20;
+const RASTER_STEPS: f32 = 8.;
 
 #[derive(Clone, PartialEq)]
 struct Style {
@@ -175,6 +176,7 @@ struct State {
     rows: Vec<Row>,
     clusters: Vec<LoomTextCluster>,
     breaks: Vec<u32>,
+    features: HashMap<u32, Vec<String>>,
     blocks: HashMap<u32, Rc<Block>>,
     sources: HashMap<u64, Vec<u32>>,
     next: u32,
@@ -202,7 +204,7 @@ pub fn count() -> u32 {
 
 pub fn reset() {
     STATE.with_borrow_mut(|s| {
-        *s = State { system: s.system.take(), ..State::default() };
+        *s = State { system: s.system.take(), features: std::mem::take(&mut s.features), ..State::default() };
     });
 }
 
@@ -986,7 +988,7 @@ impl Block {
         Some(boxed([line.reach_left + pad, line.reach_top + pad - side, line.reach_right - pad, line.reach_bottom - pad + 0.3 * side], x, baseline, scale))
     }
 
-    pub fn paint(&self, line: usize, x: f32, baseline: f32, scale: f32, opacity: f32, ink: Option<Hsla>, window: &mut Window) {
+    pub fn paint(&self, line: usize, x: f32, baseline: f32, scale: f32, zoom_step: f32, opacity: f32, ink: Option<Hsla>, window: &mut Window) {
         if !(opacity > 0.) {
             return;
         }
@@ -1023,7 +1025,7 @@ impl Block {
                         let style = s.style(glyph.index);
                         let gx = s.x + f32::from(glyph.position.x);
                         let origin = point(px(x + gx * scale), px(baseline + f32::from(glyph.position.y) * scale));
-                        let side = px(style.size * scale);
+                        let side = raster_size(style.size * scale, style.size * zoom_step, device);
                         let color = ink.unwrap_or(style.color).opacity(opacity);
                         let result = if !glyph.is_emoji {
                             window.paint_glyph(spot(origin, side, device), run.font_id, glyph.id, side, color)
@@ -1040,6 +1042,11 @@ impl Block {
             }
         });
     }
+}
+
+fn raster_size(size: f32, change: f32, device: f32) -> Pixels {
+    let steps = device * RASTER_STEPS;
+    px(if change > 0. && change * steps < 1. { (size * steps).round().max(1.) / steps } else { size })
 }
 
 #[cfg(target_os = "macos")]
@@ -1094,9 +1101,12 @@ fn text_style(family: char_p::Ref<'_>, size: f32, weight: f32, flags: u32, color
         face.style = FontStyle::Italic;
     }
     let kern = finite(kern);
-    let features = [("tnum", 1, flags & 8 != 0), ("liga", 0, kern != 0.), ("clig", 0, kern != 0.)];
-    let chosen = features.into_iter().filter(|(_, _, chosen)| *chosen);
-    face.features = FontFeatures::new(chosen.filter_map(|(tag, value, _)| Some((tag.parse().ok()?, value))));
+    face.features = STATE.with_borrow(|s| {
+        let features = [("tnum", 1, flags & 8 != 0), ("liga", 0, kern != 0.), ("clig", 0, kern != 0.)];
+        let chosen = features.into_iter().filter(|(_, _, chosen)| *chosen).map(|(tag, value, _)| (tag, value));
+        let named = s.features.get(&(flags >> 16)).into_iter().flatten().map(|tag| (tag.as_str(), 1));
+        FontFeatures::new(chosen.chain(named).filter_map(|(tag, value)| Some((tag.parse().ok()?, value))))
+    });
     Style {
         font: face,
         size: finite(size).clamp(1., 400.),
@@ -1326,6 +1336,12 @@ pub fn loom_text_break(index: u32) -> u32 {
 }
 
 #[ffi_export]
+pub fn loom_text_features(set: u32, tags: char_p::Ref<'_>) {
+    let tags = tags.to_str().split(',').map(str::to_owned).collect();
+    STATE.with_borrow_mut(|s| s.features.insert(set, tags));
+}
+
+#[ffi_export]
 pub fn loom_text_face(family: char_p::Ref<'_>, size: f32, weight: f32, flags: u32) -> LoomTextFace {
     let Some(system) = system() else { return LoomTextFace::default() };
     let style = text_style(family, size, weight, flags, 0, 0., 0.);
@@ -1413,6 +1429,24 @@ mod tests {
     fn shown(block: &Block) -> Vec<(Row, f32, Vec<(usize, usize, f32, f32)>)> {
         let segments = |l: &Line| l.segments.iter().map(|s| (s.start, s.len, s.x, s.width)).collect();
         block.lines.iter().map(|l| (l.row.clone(), l.width, segments(l))).collect()
+    }
+
+    #[test]
+    fn a_zooming_text_is_rastered_in_eighths_of_a_pixel() {
+        for device in [1., 1.25, 2.] {
+            let mut sizes = vec![];
+            for step in 0..=300 {
+                let exact = 14. * (1. - step as f32 / 10_000.);
+                assert_eq!(raster_size(exact, 0., device), px(exact));
+                assert_eq!(raster_size(exact, 0.2, device), px(exact));
+                let size = raster_size(exact, 0.0014, device);
+                assert!((f32::from(size) - exact).abs() * device < 0.0626, "{size} instead of {exact} at {device}");
+                sizes.push(size);
+            }
+            sizes.dedup();
+            assert!(sizes.len() < 10, "{} sizes at {device}", sizes.len());
+        }
+        assert!(raster_size(0.001, 0.0001, 1.) > px(0.));
     }
 
     #[test]
@@ -1919,6 +1953,21 @@ mod tests {
     }
 
     #[test]
+    fn a_face_takes_the_features_of_its_set() {
+        install(bundled());
+        loom_text_features(1, c"ss01".into());
+        loom_text_features(2, c"none,sups".into());
+        let width = |text: &std::ffi::CStr, set: u32| -> f32 {
+            let count = loom_text_shape(text.into(), c"IBM Plex Sans".into(), 20., 400., set << 16, 0.);
+            (0..count).map(|index| loom_text_cluster(index).advance).sum()
+        };
+        assert!(width(c"aa", 1) > width(c"aa", 0) + 1.);
+        assert!(width(c"12", 2) < width(c"12", 0) - 5.);
+        assert_eq!(width(c"12", 1), width(c"12", 0));
+        assert_eq!(width(c"12", 3), width(c"12", 0));
+    }
+
+    #[test]
     fn kerning_follows_every_character() {
         install(bundled());
         let line = |text: &std::ffi::CStr, kern: f32| {
@@ -2053,7 +2102,7 @@ mod painted_emoji_tests {
                 loom_text_line(0, u32::MAX, false, 0, 0);
                 let id = loom_text_end();
                 if let Some(block) = block(id) {
-                    block.paint(0, 4., 28., 1., opacity, None, window);
+                    block.paint(0, 4., 28., 1., 0., opacity, None, window);
                 }
                 loom_text_free(id);
             };
@@ -2178,7 +2227,7 @@ mod painted_emoji_tests {
                         match mode {
                             1 => {
                                 for (i, &baseline) in baselines.iter().enumerate() {
-                                    blk.paint(i, 12., baseline, 1., 1., None, window);
+                                    blk.paint(i, 12., baseline, 1., 0., 1., None, window);
                                 }
                             }
                             2 => {
@@ -2187,11 +2236,11 @@ mod painted_emoji_tests {
                                 }
                             }
                             3 => {
-                                blk.paint(0, 12., baselines[0], 1., 1., None, window);
-                                blk.paint(4, 12., baselines[4], 1., 1., None, window);
+                                blk.paint(0, 12., baselines[0], 1., 0., 1., None, window);
+                                blk.paint(4, 12., baselines[4], 1., 0., 1., None, window);
                             }
                             4 => {
-                                blk.paint(0, 12., baselines[2], 1., 1., None, window);
+                                blk.paint(0, 12., baselines[2], 1., 0., 1., None, window);
                             }
                             _ => {}
                         }

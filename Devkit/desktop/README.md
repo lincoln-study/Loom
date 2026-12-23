@@ -16,6 +16,14 @@ Video needs `ffmpeg` with libvpx beside the program or on PATH. The Windows pack
 
 On Linux and Windows `.sound`, `.audio` and `audio.*` play through the default output device, with the built-in sounds only. Sound pauses while another screen is shown. Without a device the screen runs silently and tries again, at first after a second and later every eight seconds. `--shot` and `--bench` make no sound. On macOS LoomDesktop has no sound yet.
 
+## Modals and popovers
+
+A document with `presentation = "modal"` or `"popover"` is a card over the screen that opened it, by the rules of the `screens` topic. A modal dims the screen and is as high as its content, with its title, close button and primary button. A popover opens at the pressed view. Started on their own, both stand in an empty window. `demo/cards.loom` opens one of each.
+
+`emit("open", "name", arguments)` opens `name.loom` from the same folder. The arguments are its initial `state`, and it takes the prelude, theme, icons and strings of the screen that opened it. A document without a `presentation` fills the window and has no navigation bar. `emit("close")` and Escape go back.
+
+Cards appear and disappear without an animation. `--fixture` draws the document alone, like `loom shot`.
+
 ## Liquid Glass
 
 `.glass(...)`, `glassGroup`, `Segments(glassSize:)` and the lenses of `Toggle` and `StepSlider` are drawn by GPUI's renderer. `--glass gpui|flat` chooses, `LOOM_GLASS` is the same setting for a host, and the default is `gpui` where the renderer has effects, else the flat panel. The window answers whether it has effects when it draws a frame, so a GPU without compute shaders draws the flat panel. `--verbose` prints the choice. The demo is `demo/glass.loom`.

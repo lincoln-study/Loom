@@ -10,6 +10,7 @@ use super::{
     group::{self, Group},
     media, pointer, shader, text,
     turn::Turned,
+    window::loom_host_redraw,
 };
 use gpui::{
     Background, BorderStyle, Bounds, BoxShadow, ContentMask, CornerCurve, Corners, Edges, FillOptions,
@@ -57,7 +58,7 @@ enum Shape {
     Quad(Bounds<Pixels>, Corners<Pixels>, Fill, Edges<Pixels>, Hsla),
     Shadow(Bounds<Pixels>, Corners<Pixels>, BoxShadow),
     Path(Outline, Fill),
-    Text(u32, u32, f32, f32, f32, f32, Option<Hsla>),
+    Text(u32, u32, f32, f32, f32, f32, f32, Option<Hsla>),
     Image(media::Draw),
     Glass(Glass),
     Blend(Blend, Bounds<Pixels>, Corners<Pixels>, Fill),
@@ -127,6 +128,7 @@ struct Stage {
     curve: CornerCurve,
     groups: Vec<(Bounds<Pixels>, usize)>,
     layering: layer::Open,
+    text_scales: [Vec<f32>; 2],
 }
 
 #[derive(Clone, Default)]
@@ -202,7 +204,13 @@ pub fn begin(viewport: Bounds<Pixels>, scale: f32) {
         s.curve = CornerCurve::Circular;
         s.groups.clear();
         s.layering.clear();
+        s.text_scales.swap(0, 1);
+        s.text_scales[0].clear();
     });
+}
+
+pub fn forget_text_scales() {
+    stage(|s| s.text_scales[0].clear());
 }
 
 pub fn end() -> Scene {
@@ -293,6 +301,14 @@ impl Stage {
             return None;
         }
         Some(clip)
+    }
+
+    fn zoom_step(&mut self, scale: f32) -> f32 {
+        let [now, before] = &mut self.text_scales;
+        if !now.contains(&scale) {
+            now.push(scale);
+        }
+        if scale == 1. { 0. } else { before.iter().map(|other| (scale - other).abs()).reduce(f32::min).unwrap_or(0.) }
     }
 
     fn push(&mut self, bounds: Option<Bounds<Pixels>>, shape: Shape) {
@@ -603,9 +619,9 @@ impl Shape {
                     window.paint_path(outline.path.clone(), background);
                 });
             }
-            Shape::Text(id, line, x, baseline, scale, opacity, ink) => {
+            Shape::Text(id, line, x, baseline, scale, step, opacity, ink) => {
                 if let Some(block) = text::block(*id) {
-                    block.paint(*line as usize, *x, *baseline, *scale, *opacity, *ink, window);
+                    block.paint(*line as usize, *x, *baseline, *scale, *step, *opacity, *ink, window);
                 }
             }
             Shape::Image(draw) => draw.paint(window),
@@ -974,8 +990,15 @@ pub fn loom_path_stroke(color: u32, width: f32, cap: u32, join: u32) {
 
 #[ffi_export]
 pub fn loom_text_paint(id: u32, line: u32, x: f32, baseline: f32, scale: f32, opacity: f32, tinted: bool, color: u32) {
-    let ink = tinted.then(|| rgba(color).into());
-    stage(|s| s.push(None, Shape::Text(id, line, finite(x), finite(baseline), finite(scale), finite(opacity), ink)));
+    let (scale, ink) = (finite(scale), tinted.then(|| rgba(color).into()));
+    let step = stage(|s| {
+        let step = s.zoom_step(scale);
+        s.push(None, Shape::Text(id, line, finite(x), finite(baseline), scale, step, finite(opacity), ink));
+        step
+    });
+    if step > 0. {
+        loom_host_redraw();
+    }
 }
 
 #[ffi_export]
@@ -1008,6 +1031,26 @@ mod tests {
         stage.steps[1] = Step::Line(5., 0.);
         assert!(build(&mut stage, fill, &mut fill_builder).is_some());
         assert_eq!(rebuilt, 2);
+    }
+
+    #[test]
+    fn a_text_zooms_only_while_its_scale_changes() {
+        let frame = |scales: [f32; 2]| {
+            begin(rect(0., 0., 100., 100.), 1.);
+            for scale in scales {
+                loom_text_paint(1, 0, 0., 0., scale, 1., false, 0);
+            }
+            end().items().iter().map(|item| matches!(item.shape, Shape::Text(_, _, _, _, _, step, ..) if step > 0.)).collect::<Vec<_>>()
+        };
+        reset();
+        assert_eq!(frame([1., 0.9]), [false, false]);
+        assert_eq!(frame([1., 0.9]), [false, false]);
+        assert_eq!(frame([1., 0.91]), [false, true]);
+        assert_eq!(frame([1., 0.92]), [false, true]);
+        assert_eq!(frame([1., 0.92]), [false, false]);
+        assert_eq!(frame([1., 1.]), [false, false]);
+        assert_eq!(frame([1., 0.99]), [false, true]);
+        reset();
     }
 
     #[test]

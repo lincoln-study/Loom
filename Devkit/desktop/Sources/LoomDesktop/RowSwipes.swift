@@ -74,10 +74,11 @@ final class RowSwipes {
     }
 
     var tracks: Bool { gesture != nil }
+    var isIdle: Bool { open == nil && closing.isEmpty }
     var elements: [Element] { ([open] + closing).compactMap { $0?.element } }
 
     func swipe(_ e: Element) -> RowSwipe? {
-        guard open != nil || !closing.isEmpty else { return nil }
+        guard !isIdle else { return nil }
         return open?.element === e ? open : closing.first { $0.element === e }
     }
 
