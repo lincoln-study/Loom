@@ -227,7 +227,12 @@ extension Codegen {
             let source = try tiledText(text, loc)
             guard source.utf8.count <= LoomTiled.maxBytes else { throw error("tilemap tiled: map is larger than \(LoomTiled.maxBytes >> 20) MB", loc) }
             let map = try LoomTiled.parse(source)
-            for ts in map.tilesets { if let art = try pixelsValue(named: ts.image, loc) { pixels[ts.image] = art } }
+            for ts in map.tilesets {
+                if let (id, info) = ts.tiles.filter({ $0.value.shapes.count > LoomGameValues.maxTileShapes }).min(by: { $0.key < $1.key }) {
+                    throw error("tilemap tiled: tile \(id) has \(info.shapes.count) collision shapes, limit \(LoomGameValues.maxTileShapes); simplify its objects", loc)
+                }
+                if let art = try pixelsValue(named: ts.image, loc) { pixels[ts.image] = art }
+            }
             return LoomGameValues.tilemap(map, pixels: pixels)
         }
         guard let image = values["tileset"]?.asString, !image.isEmpty else { throw error("tilemap tileset: names a pixels declaration or an image", loc) }

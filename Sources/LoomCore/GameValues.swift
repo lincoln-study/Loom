@@ -2,6 +2,8 @@ import Foundation
 import LoomGame
 
 public enum LoomGameValues {
+    public static let maxTileShapes = 8
+
     static func int(_ v: Value?, _ fallback: Int = 0, _ range: ClosedRange<Int> = Int.min...Int.max) -> Int {
         guard let i = v?.asInt else { return fallback }
         return min(max(i, range.lowerBound), range.upperBound)
@@ -95,7 +97,7 @@ public enum LoomGameValues {
             for item in (ts["tiles"]?.asList ?? []).prefix(65_536) {
                 guard let f = item.asList, f.count == 4, let id = f[0].asInt, id >= 0, id < 1 << 28 else { continue }
                 let collision = LoomTileCollision(rawValue: UInt8(clamping: f[1].asInt ?? 0)) ?? .none
-                let shapes: [LoomTilePolygon] = (f[3].asList ?? []).prefix(8).compactMap { poly in
+                let shapes: [LoomTilePolygon] = (f[3].asList ?? []).prefix(maxTileShapes).compactMap { poly in
                     guard let flat = poly.asList, flat.count >= 6, flat.count <= 16, flat.count % 2 == 0 else { return nil }
                     var points: [SIMD2<Float>] = []
                     var k = 0

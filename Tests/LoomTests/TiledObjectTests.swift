@@ -1,4 +1,6 @@
 import Foundation
+import LoomCompiler
+import LoomCore
 import LoomGame
 import LoomTiledImport
 import XCTest
@@ -31,6 +33,27 @@ final class TiledObjectTests: XCTestCase {
         let object = try XCTUnwrap(LoomTiled.parse(reference, mapPath: "level.tmj", externalTilesets: ["props.tsj": Data(external.utf8)]).objects.first)
         XCTAssertEqual(object.x, 92)
         XCTAssertEqual(object.y, 200)
+    }
+
+    func testCompilerRejectsATileWithMoreShapesThanTheRuntimeKeeps() throws {
+        func shapes(_ count: Int) throws -> Int? {
+            let objects = (0..<count).map { #"{"x":\#($0),"y":0,"width":1,"height":16}"# }.joined(separator: ",")
+            let quotes = String(repeating: "\"", count: 3)
+            let source = #"""
+            tilemap level(tiled: \#(quotes){"width":1,"height":1,"tilewidth":16,"tileheight":16,"tilesets":[
+              {"firstgid":1,"tilecount":4,"columns":4,"tiles":[{"id":2,"objectgroup":{"objects":[\#(objects)]}}]}
+            ],"layers":[{"type":"tilelayer","data":[3]}]}\#(quotes))
+            Tilemap("level")
+            """#
+            let document = try LoomCompiler.compile(source)
+            let prop = try XCTUnwrap(document.nodes.flatMap(\.props).first { $0.key == .game })
+            guard case let .constant(.record(game)) = prop.value else { return nil }
+            return LoomGameValues.tilemap(game["map"])?.map.tilesets.first?.tiles[2]?.shapes.count
+        }
+        XCTAssertEqual(try shapes(8), 8)
+        XCTAssertThrowsError(try shapes(9)) { error in
+            XCTAssertTrue("\(error)".contains("tile 2 has 9 collision shapes, limit 8"), "\(error)")
+        }
     }
 
     func testColourPropertiesUseTheChannelOrderOfLoomColours() throws {
