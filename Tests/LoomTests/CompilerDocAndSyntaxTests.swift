@@ -110,6 +110,20 @@ final class CompilerDocAndSyntaxTests: XCTestCase {
         })
     }
 
+    func testFixtureConstantsReportTheNameAndPlaceOfAnotherValue() throws {
+        let source = "scenario \"night\" {\n    theme(\"dark\")\n    theme(dark)\n    state(rows: [1, total(2)])\n}"
+        let steps = try XCTUnwrap(LoomFixtureBlock.parse(source, keyword: "scenario").first).steps
+        XCTAssertEqual(try steps[0].arguments[0].expression.constant(), "dark")
+        for (step, message, line, column) in [(1, "expected a constant, got dark", 3, 11), (2, "expected a constant, got total", 4, 21)] {
+            XCTAssertThrowsError(try steps[step].arguments[0].expression.constant()) { error in
+                let error = error as? CompileError
+                XCTAssertEqual(error?.message, message)
+                XCTAssertEqual(error?.line, line)
+                XCTAssertEqual(error?.column, column)
+            }
+        }
+    }
+
     func testFixtureExpressionsCheckTheArgumentCountOfBuiltInFunctions() throws {
         func evaluate(_ source: String, functions: Set<String> = []) throws -> Value {
             try LoomFixtureExpression.parse(source).evaluate(functions: functions) { _, _ in "own" }
