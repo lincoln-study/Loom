@@ -10,7 +10,7 @@ final class ChartPlotGeometryTests: XCTestCase {
         }
 
         static func polyline(_ points: [CGPoint], closed: Bool) -> Path { .line(points, closed: closed) }
-        static func outline(_ line: Path, step: Bool) -> Path { .outline(step: step) }
+        static func outline(_ line: Path, as style: ChartSeriesLine) -> Path { .outline(step: style == ChartSeriesLine(type: .step, preview: false)) }
         static func underlay(_ line: Path, end: CGPoint, start: CGPoint) -> Path? {
             guard case let .line(points, false) = line else { return nil }
             return .line(points + [end, start], closed: true)

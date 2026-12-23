@@ -39,7 +39,7 @@ public struct ChartSeriesPath<Path> {
 public protocol ChartPathBuilder {
     associatedtype Path
     static func polyline(_ points: [CGPoint], closed: Bool) -> Path
-    static func outline(_ line: Path, step: Bool) -> Path
+    static func outline(_ line: Path, as style: ChartSeriesLine) -> Path
     static func underlay(_ line: Path, end: CGPoint, start: CGPoint) -> Path?
     static func rectangles(_ rects: [CGRect]) -> Path
     static func rectangle(_ rect: CGRect) -> Path
@@ -130,7 +130,7 @@ public final class ChartPlotLayout<Builder: ChartPathBuilder> {
                 }
                 guard let first = points.first, let last = points.last, points.count > 1 else { continue }
                 let line = Builder.polyline(points, closed: false)
-                let path = stroke ? line : Builder.outline(line, step: step)
+                let path = stroke ? line : Builder.outline(line, as: ChartSeriesLine(type: input.type, preview: false))
                 var underlay: Builder.Path?
                 if input.type == .area && !input.preview {
                     underlay = Builder.underlay(line, end: CGPoint(x: last.x, y: size.height),

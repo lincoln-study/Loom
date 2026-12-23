@@ -5,6 +5,26 @@ import LoomCore
 typealias ChartPlotGeometry = ChartPlotLayout<CoreGraphicsChartPaths>
 typealias ChartPlotPath = ChartSeriesPath<CGPath>
 
+extension LoomStrokeCap {
+    var lineCap: CGLineCap {
+        switch self {
+        case .butt: return .butt
+        case .round: return .round
+        case .square: return .square
+        }
+    }
+}
+
+extension LoomStrokeJoin {
+    var lineJoin: CGLineJoin {
+        switch self {
+        case .miter: return .miter
+        case .round: return .round
+        case .bevel: return .bevel
+        }
+    }
+}
+
 enum CoreGraphicsChartPaths: ChartPathBuilder {
     static func polyline(_ points: [CGPoint], closed: Bool) -> CGPath {
         let path = CGMutablePath()
@@ -13,9 +33,8 @@ enum CoreGraphicsChartPaths: ChartPathBuilder {
         return path
     }
 
-    static func outline(_ line: CGPath, step: Bool) -> CGPath {
-        line.copy(strokingWithWidth: ChartSeriesPaint.lineWidth, lineCap: LoomChartPreviewSizePlan.usesSharpCorners(isStep: step) ? .butt : .round,
-                  lineJoin: LoomChartPreviewSizePlan.usesSharpCorners(isStep: step) ? .miter : .round, miterLimit: LoomChartPreviewSizePlan.miterLimit)
+    static func outline(_ line: CGPath, as style: ChartSeriesLine) -> CGPath {
+        line.copy(strokingWithWidth: style.width, lineCap: style.cap.lineCap, lineJoin: style.join.lineJoin, miterLimit: ChartSeriesLine.miterLimit)
     }
 
     static func underlay(_ line: CGPath, end: CGPoint, start: CGPoint) -> CGPath? {
@@ -48,8 +67,10 @@ extension ChartPlotLayout where Builder == CoreGraphicsChartPaths {
         let ctx = bitmap.context
         ctx.translateBy(x: 0, y: height)
         ctx.scaleBy(x: input.scale, y: -input.scale)
-        ctx.setLineWidth(ChartSeriesPaint.previewLineWidth(input.type))
-        ctx.setLineJoin(LoomChartPreviewSizePlan.usesSharpCorners(isStep: input.type == .step) ? .miter : .round)
+        let line = ChartSeriesLine(type: input.type, preview: true)
+        ctx.setLineWidth(line.width)
+        ctx.setLineCap(line.cap.lineCap)
+        ctx.setLineJoin(line.join.lineJoin)
         for part in makePaths(input) {
             ctx.addPath(part.path)
             if part.stroke {

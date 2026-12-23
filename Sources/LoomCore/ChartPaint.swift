@@ -2,20 +2,30 @@ import Foundation
 import LoomGeometry
 
 public struct ChartSeriesPaint: Equatable {
-    public static let lineWidth: CGFloat = 2
     public static let fillAlpha = 0.28
 
-    public let isMitered: Bool
     public let opacity: Double
     public let fillOpacity: Double?
 
     public init(type: ChartType, weight: Double, highlighting: Bool) {
-        isMitered = type == .step
         opacity = highlighting ? 0.5 : (type.startsAtZero ? 1 : weight)
         fillOpacity = type == .area ? weight : nil
     }
+}
 
-    public static func previewLineWidth(_ type: ChartType) -> CGFloat { type == .step ? 2 : 1 }
+public struct ChartSeriesLine: Equatable {
+    public static let miterLimit: CGFloat = 10
+
+    public let width: CGFloat
+    public let cap: LoomStrokeCap
+    public let join: LoomStrokeJoin
+
+    public init(type: ChartType, preview: Bool) {
+        let step = type == .step
+        width = preview && !step ? 1 : 2
+        cap = preview || step ? .butt : .round
+        join = step ? .miter : .round
+    }
 }
 
 public enum ChartAxisLine {

@@ -10,7 +10,7 @@ final class ChartPlotRendererTests: XCTestCase {
 
     private enum Shapes: ChartPathBuilder {
         static func polyline(_ points: [CGPoint], closed: Bool) -> Shape { Shape() }
-        static func outline(_ line: Shape, step: Bool) -> Shape { line }
+        static func outline(_ line: Shape, as style: ChartSeriesLine) -> Shape { line }
         static func underlay(_ line: Shape, end: CGPoint, start: CGPoint) -> Shape? { nil }
         static func rectangles(_ rects: [CGRect]) -> Shape { Shape() }
         static func rectangle(_ rect: CGRect) -> Shape { Shape() }

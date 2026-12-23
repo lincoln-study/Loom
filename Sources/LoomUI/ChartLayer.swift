@@ -679,10 +679,9 @@ final class ChartLayer: LoomLayer {
             shape.fillColor = part.stroke ? nil : color
             shape.strokeColor = part.stroke ? color : nil
             if part.stroke {
-                let step = plan.strokeStyle == .step
-                shape.lineWidth = ChartPlotPresentationPlan.strokeWidth
-                shape.lineJoin = step ? .miter : .round
-                shape.lineCap = step ? .butt : .round
+                shape.lineWidth = plan.line.width
+                shape.lineJoin = plan.line.join.layerJoin
+                shape.lineCap = plan.line.cap.layerCap
             }
             shape.opacity = plan.seriesOpacity(forSeries: part.seriesIndex)
 

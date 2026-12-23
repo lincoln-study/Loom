@@ -55,8 +55,8 @@ extension Painter {
         }
         trace(shape.path, c)
         if case .line = shape.path {
-            let width = plane.isPreview ? ChartSeriesPaint.previewLineWidth(plane.type) : ChartSeriesPaint.lineWidth
-            loom_path_stroke(ink.faded(paint.opacity).packed, Float(Double(width) * c.t.magnitude), paint.isMitered ? 0 : 1, paint.isMitered ? 0 : 1)
+            let line = ChartSeriesLine(type: plane.type, preview: plane.isPreview)
+            loom_path_stroke(ink.faded(paint.opacity).packed, Float(Double(line.width) * c.t.magnitude), UInt32(line.cap.rawValue), UInt32(line.join.rawValue))
         } else {
             loom_path_fill(ink.faded(paint.opacity).packed, false)
         }

@@ -182,7 +182,7 @@ final class ChartPlotStateTests: XCTestCase {
         XCTAssertEqual(area.frame, CGRect(origin: .zero, size: size))
         XCTAssertTrue(area.hasArea)
         XCTAssertFalse(area.hasHighlight)
-        XCTAssertEqual(area.strokeStyle, .rounded)
+        XCTAssertEqual(area.line, ChartSeriesLine(type: .area, preview: false))
         XCTAssertNil(area.drawing.hoveredIndex)
         XCTAssertEqual(area.drawing.range, 0.1...0.9)
         XCTAssertEqual(area.drawing.left, 0...100)
@@ -197,7 +197,7 @@ final class ChartPlotStateTests: XCTestCase {
         )
         XCTAssertFalse(step.hasArea)
         XCTAssertFalse(step.hasHighlight)
-        XCTAssertEqual(step.strokeStyle, .step)
+        XCTAssertEqual(step.line, ChartSeriesLine(type: .step, preview: false))
         XCTAssertNil(step.drawing.hoveredIndex)
         XCTAssertEqual(step.seriesOpacity(forSeries: 1), 0.4, accuracy: 1e-6)
 

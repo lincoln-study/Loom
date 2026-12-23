@@ -79,19 +79,13 @@ struct ChartPlotKey: Equatable {
 }
 
 struct ChartPlotPresentationPlan {
-    enum StrokeStyle: Equatable {
-        case rounded
-        case step
-    }
-
-    static let strokeWidth = ChartSeriesPaint.lineWidth
     static let areaTopAlpha = CGFloat(ChartSeriesPaint.fillAlpha)
 
     let drawing: ChartPlotInput
     let frame: CGRect
     let hasArea: Bool
     let hasHighlight: Bool
-    let strokeStyle: StrokeStyle
+    let line: ChartSeriesLine
 
     static func hoveredBarIndex(type: ChartType, hoveredIndex: Int?) -> Int? {
         type == .bars || type == .stackedBars ? hoveredIndex : nil
@@ -102,7 +96,7 @@ struct ChartPlotPresentationPlan {
         self.frame = CGRect(origin: .zero, size: drawing.size)
         self.hasArea = drawing.type == .area
         self.hasHighlight = drawing.hoveredIndex != nil
-        self.strokeStyle = drawing.type == .step ? .step : .rounded
+        self.line = ChartSeriesLine(type: drawing.type, preview: false)
     }
 
     init(

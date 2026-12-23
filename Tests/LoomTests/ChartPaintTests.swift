@@ -3,17 +3,25 @@ import LoomCore
 
 final class ChartPaintTests: XCTestCase {
     func testLinesAreRoundAndStepsAreMitered() {
-        let line = ChartSeriesPaint(type: .line, weight: 1, highlighting: false)
-        let step = ChartSeriesPaint(type: .step, weight: 1, highlighting: false)
-        XCTAssertEqual(ChartSeriesPaint.lineWidth, 2)
-        XCTAssertFalse(line.isMitered)
-        XCTAssertTrue(step.isMitered)
+        for type in [ChartType.line, .area] {
+            let line = ChartSeriesLine(type: type, preview: false)
+            XCTAssertEqual(line.width, 2)
+            XCTAssertEqual(line.cap, .round)
+            XCTAssertEqual(line.join, .round)
+        }
+        let step = ChartSeriesLine(type: .step, preview: false)
+        XCTAssertEqual(step.width, 2)
+        XCTAssertEqual(step.cap, .butt)
+        XCTAssertEqual(step.join, .miter)
     }
 
     func testPreviewThinsEveryLineExceptSteps() {
-        XCTAssertEqual(ChartSeriesPaint.previewLineWidth(.line), 1)
-        XCTAssertEqual(ChartSeriesPaint.previewLineWidth(.area), 1)
-        XCTAssertEqual(ChartSeriesPaint.previewLineWidth(.step), 2)
+        XCTAssertEqual([ChartType.line, .area, .step].map { ChartSeriesLine(type: $0, preview: true).width }, [1, 1, 2])
+    }
+
+    func testPreviewLinesEndFlatAndKeepTheirCorners() {
+        XCTAssertEqual([ChartType.line, .area, .step].map { ChartSeriesLine(type: $0, preview: true).cap }, [.butt, .butt, .butt])
+        XCTAssertEqual([ChartType.line, .area, .step].map { ChartSeriesLine(type: $0, preview: true).join }, [.round, .round, .miter])
     }
 
     func testLinesFadeWithTheirWeightAndFilledTypesStayOpaque() {

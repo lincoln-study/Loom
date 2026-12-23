@@ -13,7 +13,7 @@ enum ChartTrace: Equatable {
 
 enum ChartTraces: ChartPathBuilder {
     static func polyline(_ points: [CGPoint], closed: Bool) -> ChartTrace { closed ? .polygon(points) : .line(points) }
-    static func outline(_ line: ChartTrace, step: Bool) -> ChartTrace { line }
+    static func outline(_ line: ChartTrace, as style: ChartSeriesLine) -> ChartTrace { line }
     static func underlay(_ line: ChartTrace, end: CGPoint, start: CGPoint) -> ChartTrace? {
         guard case let .line(points) = line else { return nil }
         return .polygon(points + [end, start])
