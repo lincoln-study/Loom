@@ -361,6 +361,7 @@ struct SVGStyle {
     var color: UInt32?
     var visible = true
     var clipEvenOdd = false
+    var fontSize = 16.0
 }
 
 struct SVGBuilder {
@@ -382,6 +383,7 @@ struct SVGBuilder {
     var useDepth = 0
     var boxClipDepth = 0
     var viewport = CGSize(width: 300, height: 150)
+    var fontSize = 16.0
     var budget: Int
     let visitLimit: Int
     var visitBudget: Int
@@ -418,6 +420,7 @@ struct SVGBuilder {
         collectIds(root)
         try applyStyleSheets(root)
         let box = SVGBuilder.numbers(root.attrs["viewBox"] ?? "")
+        fontSize = props(root)["font-size"].flatMap { SVGBuilder.fontSize($0, parent: fontSize) } ?? fontSize
         let w = rootLength(root, "width")
         let h = rootLength(root, "height")
         var vb: [Double]
@@ -439,8 +442,8 @@ struct SVGBuilder {
     }
 
     mutating func rootLength(_ root: XMLElement, _ name: String) -> Double? {
-        let styled = props(root)[name].flatMap { SVGBuilder.absoluteLength($0) }
-        return styled ?? root.attrs[name].flatMap { SVGBuilder.absoluteLength($0) }
+        let styled = props(root)[name].flatMap { SVGBuilder.absoluteLength($0, fontSize: fontSize) }
+        return styled ?? root.attrs[name].flatMap { SVGBuilder.absoluteLength($0, fontSize: fontSize) }
     }
 
     mutating func scanUnsafe(_ attrs: [String: String]) {
@@ -469,6 +472,8 @@ struct SVGBuilder {
 
     mutating func inherit(_ parent: SVGStyle, _ p: [String: String]) -> SVGStyle {
         var s = parent
+        if let v = p["font-size"], let size = SVGBuilder.fontSize(v, parent: parent.fontSize) { s.fontSize = size }
+        fontSize = s.fontSize
         if let v = p["color"], !SVGBuilder.isInherit(v), let col = SVGBuilder.color(v, current: parent.color) { s.color = col }
         if let v = p["fill"], !SVGBuilder.isInherit(v), let fill = paint(v, current: s.color) { s.fill = fill }
         if let v = p["fill-opacity"], let f = SVGBuilder.fraction(v) { s.fillOpacity = f }
@@ -586,19 +591,25 @@ struct SVGBuilder {
             }
             return n / 100 * base
         }
-        return SVGBuilder.absoluteLength(v)
+        return SVGBuilder.absoluteLength(v, fontSize: fontSize)
+    }
+
+    static func fontSize(_ raw: String, parent: Double) -> Double? {
+        let v = raw.trimmingCharacters(in: .whitespaces)
+        let size = v.hasSuffix("%") ? Double(v.dropLast()).map { $0 / 100 * parent } : absoluteLength(v, fontSize: parent)
+        return size.flatMap { (0...1e6).contains($0) ? $0 : nil }
     }
 
     private static let lengthUnits: [(String, Double)] = [
         ("px", 1), ("pt", 4.0 / 3), ("pc", 16), ("q", 96 / 101.6), ("mm", 96 / 25.4), ("cm", 96 / 2.54), ("in", 96), ("rem", 16), ("em", 16), ("ex", 8),
     ]
 
-    static func absoluteLength(_ raw: String) -> Double? {
+    static func absoluteLength(_ raw: String, fontSize: Double = 16) -> Double? {
         let v = raw.trimmingCharacters(in: .whitespaces).lowercased()
         if v.hasSuffix("%") { return nil }
         for (u, k) in lengthUnits where v.hasSuffix(u) {
             guard let n = Double(v.dropLast(u.count).trimmingCharacters(in: .whitespaces)), n.isFinite else { return nil }
-            return n * k
+            return u == "em" || u == "ex" ? n * (k / 16 * fontSize) : n * k
         }
         guard let n = Double(v), n.isFinite else { return nil }
         return n
@@ -1015,6 +1026,7 @@ struct SVGBuilder {
         var local = transform(p).concatenating(extra), pending = pending
         let opacity = SVGBuilder.fraction(p["opacity"] ?? "1") ?? 1
         let clip = try clipReference(p["clip-path"]), outer = outerClips[clip] ?? []
+        fontSize = style.fontSize
         let clipsToBox = (outer + [clip]).contains { $0 >= 0 && !c.clips[Int($0)].userSpace }
         if clipsToBox { boxClipDepth += 1 }
         defer { if clipsToBox { boxClipDepth -= 1 } }
@@ -1331,6 +1343,9 @@ struct SVGBuilder {
         g.userSpace = attr("gradientUnits") == "userSpaceOnUse"
         let key = paintKey(e, userSpace: g.userSpace)
         if let i = gradientIndex[key] { return i >= 0 ? .gradient(i) : .none }
+        let outer = fontSize
+        defer { fontSize = outer }
+        if g.userSpace { fontSize = inheritedStyle(e).fontSize }
         switch attr("spreadMethod") {
         case "reflect": g.spread = 1
         case "repeat": g.spread = 2
