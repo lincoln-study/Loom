@@ -25,6 +25,29 @@ final class CompilerDocAndSyntaxTests: XCTestCase {
         }
     }
 
+    func testTilemapLayersKeepRowsOfSpacesAtTheTopAndBottom() throws {
+        let ground = ["  ", " P", "##", "  "].joined(separator: "\n")
+        let source = """
+        tilemap level(tileset: "tiles.png", tile: [8, 8], columns: 1, legend: ["#": 0, "~": 1], markers: ["P": "player"], layers: ["back": \"\"\"
+        ~~
+        ~~
+        ~~
+        \"\"\", "ground": \"\"\"
+        \(ground)
+            \"\"\"])
+        Tilemap("level")
+        """
+        let document = try LoomCompiler.compile(source)
+        let prop = try XCTUnwrap(document.nodes.flatMap(\.props).first { $0.key == .game })
+        guard case let .constant(.record(game)) = prop.value else { return XCTFail("expected tilemap") }
+        let map = try XCTUnwrap(LoomGameValues.tilemap(game["map"])).map
+        XCTAssertEqual(map.height, 4)
+        XCTAssertEqual(map.layers.first { $0.name == "back" }?.gids, [2, 2, 2, 2, 2, 2, 0, 0])
+        XCTAssertEqual(map.layers.first { $0.name == "ground" }?.gids, [0, 0, 0, 0, 1, 1, 0, 0])
+        XCTAssertEqual(map.objects.first?.x, 8)
+        XCTAssertEqual(map.objects.first?.y, 8)
+    }
+
     func testIntegerValuesAndLocationsAcrossLexerStorageModes() throws {
         let input = "0, 007, 999999999999999, 1000000000000000, 9007199254740993, 1_024, 12.5, 05%, 7%3"
         let values: [Value] = [
