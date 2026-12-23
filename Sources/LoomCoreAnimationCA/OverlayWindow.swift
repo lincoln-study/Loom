@@ -199,3 +199,33 @@ package extension LoomHost {
         return rep.cgImage
     }
 }
+
+package extension LoomNativeMaterial {
+    init?(_ layer: CALayer) {
+        if let visual = layer.delegate as? NSVisualEffectView {
+            self = .blur(withinWindow: visual.blendingMode == .withinWindow)
+        } else if #available(macOS 26.0, *), let glass = layer.delegate as? NSGlassEffectView {
+            self = .glass(cornerRadius: glass.cornerRadius)
+        } else {
+            return nil
+        }
+    }
+
+    static func isDark(_ layer: CALayer) -> Bool {
+        (layer.delegate as? NSView)?.effectiveAppearance.loomIsDark ?? false
+    }
+
+    static func windowBackground(behind layer: CALayer) -> CGColor {
+        var color = NSColor.windowBackgroundColor.cgColor
+        if #available(macOS 11, *), let visual = layer.delegate as? NSVisualEffectView {
+            visual.effectiveAppearance.performAsCurrentDrawingAppearance { color = NSColor.windowBackgroundColor.cgColor }
+        }
+        return color
+    }
+}
+
+package extension LoomBackdropFilters {
+    init?(_ layer: CALayer) {
+        self.init(layer.backgroundFilters ?? [], name: { ($0 as? CIFilter)?.name }, value: { (($0 as? CIFilter)?.value(forKey: $1) as? NSNumber)?.floatValue })
+    }
+}
