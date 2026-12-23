@@ -1,0 +1,40 @@
+name: Check on macOS
+on:
+  push:
+    branches: [check-mac]
+permissions:
+  contents: read
+concurrency:
+  group: check-mac
+  cancel-in-progress: true
+env:
+  # The newest main plus only the new tests, and the finished branch.
+  BEFORE: ''
+  AFTER: 'f76a524a0717effe1c56e8f2f1e868f9a764fd01'
+  NEW_TESTS: 'LoomUIPortableTests'
+  MAC_TESTS: 'LoomUITests'
+jobs:
+  mac:
+    runs-on: macos-26-intel
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - run: sudo xcode-select --switch /Applications/Xcode_26.2.app
+      - uses: swift-actions/setup-swift@v3
+        with: { swift-version: '6.2.3' }
+      - name: Build everything with the change
+        run: |
+          git checkout -qf "$AFTER"
+          set -o pipefail
+          swift build --build-tests -Xswiftc -Xfrontend -Xswiftc -disable-round-trip-debug-types > build.txt 2>&1 || { grep -E "error:" build.txt | sort -u | head -40; tail -5 build.txt; exit 1; }
+          tail -2 build.txt
+      - name: Tests of the changed parts on macOS
+        run: |
+          status=0
+          swift test --skip-build --filter "$NEW_TESTS|$MAC_TESTS" > mac.txt 2>&1 || status=1; grep -aoE "error: -\[[A-Za-z0-9_.]+ [A-Za-z0-9_]+\]" mac.txt | sort | uniq -c || true
+          grep -E "error:|Fatal|signal" mac.txt | cut -c1-260 | sort -u | head -60 || true; grep -E "Executed" mac.txt | sort -u | sort -k2 -rn | head -3
+          exit $status
