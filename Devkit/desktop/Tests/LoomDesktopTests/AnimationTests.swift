@@ -99,6 +99,24 @@ final class AnimationTests: XCTestCase {
         XCTAssertNil(ended.wake)
     }
 
+    func testPathAndStrokeTracksMoveAPathMask() throws {
+        let stage = try box(#".mask(path: "M0 20 H40", stroke: 4).keyframes(strokeEnd: [0, 1], lineWidth: [2, 10], path: ["M0 20 H40", "M0 30 H40"], duration: 1, curve: "linear")"#)
+        XCTAssertNotNil(try stage.paint(2).wake)
+        let half = try stage.paint(2.5).look, mask = try XCTUnwrap(half.pathMask)
+        XCTAssertEqual(mask.trim, StrokeTrim(start: 0, end: 0.5))
+        XCTAssertEqual(mask.width, 6)
+        XCTAssertEqual(mask.path?.content.points, [0, 25, 40, 25])
+        XCTAssertNil(half.pathFrame)
+        let ended = try stage.paint(3.1)
+        XCTAssertNil(ended.look.pathMask)
+        XCTAssertNil(ended.wake)
+
+        let late = try box(#".mask(on ? ["path": "M0 20 H40", "stroke": 4] : "").keyframes(strokeEnd: [0, 1], duration: 1, curve: "linear")"#)
+        XCTAssertNil(try late.paint(2).wake)
+        XCTAssertNotNil(try late.paint(5, ["on": true]).wake)
+        XCTAssertEqual(try late.paint(5.5).look.pathMask?.trim, StrokeTrim(start: 0, end: 0.5))
+    }
+
     func testSizeKeyframesKeepTheLeadingEdgeOrExplicitAnchor() throws {
         for (anchor, dx, dy) in [("", 0.0, 0.0), (".anchor(.bottomTrailing)", 20.0, 10.0), (".anchor(.center)", 10.0, 5.0)] {
             let stage = try Stage("ZStack(alignment: .topLeading) { Rect().frame(width: 80, height: 40)" + anchor + #".keyframes(width: [80, 40], height: [40, 20], duration: 1, curve: "linear").id("box") }.fillWidth().fillHeight()"#)

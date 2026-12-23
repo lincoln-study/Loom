@@ -558,7 +558,7 @@ final class Painter {
             }
             return
         }
-        if hasMask, let mask = mask(e, bounds) {
+        if hasMask, let mask = mask(e, bounds, shown?.pathMask) {
             if shown == nil, fills(mask, e, look, c, bounds, radii), !mask.isImage { return }
             if !(mask.isImage && fills(mask, e, look, c, bounds, radii)) {
                 return masked(e, mask, c, bounds, visible) {

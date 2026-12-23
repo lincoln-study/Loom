@@ -80,4 +80,22 @@ final class MovingMaskTests: XCTestCase {
         XCTAssertNotEqual(try shot(row, at: 0.8), try shot(row + ".mask(\"shimmer\")", at: 0.8))
         XCTAssertEqual(try shot(row + ".mask(\"shimmer\")", at: 0), try shot(row + ".opacity(0.35)", at: 0))
     }
+
+    func testKeyframesMoveAPathMask() throws {
+        func drawn(_ mask: String, _ frames: String = "", shape: String = "Rect()") throws -> Data {
+            let frames = frames.isEmpty ? "" : ".keyframes(\(frames), duration: 1, curve: \"linear\").scrub(by: 0.5)"
+            return try shot("ZStack { \(shape).fill(\"red\").frame(width: 80, height: 80)\(mask)\(frames) }.frame(width: 200, height: 100)", at: 0)
+        }
+        func line(_ data: String, _ width: Int) -> String { ".mask(path: \"\(data)\", stroke: \(width))" }
+        XCTAssertEqual(try drawn(line("M10 40 H70", 12), "strokeEnd: [0, 1]"), try drawn(line("M10 40 H40", 12)))
+        XCTAssertEqual(try drawn(line("M10 40 H70", 12), "strokeStart: [0, 1]"), try drawn(line("M40 40 H70", 12)))
+        XCTAssertEqual(try drawn(line("M10 40 H70", 12), "lineWidth: [2, 38]"), try drawn(line("M10 40 H70", 20)))
+        XCTAssertEqual(try drawn(line("M10 40 H70", 12), "lineWidth: [0, 0]"), try drawn(".hidden(true)"))
+        let outline = ".mask(path: \"M10 40 H70\", outline: [12])"
+        XCTAssertEqual(try drawn(outline, "strokeEnd: [0, 1], lineWidth: [2, 38]"), try drawn(outline))
+        let narrow = "M0 0 H20 V80 H0 Z", wide = "M0 0 H60 V80 H0 Z", wipe = "path: [\"\(narrow)\", \"M0 0 H100 V80 H0 Z\"]"
+        for shape in ["Rect()", "Path(\"M0 0 H80 V80 H0 Z\")"] {
+            XCTAssertEqual(try drawn(".mask(path: \"\(narrow)\")", wipe, shape: shape), try drawn(".mask(path: \"\(wide)\")", shape: shape))
+        }
+    }
 }

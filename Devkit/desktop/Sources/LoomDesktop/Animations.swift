@@ -164,6 +164,18 @@ extension Track where Value == CGPoint {
     }
 }
 
+final class PathMaskFrame {
+    let path: PathFrame?
+    let width: Double?
+    let trim: StrokeTrim
+
+    init(path: PathFrame?, width: Double?, trim: StrokeTrim) {
+        self.path = path
+        self.width = width
+        self.trim = trim
+    }
+}
+
 struct Shown {
     var frame: CGRect
     var padding: Insets
@@ -185,6 +197,7 @@ struct Shown {
     var pathFrame: PathFrame?
     var pathStroke: StrokeTrim?
     var dashPhase: Double?
+    var pathMask: PathMaskFrame?
 }
 
 @dynamicMemberLookup
@@ -384,8 +397,13 @@ private struct PathTrack {
     }
 }
 
+private extension LoomKeyframes {
+    var movesShape: Bool { lists["path"] != nil || values.keys.contains(where: Self.shapeTracks.contains) }
+}
+
 private struct DesktopKeyframes {
     let hasMask: Bool
+    let movesMask: Bool
     let path: PathTrack?
     let source: LoomKeyframes
     let clock: LoomKeyframeClock
@@ -396,7 +414,9 @@ private struct DesktopKeyframes {
     let gradientAngle: LoomKeyframeTrack?
 
     init(_ k: LoomKeyframes, for element: Element, at now: Double, on clock: (Double) -> Double) {
-        path = element.style.pathData.isEmpty ? nil : PathTrack(k)
+        movesMask = ElementMask.isPath(element) && k.movesShape
+        let hasShape = movesMask || !element.style.pathData.isEmpty
+        path = hasShape ? PathTrack(k) : nil
         gradientColors = GradientTrack<ColorRef?>(k, name: "gradientColors") { list in
             let colors = list.map { ColorRef($0) }
             return colors.count == 1 ? colors + colors : colors
@@ -433,7 +453,7 @@ private struct DesktopKeyframes {
         if let values = k.values["shadowOpacity"], !values.isEmpty, element.style.shadow > 0 || !element.style.shadowStyle.isNull {
             channels["shadowOpacity"] = LoomKeyframeTrack(values, in: k, named: "shadowOpacity")
         }
-        if !element.style.pathData.isEmpty {
+        if hasShape {
             for name in LoomKeyframes.shapeTracks {
                 guard let values = k.values[name], !values.isEmpty else { continue }
                 if name == "lineDashPhase", element.style.dash.isNull { continue }
@@ -459,11 +479,15 @@ private struct DesktopKeyframes {
             look.gradientStops = gradientStops?.sample(u, count: max(2, count)) { a, b, t in a + (b - a) * t }
         }
         let shape = path?.sample(u)
-        if let shape { look.pathFrame = shape }
+        if let shape, !movesMask { look.pathFrame = shape }
         guard shape != nil || fill != nil || !tracks.isEmpty || look.gradientColors != nil || look.gradientStops != nil || look.gradientAngle != nil else { return false }
         func sample(_ name: String) -> Double? {
             guard let value = tracks[name]?.value(at: u), value.isFinite else { return nil }
             return value
+        }
+        if movesMask {
+            let trim = StrokeTrim(start: sample("strokeStart") ?? 0, end: sample("strokeEnd") ?? 1)
+            look.pathMask = PathMaskFrame(path: shape, width: sample("lineWidth").map { max(0, $0) }, trim: trim)
         }
         if !e.style.pathData.isEmpty {
             if let value = sample("lineWidth") { look.border = max(0, value) }
@@ -797,7 +821,7 @@ final class Animations {
             }
             var output = model
             if motion.settling?.apply(to: &output, at: time) == false { motion.settling = nil }
-            if motion.frames?.source != s.keyframes {
+            if motion.frames?.source != s.keyframes || motion.frames?.movesMask == false && ElementMask.isPath(e) && s.keyframes?.movesShape == true {
                 if let old = motion.frames {
                     var left = output
                     motion.settling = !still && old.apply(e, to: &left, palette: palette, at: time) ? SettlingKeyframes(leaving: old.source, shown: left, at: time) : nil
