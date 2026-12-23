@@ -110,6 +110,22 @@ final class CompilerDocAndSyntaxTests: XCTestCase {
         })
     }
 
+    func testFixtureExpressionsCheckTheArgumentCountOfBuiltInFunctions() throws {
+        func evaluate(_ source: String, functions: Set<String> = []) throws -> Value {
+            try LoomFixtureExpression.parse(source).evaluate(functions: functions) { _, _ in "own" }
+        }
+        for (source, message) in [("!contains(\"abc\")", "contains takes two arguments"), ("round(1.25, 1) == 1", "round takes one argument")] {
+            XCTAssertThrowsError(try evaluate(source), source) { error in
+                XCTAssertEqual((error as? CompileError)?.message, message)
+                XCTAssertEqual((error as? CompileError)?.line, 1)
+            }
+        }
+        XCTAssertEqual(try evaluate("contains(\"abc\", \"b\")"), true)
+        XCTAssertEqual(try evaluate("sum([[\"n\": 1], [\"n\": 2]], \"n\")"), 3)
+        XCTAssertEqual(try evaluate("mergeRecord([\"a\": 1], [\"b\": 2]).b"), 2)
+        XCTAssertEqual(try evaluate("contains(\"abc\")", functions: ["contains"]), "own")
+    }
+
     func testFixtureExpressionDescribeAndFailureFormatting() throws {
         XCTAssertEqual(LoomFixtureExpression.describe(.null), "nil")
         XCTAssertEqual(LoomFixtureExpression.describe(.string("hi")), "\"hi\"")

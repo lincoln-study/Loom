@@ -155,6 +155,7 @@ public struct LoomFixtureExpression {
             }
             let values = try args.map(evaluate)
             if !functions.contains(name), let builtin = Builtin.named(name), values.count <= 255, builtin != .random, builtin != .imageSize {
+                if let problem = Codegen.builtinArityProblem(builtin, name: name, count: values.count) { throw CompileError(message: problem, line: l.line, column: l.column) }
                 return compute(values.map(Instr.push) + [.call(builtin, UInt8(values.count))])
             }
             do {
