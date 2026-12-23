@@ -476,7 +476,7 @@ final class GPUIText: GPUIDrawing {
         var positions: [CGPoint] = []
         for index in reused ..< min(box.lines.count, box.origins.count) {
             let line = box.lines[index], origin = box.origins[index]
-            for run in GPUIGlyphRun.runs(in: line) {
+            for case let run? in GPUIGlyphRun.runs(in: line) {
                 let count = run.count
                 if run.hasDelegate { continue }
                 if run.hasUnsupportedAttributes { return .attribute }
