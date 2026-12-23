@@ -1,0 +1,23 @@
+name: Scroll model of main on an Intel Mac
+on:
+  push:
+    branches: [check-momentum]
+permissions:
+  contents: read
+jobs:
+  mac:
+    runs-on: macos-26-intel
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo xcode-select --switch /Applications/Xcode_26.2.app
+      - name: Test
+        run: |
+          status=0
+          swift test > out.txt 2>&1 || status=1
+          grep -E "error:|Executed|worst|max relative" out.txt | cut -c1-330 | sort -u | head -40 || true
+          uname -m
+          exit $status
