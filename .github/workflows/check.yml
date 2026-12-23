@@ -1,0 +1,61 @@
+name: Check the rest
+on:
+  push:
+    branches: [check-rest]
+permissions:
+  contents: read
+concurrency:
+  group: check-rest
+  cancel-in-progress: true
+env:
+  # The newest main plus only the new tests, and the finished branch.
+  BEFORE: '406290bc4d87ba253a6e2045723d9ee88cd263f5'
+  AFTER: '5163e6cba5882e26321a27a92ffb65e9a6500866'
+  NEW_TESTS: 'BoxModelTests|LazyGridLayoutTests|LibraryStandardHelpersTests|NumericTextTests|SVGTests|TiledObjectTests'
+  MAC_TESTS: 'LoomUIPortableTests|LoomUITests\.(LazyGridTests|LayoutTests|SVG)'
+jobs:
+  rest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - run: curl --fail --silent --show-error --location --compressed https://www.swift.org/keys/all-keys.asc | gpg --batch --import -
+      - uses: swift-actions/setup-swift@v3
+        with: { swift-version: '6.2.3' }
+      - name: All tests with the change
+        run: |
+          git checkout -qf "$AFTER"
+          set -o pipefail
+          swift build --build-tests 2>&1 | grep -E "error:|warning:|Build" | sort | uniq -c | sort -rn | head -20
+          status=0
+          part() { swift test --skip-build --filter "$1" > "after-$2.txt" 2>&1 || status=1; }
+          part 'LoomTests\.[L-M]' 1
+          part 'LoomTests\.[N-R]' 2
+          part 'LoomTests\.S' 3
+          part 'LoomTests\.[T-Z]|Loom3DPhysicsTests' 4
+          grep -hE "error:|Fatal|signal" after-*.txt | cut -c1-260 | sort -u | head -80 || true
+          grep -hE "Executed" after-*.txt | sort -u | sort -k2 -rn | head -8
+          grep -hoE "error: \w+\.\w+" after-*.txt | cut -c8- | sort -u > failed.txt || true
+          exit $status
+      - name: The failed tests without the change
+        if: ${{ failure() }}
+        run: |
+          test -s failed.txt
+          cp failed.txt "$RUNNER_TEMP/failed.txt"
+          git checkout -qf "$BEFORE"
+          swift build --build-tests 2>&1 | grep -E "error:|Build" | tail -4
+          swift test --skip-build --filter "$(sed 's#\.#/#' "$RUNNER_TEMP/failed.txt" | paste -sd'|')" 2>&1 | grep -E "error:|Fatal|signal|Executed" | cut -c1-260 | sort -u | tail -80
+          git checkout -qf "$AFTER"
+      - name: Unsafe code and Apple imports
+        if: ${{ !cancelled() }}
+        run: |
+          base=$(git merge-base "$BEFORE" "$AFTER")
+          git diff "$base" "$AFTER" -- Sources Devkit > diff.txt
+          echo "added unsafe:"; grep -E "^\+.*\b(Unsafe[A-Z]\w*|unsafeBitCast|withUnsafe\w*|unmanaged)" diff.txt | grep -v "^+++" || echo none
+          echo "added comments:"; grep -E "^\+\s*(//|/\*)" diff.txt || echo none
+          echo "added Apple imports:"; grep -E "^\+\s*(@\w+(\(\w+\))? )?import (AppKit|Cocoa|UIKit|QuartzCore|CoreGraphics|CoreText|CoreImage|Metal|MetalKit|AVFoundation|AVKit|WebKit|CoreVideo|CoreMedia|ImageIO)" diff.txt || echo none
+          echo "removed Apple imports:"; grep -cE "^-\s*(@\w+(\(\w+\))? )?import (AppKit|Cocoa|UIKit|QuartzCore|CoreGraphics|CoreText|CoreImage|Metal|MetalKit|AVFoundation|AVKit|WebKit|CoreVideo|CoreMedia|ImageIO)" diff.txt || true
