@@ -399,6 +399,11 @@ private struct PathTrack {
 
 private extension LoomKeyframes {
     var movesShape: Bool { lists["path"] != nil || values.keys.contains(where: Self.shapeTracks.contains) }
+
+    func hold(_ e: Element, _ look: inout Shown) {
+        guard ElementMask.isAbsent(e), values.keys.contains(where: Self.maskTracks.contains) else { return }
+        look.revealMask = KeyframeMask(LoomKeyframeMaskPlan(self, bounds: CGRect(origin: .zero, size: look.frame.size)))
+    }
 }
 
 private struct DesktopKeyframes {
@@ -439,7 +444,7 @@ private struct DesktopKeyframes {
                 channels[name] = LoomKeyframeTrack(values, in: k, named: name)
             }
         }
-        hasMask = element.style.mask.isNull && k.values.keys.contains(where: LoomKeyframes.maskTracks.contains)
+        hasMask = ElementMask.isAbsent(element) && k.values.keys.contains(where: LoomKeyframes.maskTracks.contains)
         if hasMask {
             for name in LoomKeyframes.maskTracks {
                 guard let values = k.values[name], !values.isEmpty else { continue }
@@ -465,7 +470,10 @@ private struct DesktopKeyframes {
 
     func apply(_ e: Element, to look: inout Shown, palette: Palette, at now: Double) -> Bool {
         let scrub = e.style.scrub.map { Double($0) }
-        guard let u = scrub ?? clock.progress(at: now) else { return false }
+        guard let u = scrub ?? clock.progress(at: now) else {
+            if hasMask { source.hold(e, &look) }
+            return false
+        }
         if gradientColors != nil || gradientStops != nil || gradientAngle != nil,
            let gradient = e.style.gradient.fields, let count = gradient["colors"]?.asList?.count, count > 0 {
             #if !os(Android)
@@ -508,7 +516,7 @@ private struct DesktopKeyframes {
         if let value = sample("scaleX") ?? scale { look.turn.sx = e.style.flipsForRightToLeft ? -value : value }
         if let value = sample("scaleY") ?? scale { look.turn.sy = value }
         look.frame = LoomKeyframeSizes.frame(look.frame, width: sample("width"), height: sample("height"), anchor: e.style.transformAnchor, movesAnchor: e.style.anchor == .null)
-        if hasMask, e.style.mask.isNull {
+        if hasMask, ElementMask.isAbsent(e) {
             let width = max(0, sample("maskWidth") ?? Double(look.frame.width))
             let height = max(0, sample("maskHeight") ?? Double(look.frame.height))
             let x = (Double(look.frame.width) - width) / 2 + (sample("maskX") ?? 0)
@@ -817,7 +825,9 @@ final class Animations {
         func present(_ motion: Motion, _ model: Shown) -> (Shown, Bool) {
             guard !reduced else {
                 (motion.frames, motion.settling) = (nil, nil)
-                return (model, motion.running)
+                var held = model
+                if s.scrub == nil { s.keyframes?.hold(e, &held) }
+                return (held, motion.running)
             }
             var output = model
             if motion.settling?.apply(to: &output, at: time) == false { motion.settling = nil }

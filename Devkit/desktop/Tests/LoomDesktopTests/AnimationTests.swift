@@ -94,9 +94,28 @@ final class AnimationTests: XCTestCase {
         XCTAssertEqual(mask.rect, CGRect(x: 8, y: 16, width: 20, height: 20))
         XCTAssertEqual(mask.radius, 10)
         XCTAssertTrue(mask.inverted)
-        let ended = try stage.paint(3.1)
-        XCTAssertNil(ended.look.revealMask)
+        let ended = try stage.paint(3.1), last = try XCTUnwrap(ended.look.revealMask)
+        XCTAssertEqual(last.rect, CGRect(x: 4, y: 15, width: 40, height: 30))
+        XCTAssertEqual(last.radius, 15)
+        XCTAssertTrue(last.inverted)
         XCTAssertNil(ended.wake)
+    }
+
+    func testAMaskOfKeyframesStaysUntilTheyAreRemoved() throws {
+        let stage = try box(#".keyframes(maskWidth: on ? [40, 10] : [], maskHeight: on ? [40, 20] : [], duration: 1, curve: "linear", restart: n)"#, state: "state on = true\nstate n = 0")
+        _ = try stage.paint(2)
+        for time in [3.1, 4, 5] {
+            let ended = try stage.paint(time)
+            XCTAssertEqual(ended.look.revealMask?.rect, CGRect(x: 15, y: 10, width: 10, height: 20))
+            XCTAssertNil(ended.wake)
+        }
+        XCTAssertNotNil(try stage.paint(6, ["n": 1]).wake)
+        XCTAssertEqual(try stage.paint(6.5).look.revealMask?.rect.width, 25)
+        stage.painter.reducesMotion = true
+        let reduced = try stage.paint(6.6)
+        XCTAssertEqual(reduced.look.revealMask?.rect.width, 10)
+        XCTAssertNil(reduced.wake)
+        XCTAssertNil(try stage.paint(7, ["on": false]).look.revealMask)
     }
 
     func testPathAndStrokeTracksMoveAPathMask() throws {

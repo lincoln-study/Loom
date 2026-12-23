@@ -57,3 +57,12 @@ struct KeyframeMask {
         _ = loom_reveal_end(Float(rect.width), Float(rect.height), Float(radius), inverted, Float(t.a), Float(t.b), Float(t.c), Float(t.d), Float(origin.x), Float(origin.y))
     }
 }
+
+extension KeyframeMask {
+    init(_ plan: LoomKeyframeMaskPlan) {
+        let size = plan.bounds.size, corner = CGPoint(x: plan.position.x - size.width / 2, y: plan.position.y - size.height / 2)
+        rect = CGRect(origin: corner, size: size).insetBy(dx: CGFloat(plan.ring), dy: CGFloat(plan.ring))
+        radius = min(Double(rect.width) / 2, Double(rect.height) / 2, plan.radius - plan.ring)
+        inverted = plan.inverted
+    }
+}

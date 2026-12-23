@@ -776,7 +776,7 @@ final class Painter {
         let rest = Animations.Rest(frame: e.frame, stamp: e.styleStamp, palette: type.generation, pressed: pressLook === e, hovered: hoverColored === e)
         if animations.rests(e, rest) { return nil }
         let shown = shown(e)
-        guard shown.running || e.style.scrub != nil else {
+        guard shown.running || e.style.scrub != nil || shown.look.revealMask != nil else {
             animations.settle(e, rest)
             return nil
         }
