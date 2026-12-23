@@ -110,8 +110,13 @@ struct GLTFPNG {
                 if depth == 8 && pass.stepX == 1 && (kind == 6 || (kind == 2 && clear.isEmpty)) {
                     for column in 0..<columns {
                         let source = row + column * channels
-                        let alpha = kind == 6 ? Int(raw[source + 3]) : 255
-                        store(Int(raw[source]), Int(raw[source + 1]), Int(raw[source + 2]), alpha, &pixels, offset + column * 4)
+                        let target = offset + column * 4
+                        let alpha = kind == 6 ? raw[source + 3] : 255
+                        for channel in 0..<3 {
+                            let value = raw[source + channel]
+                            pixels[target + channel] = alpha == 255 ? value : UInt8((Int(value) * Int(alpha) + 127) / 255)
+                        }
+                        pixels[target + 3] = alpha
                     }
                     continue
                 }
@@ -125,22 +130,29 @@ struct GLTFPNG {
     private static func unfilter(_ raw: inout [UInt8], at start: Int, count: Int, distance: Int, hasRowAbove: Bool) -> Bool {
         let filter = raw[start]
         guard filter <= 4 else { return false }
-        if filter == 0 { return true }
-        let row = start + 1
-        for index in 0..<count {
-            let left = index >= distance ? Int(raw[row + index - distance]) : 0
-            let above = hasRowAbove ? Int(raw[row + index - count - 1]) : 0
-            let guess: Int
-            switch filter {
-            case 1: guess = left
-            case 2: guess = above
-            case 3: guess = (left + above) / 2
-            default:
-                let corner = hasRowAbove && index >= distance ? Int(raw[row + index - count - 1 - distance]) : 0
-                let toLeft = abs(above - corner), toAbove = abs(left - corner), toCorner = abs(left + above - 2 * corner)
-                guess = toLeft <= toAbove && toLeft <= toCorner ? left : (toAbove <= toCorner ? above : corner)
+        let row = start + 1, end = row + count, above = count + 1
+        let second = min(end, row + distance)
+        switch (filter, hasRowAbove) {
+        case (1, _), (4, false):
+            for index in second..<end { raw[index] = raw[index] &+ raw[index - distance] }
+        case (2, true):
+            for index in row..<end { raw[index] = raw[index] &+ raw[index - above] }
+        case (3, false):
+            for index in second..<end { raw[index] = raw[index] &+ raw[index - distance] / 2 }
+        case (3, true):
+            for index in row..<second { raw[index] = raw[index] &+ raw[index - above] / 2 }
+            for index in second..<end {
+                raw[index] = raw[index] &+ UInt8((Int(raw[index - distance]) + Int(raw[index - above])) >> 1)
             }
-            raw[row + index] = raw[row + index] &+ UInt8(guess)
+        case (4, true):
+            for index in row..<second { raw[index] = raw[index] &+ raw[index - above] }
+            for index in second..<end {
+                let left = raw[index - distance], top = raw[index - above], corner = raw[index - above - distance]
+                let toLeft = Int(top) - Int(corner), toTop = Int(left) - Int(corner)
+                let nearLeft = abs(toLeft), nearTop = abs(toTop), nearCorner = abs(toLeft + toTop)
+                raw[index] = raw[index] &+ (nearLeft <= nearTop && nearLeft <= nearCorner ? left : (nearTop <= nearCorner ? top : corner))
+            }
+        default: break
         }
         return true
     }

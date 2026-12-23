@@ -43,6 +43,7 @@ public struct LoomInflater {
     }
 
     private static let quickBits = 10
+    private static let maxGrowth = 1032
     private static let lengthBase = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258]
     private static let lengthExtra = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0]
     private static let distanceBase = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577]
@@ -51,33 +52,42 @@ public struct LoomInflater {
     private static let fixedLiterals = Codes([Int](repeating: 8, count: 144)[...] + [Int](repeating: 9, count: 112) + [Int](repeating: 7, count: 24) + [Int](repeating: 8, count: 8))
     private static let fixedDistances = Codes([Int](repeating: 5, count: 32)[...])
 
-    private let input: ArraySlice<UInt8>
-    private let expected: Int
+    private let input: [UInt8]
+    private let end: Int
     private var cursor: Int
     private var held: UInt64 = 0
     private var heldCount = 0
-    private var output: [UInt8] = []
+    private var output: [UInt8]
+    private var count = 0
 
     public static func zlib(_ input: [UInt8], expected: Int) -> [UInt8]? {
         guard input.count > 6, input[0] & 0x0F == 8, input[0] >> 4 <= 7, input[1] & 0x20 == 0, (Int(input[0]) << 8 | Int(input[1])) % 31 == 0,
-              let output = raw(input[2..<(input.count - 4)], expected: expected) else { return nil }
+              let output = inflate(input, 2..<(input.count - 4), expected: expected) else { return nil }
         let stored = input.suffix(4).reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
         return adler32(output) == stored ? output : nil
     }
 
     public static func raw(_ input: ArraySlice<UInt8>, expected: Int) -> [UInt8]? {
-        guard expected >= 0 else { return nil }
-        var inflater = LoomInflater(input: input, expected: expected, cursor: input.startIndex)
-        guard inflater.run(), inflater.cursor == input.endIndex, inflater.output.count == expected else { return nil }
+        inflate(Array(input), 0..<input.count, expected: expected)
+    }
+
+    private static func inflate(_ input: [UInt8], _ range: Range<Int>, expected: Int) -> [UInt8]? {
+        guard expected >= 0, expected / maxGrowth <= range.count else { return nil }
+        var inflater = LoomInflater(input: input, range: range, output: [UInt8](repeating: 0, count: expected))
+        guard inflater.run(), inflater.cursor == range.upperBound, inflater.count == expected else { return nil }
         return inflater.output
     }
 
     public static func adler32(_ bytes: [UInt8]) -> UInt32 {
         var low: UInt32 = 1
         var high: UInt32 = 0
-        for byte in bytes {
-            low = (low + UInt32(byte)) % 65521
-            high = (high + low) % 65521
+        for start in stride(from: 0, to: bytes.count, by: 5552) {
+            for index in start..<min(bytes.count, start + 5552) {
+                low &+= UInt32(bytes[index])
+                high &+= low
+            }
+            low %= 65521
+            high %= 65521
         }
         return high << 16 | low
     }
@@ -90,22 +100,25 @@ public struct LoomInflater {
         (0..<8).reduce(UInt32(index)) { value, _ in value & 1 == 1 ? 0xEDB8_8320 ^ (value >> 1) : value >> 1 }
     }
 
-    private init(input: ArraySlice<UInt8>, expected: Int, cursor: Int) {
+    private init(input: [UInt8], range: Range<Int>, output: [UInt8]) {
         self.input = input
-        self.expected = expected
-        self.cursor = cursor
+        end = range.upperBound
+        cursor = range.lowerBound
+        self.output = output
     }
 
+    @inline(__always)
     private mutating func fill() {
-        while heldCount <= 48, cursor < input.endIndex {
-            held |= UInt64(input[cursor]) << UInt64(heldCount)
+        while heldCount <= 48, cursor < end {
+            held |= UInt64(input[cursor]) &<< UInt64(truncatingIfNeeded: heldCount)
             cursor += 1
             heldCount += 8
         }
     }
 
+    @inline(__always)
     private mutating func drop(_ count: Int) {
-        held >>= UInt64(count)
+        held &>>= UInt64(truncatingIfNeeded: count)
         heldCount -= count
     }
 
@@ -115,22 +128,26 @@ public struct LoomInflater {
         heldCount = 0
     }
 
+    @inline(__always)
     private mutating func bits(_ count: Int) -> Int? {
         if heldCount < count { fill() }
         guard heldCount >= count else { return nil }
-        let value = Int(held & ((1 << UInt64(count)) - 1))
+        let value = Int(truncatingIfNeeded: held) & ((1 &<< count) - 1)
         drop(count)
         return value
     }
 
+    @inline(__always)
     private mutating func symbol(_ codes: Codes) -> Int? {
         if heldCount < 15 { fill() }
-        let entry = Int(codes.quick[Int(held & UInt64(codes.quick.count - 1))])
-        if entry != 0 {
-            guard entry & 15 <= heldCount else { return nil }
-            drop(entry & 15)
-            return entry >> 4
-        }
+        let entry = Int(codes.quick[Int(truncatingIfNeeded: held) & (codes.quick.count - 1)])
+        guard entry != 0 else { return longSymbol(codes) }
+        guard entry & 15 <= heldCount else { return nil }
+        drop(entry & 15)
+        return entry >> 4
+    }
+
+    private mutating func longSymbol(_ codes: Codes) -> Int? {
         var code = 0
         var first = 0
         var index = 0
@@ -168,11 +185,12 @@ public struct LoomInflater {
 
     private mutating func copyStored() -> Bool {
         returnWholeBytes()
-        guard let count = bits(16), let check = bits(16), count == ~check & 0xFFFF else { return false }
+        guard let size = bits(16), let check = bits(16), size == ~check & 0xFFFF else { return false }
         returnWholeBytes()
-        guard count <= input.endIndex - cursor, count <= expected - output.count else { return false }
-        output += input[cursor..<(cursor + count)]
-        cursor += count
+        guard size <= end - cursor, size <= output.count - count else { return false }
+        output.replaceSubrange(count..<(count + size), with: input[cursor..<(cursor + size)])
+        cursor += size
+        count += size
         return true
     }
 
@@ -215,16 +233,23 @@ public struct LoomInflater {
             guard let code = symbol(literals) else { return false }
             if code == 256 { return true }
             if code < 256 {
-                guard output.count < expected else { return false }
-                output.append(UInt8(code))
+                guard count < output.count else { return false }
+                output[count] = UInt8(truncatingIfNeeded: code)
+                count += 1
                 continue
             }
             guard code - 257 < Self.lengthBase.count, let lengthBits = bits(Self.lengthExtra[code - 257]),
                   let far = symbol(distances), far < Self.distanceBase.count, let distanceBits = bits(Self.distanceExtra[far]) else { return false }
-            let length = Self.lengthBase[code - 257] + lengthBits
+            let stop = count + Self.lengthBase[code - 257] + lengthBits
             let distance = Self.distanceBase[far] + distanceBits
-            guard distance <= output.count, length <= expected - output.count else { return false }
-            for _ in 0..<length { output.append(output[output.count - distance]) }
+            guard distance <= count, stop <= output.count else { return false }
+            if distance == 1 {
+                let value = output[count - 1]
+                for index in count..<stop { output[index] = value }
+            } else {
+                for index in count..<stop { output[index] = output[index - distance] }
+            }
+            count = stop
         }
     }
 }

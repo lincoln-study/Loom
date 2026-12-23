@@ -50,6 +50,70 @@ final class GLTFPNGTests: XCTestCase {
         }
     }
 
+    private func png(width: Int, depth: Int, kind: Int, rows: [[UInt8]]) -> [UInt8] {
+        func number(_ value: UInt32) -> [UInt8] { [24, 16, 8, 0].map { UInt8(truncatingIfNeeded: value >> $0) } }
+        func chunk(_ name: String, _ body: [UInt8]) -> [UInt8] {
+            let content = Array(name.utf8) + body
+            return number(UInt32(body.count)) + content + number(LoomInflater.crc32(content[...]))
+        }
+        let raw = rows.flatMap { $0 }
+        let sizes = [raw.count, ~raw.count].flatMap { [UInt8(truncatingIfNeeded: $0), UInt8(truncatingIfNeeded: $0 >> 8)] }
+        return [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+            + chunk("IHDR", number(UInt32(width)) + number(UInt32(rows.count)) + [UInt8(depth), UInt8(kind), 0, 0, 0])
+            + chunk("IDAT", [0x78, 0x01, 0x01] + sizes + raw + number(LoomInflater.adler32(raw)))
+            + chunk("IEND", [])
+    }
+
+    private func filtered(_ rows: [[UInt8]], _ filters: [Int], distance: Int) -> [[UInt8]] {
+        var result = [[UInt8]]()
+        for y in rows.indices {
+            let filter = filters[y % filters.count]
+            var row = [UInt8(filter)]
+            for x in rows[y].indices {
+                let left = x < distance ? 0 : Int(rows[y][x - distance])
+                let above = y == 0 ? 0 : Int(rows[y - 1][x])
+                let corner = y == 0 || x < distance ? 0 : Int(rows[y - 1][x - distance])
+                let estimate = left + above - corner
+                var nearest = left
+                for candidate in [above, corner] where abs(estimate - candidate) < abs(estimate - nearest) { nearest = candidate }
+                let guesses: [Int] = [0, left, above, (left + above) / 2, nearest]
+                row.append(rows[y][x] &- UInt8(guesses[filter]))
+            }
+            result.append(row)
+        }
+        return result
+    }
+
+    func testEveryRowFilterGivesTheSamePixels() throws {
+        for (kind, channels) in [(0, 1), (2, 3), (4, 2), (6, 4)] {
+            for depth in [8, 16] {
+                let distance = channels * depth / 8
+                var rows = [[UInt8]](repeating: [UInt8](repeating: 0, count: 17 * distance), count: 12)
+                for y in rows.indices {
+                    for x in rows[y].indices {
+                        let noise = (x * x * 59 + y * y * 83 + x * y * 7) >> 2
+                        rows[y][x] = UInt8(noise & (y % 3 == 0 ? 3 : 255))
+                    }
+                }
+                let plain = try XCTUnwrap(GLTFPNG.rgba(png(width: 17, depth: depth, kind: kind, rows: rows.map { [0] + $0 }), maxSourcePixels: 1024))
+                for filters in [[1], [2], [3], [4], [4, 3, 2, 1, 0]] {
+                    let bytes = png(width: 17, depth: depth, kind: kind, rows: filtered(rows, filters, distance: distance))
+                    XCTAssertEqual(GLTFPNG.rgba(bytes, maxSourcePixels: 1024)?.pixels, plain.pixels, "kind \(kind) depth \(depth) filters \(filters)")
+                }
+                guard depth == 8, channels > 2 else { continue }
+                var expected = [UInt8]()
+                for row in rows {
+                    for x in 0..<17 {
+                        let alpha = channels == 4 ? Int(row[x * 4 + 3]) : 255
+                        for channel in 0..<3 { expected.append(UInt8((Int(row[x * channels + channel]) * alpha + 127) / 255)) }
+                        expected.append(UInt8(alpha))
+                    }
+                }
+                XCTAssertEqual(plain.pixels, expected, "kind \(kind)")
+            }
+        }
+    }
+
     func testBadPaletteIndexDoesNotInheritThePreviousRowsColor() throws {
         let bytes = try XCTUnwrap(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAACCAMAAACuX0YVAAAAA1BMVEX/AAAZ4gk3AAAADElEQVR4nGNgYGAEAAAFAAL1TUHOAAAAAElFTkSuQmCC"))
         let fitted = try XCTUnwrap(GLTFTextureDecoder.rgba(bytes, maxDimension: 1, maxSourcePixels: 2))

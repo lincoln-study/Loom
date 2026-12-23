@@ -22,6 +22,47 @@ final class LoomInflaterTests: XCTestCase {
         XCTAssertEqual(LoomInflater.zlib(try bytes(zeros), expected: 1000), [UInt8](repeating: 0, count: 1000))
     }
 
+    func testCopiesFromEveryDistance() {
+        for distance in 1...300 {
+            var body = [UInt8](), held = 3, heldCount = 3
+            func write(_ value: Int, _ count: Int) {
+                for bit in (0..<count).reversed() {
+                    held |= (value >> bit & 1) << heldCount
+                    heldCount += 1
+                    guard heldCount == 8 else { continue }
+                    body.append(UInt8(held))
+                    (held, heldCount) = (0, 0)
+                }
+            }
+            func copy(_ distance: Int) {
+                write(0b1100_0101, 8)
+                guard distance > 4 else { return write(distance - 1, 5) }
+                let extra = (distance - 1).bitWidth - (distance - 1).leadingZeroBitCount - 2
+                write(extra * 2 + ((distance - 1) >> extra), 5)
+                for bit in 0..<extra { write((distance - 1) >> bit & 1, 1) }
+            }
+            var expected = (0..<distance).map { UInt8(truncatingIfNeeded: $0 * 37 % 143) }
+            for byte in expected { write(0x30 + Int(byte), 8) }
+            for _ in 0..<2 {
+                copy(distance)
+                for _ in 0..<258 { expected.append(expected[expected.count - distance]) }
+            }
+            let start = (body, held, heldCount)
+            write(0, 14)
+            XCTAssertEqual(LoomInflater.raw(body[...], expected: expected.count), expected, "distance \(distance)")
+            (body, held, heldCount) = start
+            copy(expected.count + 1)
+            write(0, 14)
+            XCTAssertNil(LoomInflater.raw(body[...], expected: expected.count + 258), "distance \(distance)")
+        }
+    }
+
+    func testReadsTheHighestGrowth() {
+        let start: [UInt8] = [0x78, 0xDA, 0xED, 0xC1, 0x01, 0x01, 0, 0, 0, 0x82, 0x20, 0xFF, 0xAF, 0x6E, 0x48, 0x40, 0x01]
+        let stream = start + [UInt8](repeating: 0, count: 1499) + [0xF7, 0x06, 0xA0, 0x3A, 0, 0x01]
+        XCTAssertEqual(LoomInflater.zlib(stream, expected: 1_548_001), [UInt8](repeating: 0, count: 1_548_001))
+    }
+
     func testRejectsOtherSizesTruncationAndTrailingBytes() throws {
         for text in [stored, fixed, dynamic] {
             let stream = try bytes(text)
@@ -76,5 +117,7 @@ final class LoomInflaterTests: XCTestCase {
         XCTAssertEqual(LoomInflater.crc32(digits[...]), 0xCBF4_3926)
         XCTAssertEqual(LoomInflater.adler32(digits), 0x091E_01DE)
         XCTAssertEqual(LoomInflater.adler32([]), 1)
+        XCTAssertEqual(LoomInflater.adler32([UInt8](repeating: 255, count: 5552)), 0xF18F_9B8C)
+        XCTAssertEqual(LoomInflater.adler32([UInt8](repeating: 255, count: 16657)), 0xFD50_D3B0)
     }
 }
