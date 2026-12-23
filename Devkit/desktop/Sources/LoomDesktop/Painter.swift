@@ -528,7 +528,7 @@ final class Painter {
     func shown(_ e: Element) -> (look: Shown, running: Bool) {
         let s = e.style
         return animations.shown(e, Shown(frame: e.frame, padding: Self.stretches(e) ? s.padding : Insets(), opacity: Look.opacity(e), turn: Turn(e), radii: Radii(s, e.frame.size), fill: fill(e), border: Double(s.borderWidth),
-                                         edge: Tone(color: s.borderColor, ink: s.borderWidth > 0 ? palette.ink(s.borderColor, "separator") : nil), sides: Self.sides(s)), palette: palette, reduced: reducesMotion)
+                                         edge: Tone(color: s.borderColor, ink: s.borderWidth > 0 ? palette.ink(s.borderColor, "separator") : nil), sides: Self.sides(s), shadow: LoomShadowPlan(s)), palette: palette, reduced: reducesMotion)
     }
 
     private static func stretches(_ e: Element) -> Bool {
@@ -567,12 +567,9 @@ final class Painter {
         var radii = radii
         if e.kind == .textField, radii.isZero { radii = Radii(6).clamped(bounds.size) }
         if e.kind == .searchField, radii.isZero { radii = Radii(Double(bounds.height) / 2) }
-        if case let .record(r) = s.shadowStyle {
-            let radius = r["radius"]?.asDouble ?? 6
-            let ink = palette.ink(r["color"].flatMap { ColorRef($0) }, "black").faded(shown?.shadowOpacity ?? r["opacity"]?.asDouble ?? 0.18)
-            c.shadow(bounds, radii, dx: r["x"]?.asDouble ?? 0, dy: r["y"]?.asDouble ?? radius / 3, blur: radius, ink)
-        } else if s.shadow > 0 {
-            c.shadow(bounds, radii, dx: 0, dy: Double(s.shadow) / 3, blur: Double(s.shadow), Ink(0, 0, 0, shown?.shadowOpacity ?? 0.18))
+        if let shadow = shown?.shadow ?? LoomShadowPlan(s) {
+            let ink = palette.ink(shadow.color, "black").faded(shown?.shadowOpacity ?? Double(shadow.opacity))
+            c.shadow(bounds, radii, dx: Double(shadow.offset.width), dy: Double(shadow.offset.height), blur: Double(shadow.radius), ink)
         }
         let look = glass.enabled && glassSegments(e) == nil ? glassLook(e) : nil
         if !s.pathData.isEmpty {
