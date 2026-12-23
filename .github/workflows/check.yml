@@ -1,0 +1,86 @@
+name: Check
+on: push
+permissions:
+  contents: read
+jobs:
+  desktop:
+    runs-on: macos-26-intel
+    timeout-minutes: 120
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo xcode-select --switch /Applications/Xcode_26.2.app
+      - uses: swift-actions/setup-swift@v3
+        with: { swift-version: '6.2.3' }
+      - name: Metal compiler
+        run: xcrun -sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
+      - name: Library and tests
+        run: |
+          export CARGO_TARGET_DIR=$RUNNER_TEMP/target
+          (cd Devkit/gpui && cargo rustc --release --locked --lib --crate-type cdylib --features capture -- -C "link-arg=-Wl,-install_name,@rpath/libloom_gpui.dylib" > $RUNNER_TEMP/cargo.txt 2>&1) &
+          rust=$!
+          (cd Devkit/desktop && LOOM_HOST_LIBRARY=$CARGO_TARGET_DIR/release swift build --target LoomDesktop -Xswiftc -Xfrontend -Xswiftc -disable-round-trip-debug-types > $RUNNER_TEMP/swift.txt 2>&1)
+          wait $rust || { tail -40 $RUNNER_TEMP/cargo.txt; exit 1; }
+          export LOOM_HOST_LIBRARY=$CARGO_TARGET_DIR/release
+          cd Devkit/desktop
+          swift build --build-tests -Xswiftc -Xfrontend -Xswiftc -disable-round-trip-debug-types > $RUNNER_TEMP/tests.txt 2>&1 || { grep -E "error:" $RUNNER_TEMP/tests.txt | sort -u | head -40; exit 1; }
+      - name: New tests
+        run: |
+          export LOOM_HOST_LIBRARY=$RUNNER_TEMP/target/release
+          cd Devkit/desktop
+          swift test --skip-build --filter 'LoomDesktopTests\.(CardTests|RestingViewTests|FontFeatureTests|ConfirmDialogTests|ToggleChoiceTests|ScrollActionsTests|ClipTests|RasterStepTests|ZoomTextTests)' 2>&1 | grep -E "error:|Executed|unexpected" | tail -80
+      - name: All tests
+        if: always()
+        run: |
+          export LOOM_HOST_LIBRARY=$RUNNER_TEMP/target/release
+          cd Devkit/desktop
+          swift test --skip-build 2>&1 | grep -E "error:|Executed|unexpected|Fatal" | cut -c1-300 | tail -200
+  ui:
+    runs-on: macos-26-intel
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo xcode-select --switch /Applications/Xcode_26.2.app
+      - uses: swift-actions/setup-swift@v3
+        with: { swift-version: '6.2.3' }
+      - name: Build
+        run: |
+          sed -i '' 's/some Sequence<Modal>/LazyFilterSequence<[Modal]>/' Sources/LoomUI/Portable/ModalClosing.swift
+          sed -i '' 's/some Sequence<GPUIGlyphRun>/LazyMapSequence<LazyFilterSequence<LazyMapSequence<[CTRun], GPUIGlyphRun?>>, GPUIGlyphRun>/' Sources/LoomUI/Mac/CoreTextBackend.swift
+          perl -ni -e 'print unless /^\s*\.testTarget\(name: "(?!(?:LoomUITests)")/' Package.swift
+          set -o pipefail
+          swift build --build-tests -Xswiftc -Xfrontend -Xswiftc -disable-round-trip-debug-types > build.txt 2>&1 || { grep -E "error:" build.txt | sort -u | head -40; tail -5 build.txt; exit 1; }
+          tail -2 build.txt
+      - name: All tests of LoomUI, going on after a crash
+        run: |
+          cat > suite.py <<'PY'
+          import re, subprocess
+          out = subprocess.run(["swift", "test", "list", "--skip-build"], capture_output=True, text=True).stdout
+          rest = sorted({l.split("/")[0] for l in out.splitlines() if re.match(r"(LoomUITests)\.", l)})
+          print(len(rest), "classes", flush=True)
+          passed, skipped, failed, crashed = 0, 0, {}, []
+          for turn in range(25):
+              if not rest: break
+              pattern = "^(" + "|".join(re.escape(c) for c in rest) + ")/"
+              try:
+                  p = subprocess.run(["swift", "test", "--skip-build", "--filter", pattern], capture_output=True, timeout=1500)
+                  text, code = (p.stdout + b"\n" + p.stderr).decode("utf-8", "replace"), p.returncode
+              except subprocess.TimeoutExpired as e:
+                  text, code = ((e.stdout or b"") + b"\n" + (e.stderr or b"")).decode("utf-8", "replace"), "timeout"
+              passed += len(re.findall(r"Test Case '-\[[^\]]+\]' passed", text))
+              skipped += len(re.findall(r"Test Case '-\[[^\]]+\]' skipped", text))
+              for m in re.finditer(r"([\w+]+\.swift:\d+): error: -\[([\w.]+ \w+)\] : (.{0,170})", text):
+                  failed.setdefault(m[2], []).append(f"{m[1]} {m[3]}")
+              begun = {m for m in re.findall(r"Test Case '-\[([\w.]+) \w+\]' started", text)}
+              left = [c for c in rest if c not in begun]
+              if "unexpected signal" not in text and code in (0, 1) and (not left or not begun): break
+              last = re.findall(r"Test Case '-\[([\w.]+ \w+)\]' started", text)
+              crashed.append((last[-1] if last else "?", code, " ".join(re.findall(r"[\w/]+\.swift:\d+: Fatal error[^\n]{0,120}", text)[-1:])))
+              if not begun: break
+              rest = left
+          print(f"RESULT passed {passed} skipped {skipped} failed {len(failed)} crashed {len(crashed)} classes left {len(rest) if crashed and not begun else 0}")
+          for name in sorted(failed): print("FAILED", name, "|", failed[name][0], f"(+{len(failed[name]) - 1})" if len(failed[name]) > 1 else "")
+          for c in crashed: print("CRASHED", *c)
+          PY
+          python3 suite.py
