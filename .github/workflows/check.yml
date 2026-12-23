@@ -1,0 +1,66 @@
+name: Check the desktop app
+on:
+  push:
+    branches: [check-desk]
+permissions:
+  contents: read
+concurrency:
+  group: check-desk
+  cancel-in-progress: true
+env:
+  # The newest main plus only the new tests, and the finished branch.
+  BEFORE: '406290bc4d87ba253a6e2045723d9ee88cd263f5'
+  AFTER: '5163e6cba5882e26321a27a92ffb65e9a6500866'
+  NEW_TESTS: 'BoxModelTests|LazyGridLayoutTests|LibraryStandardHelpersTests|NumericTextTests|SVGTests|TiledObjectTests'
+  MAC_TESTS: 'LoomUIPortableTests|LoomUITests\.(LazyGridTests|LayoutTests|SVG)'
+jobs:
+  desktop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: ./.github/actions/setup-ffmpeg
+      - name: Packages
+        run: |
+          sudo timeout 90 apt-get update || sudo timeout 90 apt-get update
+          sudo timeout 600 apt-get install -y --no-install-recommends imagemagick libasound2-dev libfontconfig-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers pkg-config
+      - run: curl --fail --silent --show-error --location --compressed https://www.swift.org/keys/all-keys.asc | gpg --batch --import -
+      - uses: swift-actions/setup-swift@v3
+        with: { swift-version: '6.2.3' }
+      - name: Package the desktop app without the change
+        run: |
+          git checkout -qf "$BEFORE"
+          cd Devkit/desktop && ./package.sh 2>&1 | tail -5
+          library=$(dirname "$(find ../gpui/target/release -name libloom_gpui.so | head -1)")
+          test -n "$library"
+          echo "LOOM_HOST_LIBRARY=$(realpath "$library")" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$(realpath "$library")" >> "$GITHUB_ENV"
+      - name: The same checks of the app without the change
+        if: ${{ !cancelled() }}
+        working-directory: Devkit/desktop
+        run: |
+          status=0
+          python3 Tests/ime/check.py replay dist/LoomDesktop || status=1
+          python3 Tests/drop/check.py dist/LoomDesktop || status=1
+          python3 Tests/selection/check.py dist/LoomDesktop || status=1
+          mkdir -p shots && dist/LoomDesktop/LoomDesktop --shot shots/home.png && dist/LoomDesktop/LoomDesktop dist/LoomDesktop/demo/welcome.loom --click 60,220 --click 200,220 --type Loom --scroll 200,500,0,-200 --shot shots/welcome.png || status=1
+          exit $status
+      - name: All desktop tests with the change
+        if: ${{ !cancelled() }}
+        working-directory: Devkit/desktop
+        run: |
+          git checkout -qf "$AFTER"
+          status=0
+          swift test --filter 'LoomDesktopTests|SurfaceLifecycleTests|HostInputTests' > after.txt 2>&1 || status=1
+          grep -E "error:|Fatal|signal" after.txt | cut -c1-260 | sort -u | head -60 || true; grep -E "Executed" after.txt | sort -u | sort -k2 -rn | head -3
+          exit $status
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots
+          if-no-files-found: ignore
+          path: Devkit/desktop/shots/
