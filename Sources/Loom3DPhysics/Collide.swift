@@ -97,8 +97,12 @@ struct P3Scratch {
     var clipA = ContiguousArray<P3ClipVertex>(repeating: P3ClipVertex(p: .zero, key: 0), count: 4 * p3MaxPolyVertices)
     var clipB = ContiguousArray<P3ClipVertex>(repeating: P3ClipVertex(p: .zero, key: 0), count: 4 * p3MaxPolyVertices)
     var terrainPoints = ContiguousArray<P3ClipVertex>(repeating: P3ClipVertex(p: .zero, key: 0), count: 32)
-    var gaussCross = ContiguousArray<V3>(repeating: .zero, count: 4 * p3MaxPolyVertices)
-    var gaussProjection = ContiguousArray<Float>(repeating: 0, count: p3MaxPolyFaces)
+    var gaussArcs = ContiguousArray<P3GaussArc>(repeating: P3GaussArc(), count: 4 * p3MaxPolyVertices)
+}
+
+struct P3GaussArc {
+    var c = V3.zero, d = V3.zero, cross = V3.zero
+    var edge = 0
 }
 
 struct P3LocalPoint {
@@ -343,6 +347,10 @@ enum P3Collide {
         return m
     }
 
+    @inline(__always) static func planeDistance(_ plane: SIMD4<Float>, _ point: V3) -> Float {
+        dot3(V3(plane.x, plane.y, plane.z), point) - plane.w
+    }
+
     @inline(__always) static func faceSeparation(_ plane: SIMD4<Float>, _ verts: P3Rows<V3>, _ count: Int) -> Float {
         let n = V3(plane.x, plane.y, plane.z)
         var mn = Float.infinity
@@ -479,6 +487,8 @@ enum P3Collide {
             cache.feature = 2 << 28 | UInt32(faceB) << 14
             return m
         }
+        let tol = 0.1 * p3LinearSlop
+        let faceSep = max(faceASep, faceBSep)
         var edgeSep = -Float.infinity
         var edgeAxis = V3.zero
         var edgeA = -1, edgeB = -1
@@ -487,7 +497,7 @@ enum P3Collide {
         let gauss = !a.flat && !b.flat
         if terrain {
             if !triangleContainsContact(near, far, bv[0], bv[1], bv[2], bp[faceB], faceBSep) {
-                let result = triangleEdges(rows, bv[0], bv[1], bv[2], cB, a, max(faceASep, faceBSep))
+                let result = triangleEdges(rows, bv[0], bv[1], bv[2], cB, a, faceSep)
                 edgeSep = result.sep
                 edgeAxis = result.axis
                 edgeA = result.i
@@ -498,36 +508,34 @@ enum P3Collide {
                 }
             }
         } else {
-            if gauss {
-                for j in 0..<Int(b.eCount) {
-                    let edge = P3Rows(rows.edges, from: b.eStart)[j]
-                    let p1 = bp[Int(edge.f1)], p2 = bp[Int(edge.f2)]
-                    let c = -V3(p1.x, p1.y, p1.z), d = -V3(p2.x, p2.y, p2.z)
-                    scratch.gaussCross[j] = cross3(d, c)
-                }
+            let reach = min(0, max(faceSep, 1.05 * faceSep) + tol)
+            var arcCount = 0
+            for j in 0..<Int(b.eCount) {
+                let edge = P3Rows(rows.edges, from: b.eStart)[j]
+                let p1 = bp[Int(edge.f1)], p2 = bp[Int(edge.f2)]
+                if gauss && max(planeDistance(p1, cA), planeDistance(p2, cA)) <= reach { continue }
+                let c = -V3(p1.x, p1.y, p1.z), d = -V3(p2.x, p2.y, p2.z)
+                scratch.gaussArcs[arcCount] = P3GaussArc(c: c, d: d, cross: cross3(d, c), edge: j)
+                arcCount += 1
             }
+            let arcs = P3Rows(scratch.gaussArcs)
             for i in 0..<Int(a.eCount) {
                 let ea = P3Rows(rows.edges, from: a.eStart)[i]
+                let na1 = ap[Int(ea.f1)], na2 = ap[Int(ea.f2)]
+                if gauss && max(planeDistance(na1, cB), planeDistance(na2, cB)) <= reach { continue }
                 let pa = av[Int(ea.v1)], qa = av[Int(ea.v2)]
                 let da = qa - pa
-                let na1 = ap[Int(ea.f1)], na2 = ap[Int(ea.f2)]
                 let normalA = V3(na1.x, na1.y, na1.z), normalB = V3(na2.x, na2.y, na2.z)
                 let bxa = cross3(normalB, normalA)
-                if gauss {
-                    for f in 0..<Int(b.fCount) {
-                        let plane = bp[f]
-                        scratch.gaussProjection[f] = dot3(-V3(plane.x, plane.y, plane.z), bxa)
-                    }
-                }
-                for j in 0..<Int(b.eCount) {
-                    let eb = P3Rows(rows.edges, from: b.eStart)[j]
+                for n in 0..<arcCount {
+                    let arc = arcs[n], j = arc.edge
                     if gauss {
-                        let cba = scratch.gaussProjection[Int(eb.f1)], dba = scratch.gaussProjection[Int(eb.f2)]
+                        let cba = dot3(arc.c, bxa), dba = dot3(arc.d, bxa)
                         guard cba * dba < 0 else { continue }
-                        let normalCross = scratch.gaussCross[j]
-                        let adc = dot3(normalA, normalCross), bdc = dot3(normalB, normalCross)
+                        let adc = dot3(normalA, arc.cross), bdc = dot3(normalB, arc.cross)
                         guard adc * bdc < 0 && cba * bdc > 0 else { continue }
                     }
+                    let eb = P3Rows(rows.edges, from: b.eStart)[j]
                     let pb = bv[Int(eb.v1)], qb = bv[Int(eb.v2)]
                     let db = qb - pb
                     var axis = cross3(da, db)
@@ -556,8 +564,6 @@ enum P3Collide {
                 }
             }
         }
-        let tol = 0.1 * p3LinearSlop
-        let faceSep = max(faceASep, faceBSep)
         if edgeA >= 0 && edgeSep > faceSep + tol && edgeSep > 1.05 * faceSep + tol {
             cache.feature = 3 << 28 | UInt32(edgeA) << 14 | UInt32(edgeB)
             _ = edgeContact(rows.view(a), bv, rows.view(b), edgeA, edgeB, edgeAxis, edgeSep, &m)
