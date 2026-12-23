@@ -139,6 +139,37 @@ final class LayoutBoundaryTests: XCTestCase {
         XCTAssertEqual(try size("short").height, 16)
     }
 
+    func testDividerStandsBetweenTheViewsOfAStripAListAndAButton() throws {
+        let document = try LoomCompiler.compile("""
+        VStack(spacing: 0, alignment: .leading) {
+            ScrollView(.horizontal) {
+                Rect().frame(width: 40, height: 20)
+                Divider().id("strip")
+                Rect().frame(width: 40, height: 20).id("next")
+            }.frame(height: 30)
+            ScrollView(.horizontal) {
+                List(.horizontal, spacing: 4) {
+                    Rect().frame(width: 40, height: 20)
+                    Divider().id("list")
+                    Rect().frame(width: 40, height: 20)
+                }
+            }.frame(height: 30)
+            Button {
+                Rect().frame(width: 40, height: 20)
+                Divider().id("button")
+                Rect().frame(width: 40, height: 20)
+            }.onTap { emit("tap") }.frame(height: 30)
+        }.frame(width: 300)
+        """)
+        let runtime = LoomRuntime(document: document)
+        LayoutEngine(measurer: M()).layout(runtime.root, in: CGSize(width: 300, height: 200))
+        func frame(_ id: String) throws -> CGRect { try XCTUnwrap(LayoutEngine.descendant(of: runtime.root, id: id)).frame }
+        for id in ["strip", "list", "button"] {
+            XCTAssertEqual(try frame(id).size, CGSize(width: 1, height: 30), id)
+        }
+        XCTAssertEqual(try frame("next").minX, 41)
+    }
+
     func testFlexibleChildrenTakeTheirMinimumLengthBeforeTheSharesAreSplit() throws {
         let document = try LoomCompiler.compile("""
         VStack(spacing: 0, alignment: .leading) {
