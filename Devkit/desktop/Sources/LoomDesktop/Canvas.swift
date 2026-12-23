@@ -72,6 +72,7 @@ struct Canvas {
     var alpha = 1.0
     var pressFactor = 1.0
     var scale = 1.0
+    var pen: VectorPen?
     var clips: [RoundedClip] = []
     var blend: Blend?
     var frame: Affine?
