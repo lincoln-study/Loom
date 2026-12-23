@@ -433,6 +433,58 @@ final class PathfindingTests: XCTestCase {
         assertClose(path.last!, [2.5, 0, 1.5])
     }
 
+    func testNavMeshLinksEverySharedWallOnce() {
+        var random = Random(state: 41)
+        for round in 0..<40 {
+            var rooms = [SIMD4<Int>(0, 0, 60, 40)]
+            for _ in 0..<(1 + random.next() % 120) {
+                let index = Int(random.next() % UInt64(rooms.count)), room = rooms[index]
+                if random.next() % 2 == 0, room.z - room.x > 1 {
+                    let x = room.x + 1 + Int(random.next() % UInt64(room.z - room.x - 1))
+                    rooms[index].z = x
+                    rooms.append(SIMD4(x, room.y, room.z, room.w))
+                } else if room.w - room.y > 1 {
+                    let z = room.y + 1 + Int(random.next() % UInt64(room.w - room.y - 1))
+                    rooms[index].w = z
+                    rooms.append(SIMD4(room.x, z, room.z, room.w))
+                }
+            }
+            rooms.removeAll { _ in random.next() % 8 == 0 }
+            let loose = round % 2 == 1
+            let polygons = rooms.map { room -> [SIMD3<Float>] in
+                let x = loose ? random.range(-0.004, 0.004) : 0, z = loose ? random.range(-0.004, 0.004) : 0
+                return rect(Float(room.x) + x, Float(room.y) + z, Float(room.z) + x, Float(room.w) + z)
+            }
+            let mesh = LoomNavMesh(polygons: polygons, weld: loose ? 0.01 : 0)
+            XCTAssertEqual(mesh.polygonCount, rooms.count)
+            var walls = 0
+            for (index, room) in rooms.enumerated() {
+                var expected: [Int32: Set<SIMD3<Float>>] = [:]
+                for (other, next) in rooms.enumerated() where other != index {
+                    let low = SIMD2(max(room.x, next.x), max(room.y, next.y)), high = SIMD2(min(room.z, next.z), min(room.w, next.w))
+                    guard low.x <= high.x, low.y <= high.y, low != high else { continue }
+                    expected[Int32(other)] = [SIMD3(Float(low.x), 0, Float(low.y)), SIMD3(Float(high.x), 0, Float(high.y))]
+                }
+                let links = mesh.neighbours(of: index)
+                XCTAssertEqual(links.map { mesh.linkTarget[$0] }.sorted(), expected.keys.sorted())
+                if !loose {
+                    for link in links { XCTAssertEqual([mesh.linkLeft[link], mesh.linkRight[link]], expected[mesh.linkTarget[link]]) }
+                }
+                walls += expected.count
+            }
+            XCTAssertEqual(mesh.portalCount, walls / 2)
+        }
+    }
+
+    func testNavMeshWedgeGapDoesNotConnect() {
+        let floor = rect(0, 0, 4, 4)
+        for (near, far) in [(Float(4), Float(4.5)), (4.5, 4)] {
+            let wedge = [SIMD3<Float>(near, 0, 0), SIMD3(8, 0, 0), SIMD3(8, 0, 4), SIMD3(far, 0, 4)]
+            XCTAssertEqual(LoomNavMesh(polygons: [floor, wedge]).portalCount, 0)
+            XCTAssertEqual(LoomNavMesh(polygons: [wedge, floor]).portalCount, 0)
+        }
+    }
+
     func testNavMeshGapDoesNotConnect() {
         let mesh = LoomNavMesh(polygons: [rect(0, 0, 1, 1), rect(1.05, 0, 2, 1)])
         XCTAssertEqual(mesh.portalCount, 0)

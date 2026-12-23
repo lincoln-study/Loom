@@ -89,6 +89,9 @@ public final class LoomNavMesh {
 
     private func addPolygons(_ input: [[SIMD3<Float>]]) {
         var points = [SIMD3<Float>](repeating: .zero, count: Self.maxPolygonPoints)
+        var vertices: [SIMD3<Float>] = [], polygonFirstVertex: [Int32] = [0]
+        var centroids: [SIMD3<Float>] = [], normals: [SIMD3<Float>] = []
+        var boundsMin: [SIMD2<Float>] = [], boundsMax: [SIMD2<Float>] = []
         for polygon in input {
             if centroids.count >= Self.maxPolygons { break }
             guard polygon.count >= 3, polygon.count <= Self.maxPolygonPoints else { continue }
@@ -162,6 +165,12 @@ public final class LoomNavMesh {
             boundsMin.append(low)
             boundsMax.append(high)
         }
+        self.vertices = vertices
+        self.polygonFirstVertex = polygonFirstVertex
+        self.centroids = centroids
+        self.normals = normals
+        self.boundsMin = boundsMin
+        self.boundsMax = boundsMax
     }
 
     @inline(__always)
@@ -266,11 +275,13 @@ public final class LoomNavMesh {
             linkFirst = [Int32](repeating: 0, count: count + 1)
             return
         }
+        let vertices = self.vertices, columns = gridCellsX
         let edgeCount = vertices.count
         var edgePolygon = [Int32](repeating: 0, count: edgeCount)
         var edgeNext = [Int32](repeating: 0, count: edgeCount)
+        var edgeLines = [SIMD4<Float>](repeating: .zero, count: edgeCount)
         var edgeCells = [SIMD4<Int32>](repeating: .zero, count: edgeCount)
-        let cellTotal = gridCellsX * gridCellsZ
+        let cellTotal = columns * gridCellsZ
         var first = [Int32](repeating: 0, count: cellTotal + 1)
         for polygon in 0..<count {
             let begin = Int(polygonFirstVertex[polygon]), end = Int(polygonFirstVertex[polygon + 1])
@@ -279,11 +290,12 @@ public final class LoomNavMesh {
                 edgePolygon[edge] = Int32(polygon)
                 edgeNext[edge] = Int32(next)
                 let a = vertices[edge], b = vertices[next]
+                edgeLines[edge] = SIMD4(a.x, a.z, b.x, b.z)
                 let x0 = cellX(min(a.x, b.x) - weld), x1 = cellX(max(a.x, b.x) + weld)
                 let z0 = cellZ(min(a.z, b.z) - weld), z1 = cellZ(max(a.z, b.z) + weld)
                 edgeCells[edge] = SIMD4(Int32(x0), Int32(z0), Int32(x1), Int32(z1))
                 for z in z0...z1 {
-                    for x in x0...x1 { first[z * gridCellsX + x + 1] += 1 }
+                    for x in x0...x1 { first[z * columns + x + 1] += 1 }
                 }
             }
         }
@@ -294,73 +306,71 @@ public final class LoomNavMesh {
             let range = edgeCells[edge]
             for z in Int(range.y)...Int(range.w) {
                 for x in Int(range.x)...Int(range.z) {
-                    let cellIndex = z * gridCellsX + x
-                    entries[Int(fill[cellIndex])] = Int32(edge)
+                    let cellIndex = z * columns + x
+                    let startsColumn: Int32 = x == Int(range.x) ? 1 : 0, startsRow: Int32 = z == Int(range.y) ? 2 : 0
+                    entries[Int(fill[cellIndex])] = Int32(edge) << 2 | startsRow | startsColumn
                     fill[cellIndex] += 1
                 }
             }
         }
 
-        var pairSource: [Int32] = []
-        var pairTarget: [Int32] = []
-        var pairLeft: [SIMD3<Float>] = []
-        var pairRight: [SIMD3<Float>] = []
+        var pairs: [(source: Int32, target: Int32, left: SIMD3<Float>, right: SIMD3<Float>)] = []
+        pairs.reserveCapacity(edgeCount)
         var checks = 0
-        scan: for z in 0..<gridCellsZ {
-            for x in 0..<gridCellsX {
-                let cellIndex = z * gridCellsX + x
-                let begin = Int(first[cellIndex]), end = Int(first[cellIndex + 1])
-                if end - begin < 2 { continue }
-                for i in begin..<(end - 1) {
-                    let edgeA = Int(entries[i])
-                    let rangeA = edgeCells[edgeA]
-                    let polygonA = edgePolygon[edgeA]
-                    let a = vertices[edgeA], b = vertices[Int(edgeNext[edgeA])]
-                    let direction = SIMD2(Double(b.x) - Double(a.x), Double(b.z) - Double(a.z))
-                    let length = simd_length(direction)
-                    for j in (i + 1)..<end {
-                        checks += 1
-                        if checks > Self.maxPairChecks { break scan }
-                        let edgeB = Int(entries[j])
-                        let polygonB = edgePolygon[edgeB]
-                        if polygonA == polygonB { continue }
-                        let rangeB = edgeCells[edgeB]
-                        if Int(max(rangeA.x, rangeB.x)) != x || Int(max(rangeA.y, rangeB.y)) != z { continue }
-                        guard let portal = portal(a, b, vertices[edgeB], vertices[Int(edgeNext[edgeB])],
-                                                  length: length, direction: direction) else { continue }
-                        pairSource.append(polygonA)
-                        pairTarget.append(polygonB)
-                        pairLeft.append(portal.left)
-                        pairRight.append(portal.right)
-                        pairSource.append(polygonB)
-                        pairTarget.append(polygonA)
-                        pairLeft.append(portal.right)
-                        pairRight.append(portal.left)
-                    }
+        let tolerance = Double(weld)
+        scan: for cellIndex in 0..<cellTotal {
+            let begin = Int(first[cellIndex]), end = Int(first[cellIndex + 1])
+            if end - begin < 2 { continue }
+            for i in begin..<(end - 1) {
+                let entryA = entries[i]
+                let edgeA = Int(entryA >> 2)
+                let polygonA = edgePolygon[edgeA]
+                let lineA = edgeLines[edgeA]
+                let origin = SIMD2(Double(lineA.x), Double(lineA.y))
+                let direction = SIMD2(Double(lineA.z) - origin.x, Double(lineA.w) - origin.y)
+                let length = simd_length(direction)
+                let reach = tolerance * length
+                for j in (i + 1)..<min(end, i + 1 + Self.maxPairChecks - checks) {
+                    let entryB = entries[j]
+                    if (entryA | entryB) & 3 != 3 { continue }
+                    let edgeB = Int(entryB >> 2)
+                    let polygonB = edgePolygon[edgeB]
+                    if polygonA == polygonB { continue }
+                    let lineB = edgeLines[edgeB]
+                    let offsetA = SIMD2(Double(lineB.x) - origin.x, Double(lineB.y) - origin.y)
+                    guard abs(direction.x * offsetA.y - direction.y * offsetA.x) <= reach else { continue }
+                    let offsetB = SIMD2(Double(lineB.z) - origin.x, Double(lineB.w) - origin.y)
+                    guard abs(direction.x * offsetB.y - direction.y * offsetB.x) <= reach else { continue }
+                    guard let portal = portal(vertices[edgeA], vertices[Int(edgeNext[edgeA])], vertices[edgeB], vertices[Int(edgeNext[edgeB])],
+                                              length: length, direction: direction, offsetA: offsetA, offsetB: offsetB) else { continue }
+                    pairs.append((polygonA, polygonB, portal.left, portal.right))
+                    pairs.append((polygonB, polygonA, portal.right, portal.left))
                 }
+                checks += end - i - 1
+                if checks > Self.maxPairChecks { break scan }
             }
         }
-        portalCount = pairSource.count / 2
+        portalCount = pairs.count / 2
 
         var linkStart = [Int32](repeating: 0, count: count + 1)
-        for source in pairSource { linkStart[Int(source) + 1] += 1 }
+        for pair in pairs { linkStart[Int(pair.source) + 1] += 1 }
         for index in 0..<count { linkStart[index + 1] += linkStart[index] }
         var cursor = linkStart
-        let total = pairSource.count
+        let total = pairs.count
         var sources = [Int32](repeating: 0, count: total)
         var targets = [Int32](repeating: 0, count: total)
         var lefts = [SIMD3<Float>](repeating: .zero, count: total)
         var rights = [SIMD3<Float>](repeating: .zero, count: total)
         var mids = [SIMD3<Float>](repeating: .zero, count: total)
-        for pair in 0..<total {
-            let source = Int(pairSource[pair])
+        for pair in pairs {
+            let source = Int(pair.source)
             let slot = Int(cursor[source])
             cursor[source] += 1
-            sources[slot] = Int32(source)
-            targets[slot] = pairTarget[pair]
-            lefts[slot] = pairLeft[pair]
-            rights[slot] = pairRight[pair]
-            mids[slot] = (pairLeft[pair] + pairRight[pair]) * 0.5
+            sources[slot] = pair.source
+            targets[slot] = pair.target
+            lefts[slot] = pair.left
+            rights[slot] = pair.right
+            mids[slot] = (pair.left + pair.right) * 0.5
         }
         linkFirst = linkStart
         linkSource = sources
@@ -395,15 +405,10 @@ public final class LoomNavMesh {
     }
 
     private func portal(_ a1: SIMD3<Float>, _ b1: SIMD3<Float>, _ a2: SIMD3<Float>, _ b2: SIMD3<Float>,
-                        length: Double, direction: SIMD2<Double>) -> (left: SIMD3<Float>, right: SIMD3<Float>)? {
+                        length: Double, direction: SIMD2<Double>, offsetA: SIMD2<Double>, offsetB: SIMD2<Double>) -> (left: SIMD3<Float>, right: SIMD3<Float>)? {
         if a1 == b2 && b1 == a2 { return (b1, a1) }
         let tolerance = Double(weld)
         guard length > max(tolerance, 1e-6) else { return nil }
-        let offsetA = SIMD2(Double(a2.x) - Double(a1.x), Double(a2.z) - Double(a1.z))
-        let offsetB = SIMD2(Double(b2.x) - Double(a1.x), Double(b2.z) - Double(a1.z))
-        let distanceA = direction.x * offsetA.y - direction.y * offsetA.x
-        let distanceB = direction.x * offsetB.y - direction.y * offsetB.x
-        guard abs(distanceA) <= tolerance * length, abs(distanceB) <= tolerance * length else { return nil }
         let lengthSquared = simd_length_squared(direction)
         let projectionA = simd_dot(direction, offsetA) / lengthSquared
         let projectionB = simd_dot(direction, offsetB) / lengthSquared
