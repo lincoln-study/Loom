@@ -62,7 +62,8 @@ pub fn loom_workspace_observe(sleeping: extern "C" fn(bool)) {
 
 #[ffi_export]
 pub fn loom_workspace_reveal(folder: char_p::Ref<'_>, paths: char_p::Ref<'_>) -> bool {
-    loom_win32_shell::reveal(folder.to_str(), &lines(paths.to_str()))
+    let (folder, paths) = (folder.to_str().to_owned(), lines(paths.to_str()));
+    worker(move || _ = loom_win32_shell::reveal(&folder, &paths))
 }
 
 #[ffi_export]
@@ -169,6 +170,16 @@ mod tests {
             assert_eq!(moved(vec![shared]), (vec![], false));
         }
         fs::remove_file(local).unwrap();
+    }
+
+    #[test]
+    fn a_file_is_not_opened_as_a_folder() {
+        let plain = file("plain.txt");
+        let (send, shown) = mpsc::channel();
+        let folder = plain.clone();
+        assert!(worker(move || send.send(loom_win32_shell::reveal(&folder, &[])).unwrap()));
+        assert!(!shown.recv().unwrap());
+        fs::remove_file(plain).unwrap();
     }
 
     #[test]
