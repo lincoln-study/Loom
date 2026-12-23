@@ -23,6 +23,22 @@ final class VectorShotTests: XCTestCase {
         XCTAssertNotEqual(implicit, triangle)
     }
 
+    func testAViewRestylesTheStrokesOfItsDrawing() throws {
+        for group in ["", "opacity='0.5'"] {
+            func line(_ attributes: String, _ end: Int = 40, _ modifiers: String = "") throws -> Data {
+                let path = "<path d='M10 25 H\(end)' stroke='#ff0000' stroke-width='6' fill='none' \(attributes)/>"
+                return try render("Svg(\"\"\"<svg viewBox=\"0 0 50 50\"><g \(group)>\(path)\(path)</g></svg>\"\"\")\(modifiers).frame(width: 100, height: 100)")
+            }
+            let plain = try line("")
+            XCTAssertEqual(try line("", 40, ".lineCap(\"round\")"), try line("stroke-linecap='round'"), group)
+            XCTAssertEqual(try line("stroke-linecap='round'", 40, ".lineCap(\"butt\")"), plain, group)
+            XCTAssertEqual(try line("", 40, ".dash([12, 8])"), try line("stroke-dasharray='6 4'"), group)
+            XCTAssertEqual(try line("stroke-dasharray='2 1'", 40, ".dash([12, 8])"), try line("stroke-dasharray='6 4'"), group)
+            XCTAssertEqual(try line("", 40, ".stroke(end: 0.5)"), try line("", 25), group)
+            XCTAssertEqual(Set([plain, try line("stroke-linecap='round'"), try line("stroke-dasharray='6 4'"), try line("", 25)]).count, 4, group)
+        }
+    }
+
     func testAnEmptyClipPathHidesWhatItClips() throws {
         let kept = "<rect x='60' y='60' width='20' height='20' fill='#0000ff'/>"
         let expected = try shot(kept)

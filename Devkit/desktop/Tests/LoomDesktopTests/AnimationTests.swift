@@ -111,6 +111,84 @@ final class AnimationTests: XCTestCase {
         XCTAssertNil(try stage.paint(3.1).look.pathFrame)
     }
 
+    func testAChangedPathMorphsIntoPlace() throws {
+        func points(_ from: String, _ to: String, _ modifiers: String) throws -> [[Float]?] {
+            let stage = try Stage("state on = false\nPath(on ? \"\(to)\" : \"\(from)\")\(modifiers).fill(\"#ff0000\").frame(width: 100, height: 100).id(\"box\")")
+            _ = try stage.paint(2)
+            _ = try stage.paint(3, ["on": .bool(true)])
+            let middle = try stage.paint(3.5), end = try stage.paint(4.1)
+            XCTAssertEqual(middle.wake != nil, middle.look.pathFrame != nil)
+            XCTAssertNil(end.wake)
+            return [middle.look.pathFrame?.content.points, end.look.pathFrame?.content.points]
+        }
+        let line = #".animation(duration: 1, curve: "linear")"#, small = "M0 0 L10 0 L10 10 Z", large = "M0 0 L100 0 L100 100 Z"
+        XCTAssertEqual(try points(small, large, line + #".contentMode("original")"#), [[0, 0, 55, 0, 55, 55], nil])
+        XCTAssertEqual(try points(small, large, line), [nil, nil])
+        XCTAssertEqual(try points("M0 0 L10 0 L10 5 Z", large, line), [[0, 12.5, 100, 12.5, 100, 87.5], nil])
+        XCTAssertEqual(try points(small, "M0 0 L10 0 L10 10 L0 10 Z", line), [nil, nil])
+        XCTAssertEqual(try points(small, large, ""), [nil, nil])
+    }
+
+    func testAChangedStrokeGrowsAlongPathsAndDrawings() throws {
+        let line = #".animation(duration: 1, curve: "linear")"#
+        for shape in [##"Path("M0 0 H100").border("#ff0000", 2)"##, ##"Svg("""<svg viewBox="0 0 100 10"><path d="M0 5 H100" stroke="#ff0000"/></svg>""")"##] {
+            let stage = try Stage("state on = false\n\(shape)\(line).stroke(start: on ? 0.5 : 0, end: on ? 1 : 0.25).frame(width: 100, height: 10).id(\"box\")")
+            XCTAssertNil(try stage.paint(2).look.pathStroke)
+            _ = try stage.paint(3, ["on": .bool(true)])
+            let middle = try stage.paint(3.5), end = try stage.paint(4.1)
+            XCTAssertNotNil(middle.wake)
+            XCTAssertEqual(middle.look.pathStroke, StrokeTrim(start: 0.25, end: 0.625))
+            XCTAssertNil(end.wake)
+            XCTAssertNil(end.look.pathStroke)
+        }
+        let still = try Stage("state on = false\nRect()\(line).stroke(end: on ? 1 : 0.25).frame(width: 100, height: 10).id(\"box\")")
+        _ = try still.paint(2)
+        XCTAssertNil(try still.paint(3, ["on": .bool(true)]).wake)
+    }
+
+    func testBorderSidesGrowWhileTheSameSidesAreShown() throws {
+        func sides(_ border: String) throws -> [Insets] {
+            let stage = try box(border + #".animation(duration: 1, curve: "linear")"#)
+            _ = try stage.paint(2)
+            _ = try stage.paint(3, ["on": .bool(true)])
+            let middle = try stage.paint(3.5), end = try stage.paint(4.1)
+            XCTAssertEqual(middle.wake != nil, middle.look.sides != end.look.sides)
+            XCTAssertNil(end.wake)
+            return [middle.look.sides, end.look.sides]
+        }
+        XCTAssertEqual(try sides(##".border("#000000", top: on ? 60 : 4, leading: 2)"##),
+                       [Insets(top: 32, leading: 2, bottom: 0, trailing: 0), Insets(top: 60, leading: 2, bottom: 0, trailing: 0)])
+        let switched = Insets(top: 0, leading: 0, bottom: 8, trailing: 0)
+        XCTAssertEqual(try sides(##".border("#000000", top: on ? 0 : 4, bottom: on ? 8 : 0)"##), [switched, switched])
+    }
+
+    func testAShadowMovesGrowsAndFades() throws {
+        func shadows(_ modifiers: String) throws -> [LoomShadowPlan?] {
+            let stage = try box(modifiers + #"(duration: 1, curve: "linear")"#)
+            _ = try stage.paint(2)
+            _ = try stage.paint(3, ["on": .bool(true)])
+            let middle = try stage.paint(3.5), end = try stage.paint(4.1)
+            XCTAssertNotNil(middle.wake, modifiers)
+            XCTAssertNil(end.wake, modifiers)
+            return [middle.look.shadow, end.look.shadow]
+        }
+        let changed = ##".shadow(color: on ? "#ff0000" : "#000000", radius: on ? 12 : 4, x: on ? 8 : 0, y: on ? 6 : -2, opacity: on ? 0.75 : 0.25)"##
+        let moved = try shadows(changed + ".animation")
+        XCTAssertEqual(moved.map { $0?.radius }, [8, 12])
+        XCTAssertEqual(moved.map { $0?.offset }, [CGSize(width: 4, height: 2), CGSize(width: 8, height: 6)])
+        XCTAssertEqual(moved.map { $0?.opacity }, [0.5, 0.75])
+        XCTAssertEqual(moved.map { $0?.color }, [ColorRef(string: "#ff0000"), ColorRef(string: "#ff0000")])
+        let recolored = try shadows(changed + ".colorAnimation")
+        XCTAssertEqual(recolored.map { $0?.radius }, [12, 12])
+        XCTAssertEqual(recolored.map { $0?.opacity }, [0.5, 0.75])
+        let shown = try shadows(".shadow(on ? 6 : 0).animation")
+        XCTAssertEqual(shown.map { $0?.radius }, [6, 6])
+        XCTAssertEqual(shown.map { $0?.opacity }, [0.09, 0.18])
+        let hidden = try shadows(".shadow(on ? 0 : 6).animation")
+        XCTAssertEqual(hidden.map { $0?.radius }, [6, nil])
+        XCTAssertEqual(hidden.map { $0?.opacity }, [0.09, nil])
+    }
+
     func testPathGeometryUpdatesGlassWithoutRefitting() throws {
         let a = try XCTUnwrap(PathFrame("M0 0 H80 V40 Z"))
         let b = try XCTUnwrap(PathFrame("M0 0 H40 V40 Z"))
@@ -558,8 +636,11 @@ final class AnimationTests: XCTestCase {
     }
 
     private func shot(_ modifiers: String, _ steps: [String]) throws -> Data {
-        let source = "state on = false\nRect().fill(on ? \"#0000ff\" : \"#ff0000\").frame(width: on ? 80 : 40, height: 40).opacity(on ? 0.5 : 1)\(modifiers).onTap { on = true }"
-        let screen = try Screen(document: LoomCompiler.compile(source), title: "", size: CGSize(width: 100, height: 100), state: [:])
+        try picture("Rect().fill(on ? \"#0000ff\" : \"#ff0000\").frame(width: on ? 80 : 40, height: 40).opacity(on ? 0.5 : 1)\(modifiers)", steps)
+    }
+
+    private func picture(_ view: String, _ steps: [String]) throws -> Data {
+        let screen = try Screen(document: LoomCompiler.compile("state on = false\n\(view).onTap { on = true }"), title: "", size: CGSize(width: 100, height: 100), state: [:])
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
         defer { try? FileManager.default.removeItem(at: file) }
         XCTAssertTrue(try Desktop.run(screen, Options(["animation.loom"] + steps + ["--shot", file.path])))
@@ -572,5 +653,26 @@ final class AnimationTests: XCTestCase {
         XCTAssertNotEqual(old, new)
         XCTAssertEqual(try shot(animation, click), old)
         XCTAssertEqual(try shot(animation, click + ["--wait", "62"]), new)
+    }
+
+    func testAPictureShowsTheMiddleOfAChangedShape() throws {
+        let click = ["--click", "50,50"]
+        for (view, side) in [
+            (##"Path(on ? "M0 0 H100 V90 H0 Z" : "M0 0 H100 V10 H0 Z").contentMode("original").fill("#ff0000")"##, 100),
+            (##"Path("M0 50 H100").contentMode("original").border("#ff0000", 8).stroke(end: on ? 1 : 0)"##, 100),
+            (##"Svg("""<svg viewBox="0 0 100 100"><g opacity="0.5"><path d="M0 50 H100" stroke="#ff0000" stroke-width="8"/><path d="M50 0 V100" stroke="#ff0000" stroke-width="8"/></g></svg>""").stroke(end: on ? 1 : 0)"##, 100),
+            (##"Svg("""<svg viewBox="0 0 100 100"><path d="M0 50 H100" stroke="#ff0000" stroke-width="8"/></svg>""").stroke(end: on ? 1 : 0)"##, 100),
+            (##"Rect().fill("#0000ff").border("#ff0000", top: on ? 80 : 10)"##, 100),
+            (##"Rect().fill("#0000ff").shadow(color: "#ff0000", radius: on ? 24 : 2, y: 0, opacity: 1)"##, 60),
+            (##"Text("Glow").shadow(color: "#ff0000", radius: 2, y: on ? 24 : 2, opacity: 1, path: false)"##, 60),
+            (##"Path("M0 60 L30 0 L60 60 Z").fill("#0000ff").shadow(color: "#ff0000", radius: on ? 24 : 2, y: 0, opacity: 1)"##, 60)
+        ] {
+            func scene(_ animation: String) -> String { "ZStack { \(view).frame(width: \(side), height: \(side))\(animation) }" }
+            let still = scene(""), moving = scene(".animation(duration: 10, curve: \"linear\")")
+            let old = try picture(moving, []), middle = try picture(moving, click + ["--wait", "5"]), new = try picture(moving, click + ["--wait", "11"])
+            XCTAssertEqual(old, try picture(still, []), view)
+            XCTAssertEqual(new, try picture(still, click), view)
+            XCTAssertEqual(Set([old, middle, new]).count, 3, view)
+        }
     }
 }

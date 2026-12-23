@@ -19,6 +19,8 @@ final class HostedPlaybackRulesTests: XCTestCase {
 
     private func cell(_ x: CGFloat, _ y: CGFloat) -> CGRect { CGRect(x: x, y: y, width: 40, height: 40) }
 
+    private func isSeen(_ rect: CGRect) -> Bool { !rect.intersection(visible).isEmpty }
+
     func testAScrollOriginIsMeasuredOncePerScroll() {
         let scrolls = (0..<3).map { _ in Layer() }
         let places: [CGPoint?] = [CGPoint(x: 0, y: -120), nil, CGPoint(x: 40, y: 8)]
@@ -86,13 +88,13 @@ final class HostedPlaybackRulesTests: XCTestCase {
         for x in stride(from: CGFloat(-60), through: 420, by: 30) {
             for y in stride(from: CGFloat(-90), through: 360, by: 30) {
                 let rect = cell(x, y)
-                let inside = rect.intersects(visible)
+                let inside = isSeen(rect)
                 var range = LoomHostedRange()
                 range.limit(rect, inside: inside, of: visible, origin: start)
                 XCTAssertTrue(range.contains(start) || !inside)
                 for dx in stride(from: CGFloat(-450), through: 450, by: 75) {
                     for dy in stride(from: CGFloat(-350), through: 350, by: 35) where range.contains(CGPoint(x: start.x + dx, y: start.y + dy)) {
-                        XCTAssertEqual(rect.offsetBy(dx: dx, dy: dy).intersects(visible), inside, "\(rect) moved by \(dx), \(dy)")
+                        XCTAssertEqual(isSeen(rect.offsetBy(dx: dx, dy: dy)), inside, "\(rect) moved by \(dx), \(dy)")
                     }
                 }
             }

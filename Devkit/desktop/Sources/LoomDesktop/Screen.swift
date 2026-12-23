@@ -84,6 +84,7 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     var cancelScrollEnd: () -> Void = {}
     var pageSwipes: [ObjectIdentifier: PageSwipe] = [:]
     var slides: [ObjectIdentifier: Slide] = [:]
+    var elasticEdge: ElasticEdge?
     var landed = false
     weak var documentLiveScroll: Element?
     var documentLiveScrollOffset: CGFloat = 0
@@ -321,6 +322,7 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         }
         if parent == nil { GlassSetting.report() }
         stepSlides(at: time)
+        stepEdge()
         var root = session.layout(in: size)
         let scrolling = scrollActions.update(self, session: session, size: size, time: time)
         if followBar() { root = session.layout(in: size) }
@@ -430,7 +432,7 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         for then in overlayEffects.takeFinished() { then() }
         loadMore.check(runtime) { _ = runtime.handle("loadMore", [.string($0)]) }
         let due = clock.next.map { max(0, $0 - time) }
-        if let next = [wake, due, swiping || scrolling || !slides.isEmpty ? 1.0 / 60 : nil].compactMap({ $0 }).min() { loom_host_wake(next) }
+        if let next = [wake, due, swiping || scrolling || !slides.isEmpty || elasticEdge?.isHeld == false ? 1.0 / 60 : nil].compactMap({ $0 }).min() { loom_host_wake(next) }
     }
 
     var showsGuarded: Bool { painter.showsGuarded || nested.values.contains(where: \.showsGuarded) }
@@ -725,8 +727,13 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
 
     func lift() -> Bool {
         endScrollGesture(.ended)
+<<<<<<< 8a21037af25cfd6aac8726d2d9a4456809584216
         guard painter.swipes.tracks else { return liftScroll() }
         titleWheel = TitleWheel()
+=======
+        let edged = releaseEdge()
+        guard painter.swipes.tracks else { return liftScroll() || edged }
+>>>>>>> 290516538f746f61838e5ac0794853f03a3b736c
         painter.swipes.lift()
         scrollRouter.reset()
         return true
@@ -734,6 +741,7 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
 
     func move(_ p: CGPoint, held: Bool, modifiers: UInt32 = 0) {
         if scrollRoute.isResolved, scrollPoint != p { endScrollGesture(.ended) }
+        releaseEdge(movedTo: p)
         if !held {
             cancelReorder()
             releaseBar()
@@ -1765,6 +1773,11 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
             return true
         }
         if painter.menu != nil { return true }
+        var dy = dy
+        if precise, let rest = pullEdge(p, dx: dx, dy: dy) {
+            guard rest != 0 else { return false }
+            dy = rest
+        }
         if painter.swipes.tracks, swipe(p, dx: dx, dy: dy, precise: precise) { return true }
         var topHit: (element: Element, local: CGPoint)?
         var actionHit: (element: Element, local: CGPoint)?
@@ -1891,6 +1904,7 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         }
         let moved = result.steps.last?.targetID ?? scrollRouter.ownerID
         glideOwner = GlideOwner(of: moved, in: elements, field: editor?.id == moved ? editor?.field : nil)
+        if precise, parent == nil, result.lockedAxis == .vertical, abs(result.unconsumed) > 1e-6 { stretchEdge(p, by: -result.unconsumed) }
         if !result.steps.isEmpty || (parent == nil && pointerChanged) { hoverAfterScroll(p) }
         return turnsTitles || !result.steps.isEmpty
     }

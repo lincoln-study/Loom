@@ -359,6 +359,7 @@ final class Painter {
         compose(e, look, shown, c, bounds, radii, resting: resting, visible)
     }
 
+<<<<<<< 0bb31aa3527f38c09f89d04767750de9e75846ee
     private func rewind(_ seen: Bool, _ scrolled: Int) {
         showsGuarded = seen
         if strips.count > scrolled { strips.removeLast(strips.count - scrolled) }
@@ -366,9 +367,13 @@ final class Painter {
 
     private func compose(_ e: Element, _ look: Look, _ shown: Moving?, _ c: Canvas, _ bounds: CGRect, _ radii: Radii, resting: Affine, _ visible: Area) {
         guard let shadow = shadow(e, shown), shadow.followsContent, shadow.ink.a > 0 else {
+=======
+    private func compose(_ e: Element, _ look: Look, _ shown: Shown?, _ c: Canvas, _ bounds: CGRect, _ radii: Radii, resting: Affine, _ visible: Area) {
+        guard let (shadow, ink) = shadow(e, shown), !shadow.usesPath, ink.a > 0 else {
+>>>>>>> 401f7c0c77bf9a4027a09ae74c72f58e9799ac82
             return draw(e, look, shown, c, bounds, radii, resting: resting, visible)
         }
-        c.shaded(dx: shadow.dx, dy: shadow.dy, radius: shadow.radius, shadow.ink) {
+        c.shaded(dx: Double(shadow.offset.width), dy: Double(shadow.offset.height), radius: Double(shadow.radius), ink) {
             draw(e, look, shown, c, bounds, radii, resting: resting, visible)
         }
     }
@@ -610,7 +615,7 @@ final class Painter {
     func shown(_ e: Element) -> (look: Shown, running: Bool) {
         let s = e.style
         return animations.shown(e, Shown(frame: e.frame, padding: Self.stretches(e) ? s.padding : Insets(), opacity: Look.opacity(e), turn: Turn(e), radii: Radii(s, e.frame.size), fill: fill(e), border: Double(s.borderWidth),
-                                         edge: Tone(color: s.borderColor, ink: s.borderWidth > 0 ? palette.ink(s.borderColor, "separator") : nil)), palette: palette, reduced: reducesMotion)
+                                         edge: Tone(color: s.borderColor, ink: s.borderWidth > 0 ? palette.ink(s.borderColor, "separator") : nil), sides: Self.sides(s), shadow: LoomShadowPlan(s)), palette: palette, reduced: reducesMotion)
     }
 
     private static func stretches(_ e: Element) -> Bool {
@@ -645,11 +650,17 @@ final class Painter {
         }
     }
 
+<<<<<<< 0bb31aa3527f38c09f89d04767750de9e75846ee
     private func shadow(_ e: Element, _ shown: Moving?) -> (dx: Double, dy: Double, radius: Double, ink: Ink, followsContent: Bool)? {
         guard case let .record(r) = e.style.shadowStyle else { return nil }
         let radius = r["radius"]?.asDouble ?? 6
         let ink = palette.ink(r["color"].flatMap { ColorRef($0) }, "black").faded(shown?.shadowOpacity ?? r["opacity"]?.asDouble ?? 0.18)
         return (r["x"]?.asDouble ?? 0, r["y"]?.asDouble ?? radius / 3, radius, ink, !e.style.pathData.isEmpty || r["path"] == .bool(false))
+=======
+    private func shadow(_ e: Element, _ shown: Shown?) -> (LoomShadowPlan, Ink)? {
+        guard let shadow = shown?.shadow ?? LoomShadowPlan(e.style) else { return nil }
+        return (shadow, palette.ink(shadow.color, "black").faded(shown?.shadowOpacity ?? Double(shadow.opacity)))
+>>>>>>> 401f7c0c77bf9a4027a09ae74c72f58e9799ac82
     }
 
     private func box(_ e: Element, _ c: Canvas, _ bounds: CGRect, _ radii: Radii, _ shown: Moving? = nil, resting: Affine, in visible: Area) -> (() -> Void)? {
@@ -659,10 +670,8 @@ final class Painter {
         defer { ripple(e, c, bounds, radii) }
         if e.kind == .textField, radii.isZero { radii = Radii(6).clamped(bounds.size) }
         if e.kind == .searchField, radii.isZero { radii = Radii(Double(bounds.height) / 2) }
-        if let shadow = shadow(e, shown) {
-            if !shadow.followsContent { c.shadow(bounds, radii, dx: shadow.dx, dy: shadow.dy, blur: shadow.radius, shadow.ink) }
-        } else if s.shadow > 0 {
-            c.shadow(bounds, radii, dx: 0, dy: Double(s.shadow) / 3, blur: Double(s.shadow), Ink(0, 0, 0, shown?.shadowOpacity ?? 0.18))
+        if let (shadow, ink) = shadow(e, shown), shadow.usesPath {
+            c.shadow(bounds, radii, dx: Double(shadow.offset.width), dy: Double(shadow.offset.height), blur: Double(shadow.radius), ink)
         }
         let look = glass.enabled && glassSegments(e) == nil ? glassLook(e) : nil
         if !s.pathData.isEmpty {
@@ -705,7 +714,7 @@ final class Painter {
             return nil
         }
         if e.kind == .rect, fill(shader, e, c, bounds, radii, in: visible) { again(1.0 / 60) }
-        let sides = s.borderSides.fields
+        let sides = s.borderSides.fields == nil ? nil : shown?.sides ?? Self.sides(s)
         let border = sides == nil && e.kind != .segments ? shown?.border ?? Double(s.borderWidth) : 0
         let edge = border > 0 ? shown?.edge.ink ?? palette.ink(s.borderColor, "separator") : .clear
         if let look {
@@ -720,22 +729,13 @@ final class Painter {
         }
         guard let sides else {
             guard border > 0 else { return nil }
-            let values = s.dash.asList ?? s.dash.fields?["pattern"]?.asList ?? s.dash.fields?["value"]?.asList ?? []
-            let pattern = values.compactMap { value -> Double? in
-                guard let length = value.asDouble, length.isFinite, length >= 0 else { return nil }
-                return length
-            }
+            let pattern = LoomStrokeDash(s.dash)?.pattern ?? []
             guard let dash = Self.borderIntervals(pattern) else { return nil }
             return { c.fill(bounds, radii, nil, border: border, borderInk: edge, dash: dash) }
         }
         let line = shown?.edge.ink ?? palette.ink(s.borderColor, "separator")
-        func side(_ name: String, within space: CGFloat) -> CGFloat {
-            min(space, max(0, CGFloat(sides[name]?.asDouble ?? 0)))
-        }
-        let top = side("top", within: bounds.height)
-        let bottom = side("bottom", within: bounds.height - top)
-        let leading = side("leading", within: bounds.width)
-        let trailing = side("trailing", within: bounds.width - leading)
+        let top = min(bounds.height, sides.top), bottom = min(bounds.height - top, sides.bottom)
+        let leading = min(bounds.width, sides.leading), trailing = min(bounds.width - leading, sides.trailing)
         let middle = bounds.height - top - bottom
         let paintSides: (Canvas) -> Void = { canvas in
             if top > 0 { canvas.fill(CGRect(x: 0, y: 0, width: bounds.width, height: top), line) }
@@ -751,6 +751,12 @@ final class Painter {
                 paintSides(c)
             }
         }
+    }
+
+    static func sides(_ s: ElementStyle) -> Insets {
+        guard let sides = s.borderSides.fields else { return Insets() }
+        func side(_ name: String) -> CGFloat { max(0, sides[name]?.asCoordinate ?? 0) }
+        return Insets(top: side("top"), leading: side("leading"), bottom: side("bottom"), trailing: side("trailing"))
     }
 
     static func borderIntervals(_ pattern: [Double]) -> [Double]? {
@@ -843,11 +849,7 @@ final class Painter {
         let s = e.style
         guard let vector = images.path(s.pathData), let node = vector.content.nodes.first(where: { !$0.group && $0.verbCount > 0 }), let box = vector.content.box(node) else { return nil }
         var inner = c
-        if s.contentMode != "original", box.width > 0 || box.height > 0 {
-            let k = min(box.width > 0 ? Double(bounds.width / box.width) : .infinity, box.height > 0 ? Double(bounds.height / box.height) : .infinity)
-            let dx = (Double(bounds.width) - Double(box.width) * k) / 2, dy = (Double(bounds.height) - Double(box.height) * k) / 2
-            inner.t = Affine.translation(-Double(box.minX), -Double(box.minY)).then(.scale(k, k)).then(.translation(dx, dy)).then(c.t)
-        }
+        if s.contentMode != "original" { inner.t = PathFrame.fit(box, in: bounds.size).then(c.t) }
         return (frame?.content ?? vector.content, frame?.node ?? node, inner)
     }
 
@@ -862,18 +864,8 @@ final class Painter {
         let border = shown?.border ?? Double(s.borderWidth)
         guard border > 0 else { return }
         loom_path_begin()
-        let lengths = (s.dash.asList ?? s.dash.fields?["pattern"]?.asList ?? s.dash.fields?["value"]?.asList ?? []).compactMap(\.asDouble)
-        let phase = shown?.dashPhase ?? s.dash.fields?["phase"]?.asDouble ?? 0
-        let dash = StrokeDash(lengths, phase: phase, scale: c.t.magnitude / inner.t.magnitude)
-        let trim = shown?.pathStroke ?? StrokeTrim(s.stroke)
-        let complete = inner.trace(vector, node, stroke: trim, dash: dash)
-        if !complete {
-            loom_path_begin()
-            inner.trace(vector, node, stroke: trim)
-        }
-        if dash == nil || !complete {
-            for length in lengths { loom_path_dash(Float(length * c.t.magnitude)) }
-        }
+        let dash = LoomStrokeDash(s.dash).map { LoomStrokeDash(pattern: $0.pattern, phase: shown?.dashPhase ?? $0.phase) }
+        inner.traceStroke(vector, node, trim: shown?.pathStroke ?? StrokeTrim(s.stroke), dash: dash, unit: c.t.magnitude)
         loom_path_stroke((shown?.edge.ink ?? palette.ink(s.borderColor, "separator")).faded(c.alpha).packed, Float(border * c.t.magnitude), UInt32(LoomStrokeCap(named: s.lineCap).rawValue), UInt32(LoomStrokeJoin(named: s.lineJoin).rawValue))
     }
 
@@ -886,7 +878,11 @@ final class Painter {
             picture(e, look, c, inner, s.clip ? radii : Radii(), blur: shown?.blur ?? look.blur)
             if !s.checkmark.isEmpty { checkmark(e, look, c, inner, turn: turn) }
         case .svg:
-            if let vector = s.vector { c.vector(vector, inner, current: palette.ink(e.effectiveForeground, "text"), tint: palette.ink(s.tint)) }
+            if let vector = s.vector {
+                var canvas = c
+                canvas.pen = VectorPen(LoomStrokeOverride(s), trim: shown?.pathStroke, unit: c.t.magnitude)
+                canvas.vector(vector, inner, current: palette.ink(e.effectiveForeground, "text"), tint: palette.ink(s.tint))
+            }
         case .media: media(e, c, inner, radii)
         case .divider: divider(e, c, inner, shown?.dividerInk)
         case .toggle: toggle(e, c, bounds)
@@ -1056,6 +1052,11 @@ final class Painter {
 
     func image(_ e: Element, _ face: ShownContent.Face, _ c: Canvas, _ rect: CGRect, _ radii: Radii, blur: Double? = nil) {
         let s = e.style, name = face.name
+        if !s.checkmark.isEmpty, !images.takesInk(name), images.symbolSize(name, s.symbol) == nil, let size = images.size(name), size.width > 0, size.height > 0, size != rect.size {
+            let place = Self.placed(size, in: rect, mode: "center")
+            if s.clip { return c.clipping(rect, radii) { image(e, face, $0, place, Radii(), blur: blur) } }
+            return image(e, face, c, place, radii, blur: blur)
+        }
         let tint = face.tint ?? (images.takesInk(name) && !s.originalColors ? palette.ink(e.effectiveForeground, "accent") : nil)
         guard !name.isEmpty, rect.width > 0, rect.height > 0 else { return }
         if isFixture, art == nil, images.art(name) == nil {

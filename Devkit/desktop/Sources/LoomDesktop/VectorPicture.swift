@@ -106,6 +106,8 @@ private struct PictureFrame {
 private struct VectorPicture {
     let c: VectorContent
     let current: Ink
+    let pen: VectorPen?
+    let unit: Double
 
     func nodes(_ from: Int, _ to: Int, at t: Affine) {
         var i = from
@@ -142,9 +144,10 @@ private struct VectorPicture {
             loom_drawing_fill(ink.packed, n.evenOdd)
         }
         if n.isStroked, let ink = paint(n.stroke, on: n, opacity: opacity * Double(n.strokeOpacity)) {
-            trace(n, at: t)
-            for i in Int(n.dashStart)..<Int(n.dashStart + n.dashCount) { loom_path_dash(c.dashes[i]) }
-            loom_drawing_stroke(ink.packed, LoomStroke(width: n.strokeWidth, miter: n.miter, offset: n.dashOffset, cap: UInt32(n.cap), join: UInt32(n.join)))
+            loom_drawing_place(t.matrix)
+            loom_path_begin()
+            Canvas().traceStroke(c, n, pen, unit: unit / t.magnitude)
+            loom_drawing_stroke(ink.packed, LoomStroke(width: n.strokeWidth, miter: n.miter, offset: pen?.dash == nil ? n.dashOffset : 0, cap: n.cap(pen), join: n.join(pen)))
         }
     }
 
@@ -175,6 +178,10 @@ extension Canvas {
         key.combine(v.digest)
         key.combine([at.a, at.b, at.c, at.d, at.tx, at.ty].map(Float.init))
         key.combine([UInt32(frame.width), UInt32(frame.height), current.packed, tint?.packed ?? 0])
+        if let pen {
+            key.combine([pen.cap, pen.join])
+            key.combine([pen.trim.start, pen.trim.end, pen.unit, pen.dash?.phase ?? 0] + (pen.dash?.pattern ?? []))
+        }
         let id = UInt64(bitPattern: Int64(key.finalize()))
         var flat = self
         flat.t = Affine()
@@ -192,7 +199,7 @@ extension Canvas {
             loom_drawing_clip(false)
             loom_drawing_open_group(1, true)
         }
-        VectorPicture(c: v.content, current: current).nodes(0, v.content.nodes.count, at: at)
+        VectorPicture(c: v.content, current: current, pen: pen, unit: (pen?.unit ?? 1) * frame.place.magnitude).nodes(0, v.content.nodes.count, at: at)
         return loom_drawing_end(id, tint?.packed ?? 0) && paint()
     }
 }
