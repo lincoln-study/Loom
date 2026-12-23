@@ -93,8 +93,9 @@ public struct LoomFixtureExpression {
     }
 
     public func constant() throws -> Value {
-        try evaluate { name, _ in
-            throw CompileError(message: "expected a constant, got \(name)", line: 0, column: 0)
+        try evaluate { name, arguments in
+            let found = name == "state" ? arguments.first?.asString ?? name : name
+            throw CompileError(message: "expected a constant, got \(found)", line: 0, column: 0)
         }
     }
 
@@ -147,8 +148,8 @@ public struct LoomFixtureExpression {
             return compute([.push(left), .push(try evaluate(rhs)), .binary(op)])
         case let .ternary(condition, yes, no):
             return try evaluate(condition).isTruthy ? evaluate(yes) : evaluate(no)
-        case let .ident(name, _), let .binding(name, _):
-            return try resolve("state", [.string(name)])
+        case let .ident(name, l), let .binding(name, l):
+            return try located(l) { try resolve("state", [.string(name)]) }
         case let .call(name, args, l):
             if !functions.contains(name), Builtin.named(name) == nil, EachOp.named(name) != nil {
                 throw CompileError(message: "\(name) takes a lambda (x => …), which a test expression cannot hold; count matching records with count(where(list, \"field\", value)). \(allowed)", line: l.line, column: l.column)
@@ -158,15 +159,19 @@ public struct LoomFixtureExpression {
                 if let problem = Codegen.builtinArityProblem(builtin, name: name, count: values.count) { throw CompileError(message: problem, line: l.line, column: l.column) }
                 return compute(values.map(Instr.push) + [.call(builtin, UInt8(values.count))])
             }
-            do {
-                return try resolve(name, values)
-            } catch let error as CompileError where error.line == 0 {
-                throw CompileError(message: error.message, line: l.line, column: l.column)
-            }
+            return try located(l) { try resolve(name, values) }
         case let .lambda(_, _, l):
             throw CompileError(message: "a test expression cannot hold a lambda (x => …); count matching records with count(where(list, \"field\", value)). \(allowed)", line: l.line, column: l.column)
         case let .awaitCall(_, _, _, l):
             throw CompileError(message: "a test expression cannot await. \(allowed)", line: l.line, column: l.column)
+        }
+    }
+
+    private static func located(_ location: Location, _ value: () throws -> Value) throws -> Value {
+        do {
+            return try value()
+        } catch let error as CompileError where error.line == 0 {
+            throw CompileError(message: error.message, line: location.line, column: location.column)
         }
     }
 
