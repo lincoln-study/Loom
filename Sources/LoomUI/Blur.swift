@@ -138,3 +138,42 @@ extension Renderer {
         l.add(a, forKey: LoomBlur.animationKey)
     }
 }
+
+extension Renderer {
+    static func transitionOffset(_ side: Substring) -> CGPoint? { LoomTransitionStaging(side).offset }
+
+    static func sinksBelowSiblings(_ side: Substring) -> Bool { LoomTransitionStaging(side).sinksBelowSiblings }
+
+    static func idPrefix(_ id: String) -> String { LoomTransitionStaging.idPrefix(id) }
+
+    func appearOffset(_ e: Element, _ l: LoomLayer, side: Substring, duration: Double, timing: CAMediaTimingFunction) {
+        guard let offset = Renderer.transitionOffset(side), offset != .zero else { return }
+        let spring = Renderer.sideCurve(side) == "spring"
+        let move: CAAnimation
+        if !spring, Renderer.timed(LoomBlur.transition(side).kind).duration == nil, let curve = e.style.animationCurve {
+            move = curve.animation(keyPath: "position", from: NSValue(point: offset), to: NSValue(point: .zero), additive: true)
+        } else {
+            move = LoomSlide.position(from: offset, to: .zero, spring: spring, duration: duration, timing: timing)
+        }
+        l.add(move, forKey: "appearOffset")
+    }
+
+    func noteSinkingExit(_ l: LoomLayer, side: Substring, owner: Element) {
+        guard Renderer.sinksBelowSiblings(side) else { return }
+        pendingSinks.append((l, Renderer.idPrefix(owner.style.id)))
+    }
+
+    func sinkRetiringLayers() {
+        let sinks = pendingSinks
+        pendingSinks.removeAll()
+        for (layer, prefix) in sinks {
+            guard let host = layer.superlayer, let sublayers = host.sublayers, let current = sublayers.firstIndex(where: { $0 === layer }) else { continue }
+            let ids = sublayers.map { ($0 as? LoomLayer)?.owner?.style.id }
+            guard let lowest = LoomTransitionStaging.sunkIndex(from: current, siblings: ids, prefix: prefix) else { continue }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            host.insertSublayer(layer, below: sublayers[lowest])
+            CATransaction.commit()
+        }
+    }
+}
