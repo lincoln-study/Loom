@@ -433,6 +433,19 @@ final class SVGTests: XCTestCase {
         XCTAssertEqual(Array(content.points), [8, 0, 40, 0, 40, 16, 8, 16])
     }
 
+    func testFontRelativeLengthsUseTheFontSizeOfTheirElement() throws {
+        let (icon, _) = try vector("<svg font-size='24' width='1em' height='1em' viewBox='0 0 24 24'><path d='M0 0h24v24z'/></svg>")
+        XCTAssertEqual([icon.width, icon.height], [24, 24])
+        let (nested, _) = try vector("<svg width='100' height='100' style='font-size: 10px'><g font-size='2em'><rect x='1em' width='2em' height='1ex' font-size='50%'/></g><rect width='2em' height='1em'/></svg>")
+        XCTAssertEqual(Array(nested.points), [10, 0, 30, 0, 30, 5, 10, 5, 0, 0, 20, 0, 20, 10, 0, 10])
+        let (sheet, _) = try vector("<svg width='100' height='100'><style>.a { font-size: 30px }</style><rect class='a' width='1em' height='1em' stroke='red' stroke-width='.1em'/></svg>")
+        XCTAssertEqual(Array(sheet.points), [0, 0, 30, 0, 30, 30, 0, 30])
+        XCTAssertEqual(sheet.nodes[0].strokeWidth, 3)
+        let (gradient, _) = try vector("<svg width='100' height='100'><linearGradient id='g' gradientUnits='userSpaceOnUse' x2='2em' font-size='20'><stop stop-color='red'/><stop offset='1' stop-color='blue'/></linearGradient><rect font-size='5' width='1em' height='1em' fill='url(#g)'/></svg>")
+        XCTAssertEqual(gradient.gradients.first?.coords, [0, 0, 40, 0])
+        XCTAssertEqual(Array(gradient.points), [0, 0, 5, 0, 5, 5, 0, 5])
+    }
+
     func testStylesGradientsClipsAndUse() throws {
         let (c, w) = try vector("""
         <svg width="200" height="100" viewBox="0 0 100 50" preserveAspectRatio="xMinYMax slice" color="#00ff00">
