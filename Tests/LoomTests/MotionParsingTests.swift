@@ -1,3 +1,4 @@
+import LoomCompiler
 import XCTest
 @testable import LoomCore
 
@@ -140,6 +141,34 @@ final class MotionParsingTests: XCTestCase {
 
             XCTAssertEqual(LoomCurve.parse(.record(["duration": .int(0), "curve": .string(preset)])).0, 0, preset)
         }
+    }
+
+    func testAnimationKeepsItsUnlabelledArgumentNextToALabel() throws {
+        func animation(_ arguments: String) throws -> (Double, LoomCurve?) {
+            let document = try LoomCompiler.compile("Rect().animation(\(arguments))")
+            let style = LoomRuntime(document: document).root.style
+            return (style.animation, style.animationCurve)
+        }
+
+        let (seconds, plain) = try animation("0.5, delay: 0.1")
+        XCTAssertEqual(seconds, 0.5)
+        XCTAssertEqual(plain, LoomCurve(kind: .timing("default"), duration: 0.5, delay: 0.1))
+
+        let (eased, linear) = try animation("0.2, curve: .linear")
+        XCTAssertEqual(eased, 0.2)
+        XCTAssertEqual(linear, LoomCurve(kind: .timing("linear"), duration: 0.2, delay: 0))
+
+        let own = LoomCurve.parse(.string("spring"))
+        let (settled, spring) = try animation(".spring, delay: 0.1")
+        XCTAssertEqual(settled, own.0)
+        XCTAssertEqual(spring?.kind, own.1?.kind)
+        XCTAssertEqual(spring?.delay, 0.1)
+
+        let (short, out) = try animation(".easeOut, delay: 0.1")
+        XCTAssertEqual(short, 0.25)
+        XCTAssertEqual(out, LoomCurve(kind: .timing("easeOut"), duration: 0.25, delay: 0.1))
+
+        XCTAssertEqual(try animation("nil, delay: 0.1").0, 0)
     }
 
     func testKeyframesParseTracksAliasesCurvesAndBounds() {

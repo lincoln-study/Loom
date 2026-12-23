@@ -159,8 +159,9 @@ extension LoomCurve {
                 let d = settling(mass: mass, stiffness: k, damping: damping)
                 return (d, LoomCurve(kind: .spring(mass: mass, stiffness: k, damping: damping), duration: d, delay: delay))
             }
-            var curve = r["curve"].flatMap { parse($0).1 } ?? LoomCurve(kind: .timing("default"), duration: 0.25, delay: 0)
-            if let length = r["duration"]?.asDouble {
+            let first = r["value"].map { parse($0) }
+            var curve = r["curve"].flatMap { parse($0).1 } ?? first?.1 ?? LoomCurve(kind: .timing("default"), duration: 0.25, delay: 0)
+            if let length = r["duration"]?.asDouble ?? (first?.1 == nil ? first?.0 : nil) {
                 let duration = max(0, min(10, length))
                 if case let .spring(mass, stiffness, damping, _) = curve.kind {
                     curve.kind = duration > 0
