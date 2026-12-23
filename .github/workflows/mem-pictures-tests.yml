@@ -1,0 +1,65 @@
+name: Picture tests
+on: push
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: macos-26-intel
+    timeout-minutes: 170
+    env:
+      FLAGS: -Xswiftc -Xfrontend -Xswiftc -disable-round-trip-debug-types
+    steps:
+      - uses: actions/checkout@v4
+      - name: Machine
+        run: |
+          sudo xcode-select --switch /Applications/Xcode_26.2.app
+          xcrun -f metal || xcodebuild -downloadComponent MetalToolchain
+          sw_vers; sysctl -n hw.ncpu; mkdir -p results
+          sed -i '' -E '/^ +\.testTarget\(name: "LoomUITests"/!{/^ +\.testTarget\(/d;}' Package.swift
+          grep -n "testTarget" Package.swift
+      - name: Build
+        run: |
+          set +e
+          bash Devkit/gpui/build.sh > results/bundle.txt 2>&1 &
+          bundle=$!
+          swift build --build-tests $FLAGS > results/build.txt 2>&1
+          swift=$?
+          wait $bundle; rust=$?
+          grep -E "error(\[|:)" results/build.txt results/bundle.txt | sort -u | head -60
+          grep -E "warning: " results/build.txt | grep -E "GPUI(Mirror|Host|Capture|Pixel|Picture)|Bitmap\.swift" | sort -u | head -20
+          grep -A8 -E "^(warning|error)" results/bundle.txt | head -60
+          tail -3 results/build.txt results/bundle.txt
+          [ $swift = 0 ] && [ $rust = 0 ]
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: build
+          path: results
+      - name: Renderer tests
+        run: |
+          cd Devkit/gpui
+          cargo test --release --locked v2:: > ../../results/rust.txt 2>&1 || { grep -A25 -E "^error|panicked|FAILED|failed" ../../results/rust.txt | head -120; }
+          grep -E "^test |test result" ../../results/rust.txt | tail -60
+      - name: Mirror tests with the renderer
+        run: |
+          LOOM_GPUI_BUNDLE=$PWD/Devkit/gpui/target/LoomGPUI.bundle swift test --skip-build $FLAGS --filter 'LoomUITests\.(GPUI|Bitmap|ImagePipeline)' > results/gpui.txt 2>&1 || true
+          grep -E "error:|failed|Fatal|refused|rejected" results/gpui.txt | cut -c1-400 | head -80
+          grep -E "^Test Case .*(passed|failed|skipped)" results/gpui.txt | sed -E "s/ \([0-9.]+ seconds\)\.?//" | sort > results/gpui-list.txt
+          grep -c passed results/gpui-list.txt; grep skipped results/gpui-list.txt | head; grep -E "Executed" results/gpui.txt | tail -2
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: first
+          path: results
+      - name: Every interface test
+        continue-on-error: true
+        timeout-minutes: 70
+        run: |
+          swift test --skip-build $FLAGS > results/all.txt 2>&1 || true
+          grep -E "^Test Case .*(passed|failed|skipped)" results/all.txt | sed -E "s/ \([0-9.]+ seconds\)\.?//" | sort > results/all-list.txt
+          grep -c passed results/all-list.txt; grep failed results/all-list.txt | head -100; grep -E "Executed" results/all.txt | tail -2; tail -5 results/all.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: all
+          path: results

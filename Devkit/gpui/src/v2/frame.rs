@@ -13,6 +13,21 @@ use std::{
 
 pub(super) const KEEP: u32 = 32;
 
+#[derive(Clone, Copy)]
+pub(super) struct Frame<'a> {
+    pub records: &'a [u8],
+    pub pictures: &'a [c_slice::Ref<'a, u8>],
+}
+
+impl<'a, T: AsRef<[u8]> + ?Sized> From<&'a T> for Frame<'a> {
+    fn from(records: &'a T) -> Self {
+        Self {
+            records: records.as_ref(),
+            pictures: &[],
+        }
+    }
+}
+
 pub(super) fn word(bytes: &[u8], i: usize) -> u32 {
     u32::from_le_bytes(bytes[i..i + 4].try_into().unwrap())
 }
@@ -101,22 +116,44 @@ thread_local! {
 
 const TIGHT_KEPT: usize = 1 << 20;
 
+#[derive(Clone, Copy, PartialEq)]
+enum FourthByte {
+    PremultipliedAlpha,
+    Padding,
+}
+
+fn is_solid(pixels: &[u8]) -> bool {
+    pixels
+        .as_chunks::<4>()
+        .0
+        .chunks(64)
+        .all(|part| part.iter().fold(255, |bits, pixel| bits & pixel[3]) == 255)
+}
+
 /// Copies the wanted part of every row next to each other, into one buffer
 /// that all uploads share, unless the rows already are.
 fn with_tight<T>(
-    bgra: &[u8],
+    pixels: &[u8],
     stride: usize,
     x: Range<usize>,
     y: Range<usize>,
+    fourth: FourthByte,
     f: impl FnOnce(&[u8]) -> T,
 ) -> T {
-    if x.len() * 4 == stride {
-        return f(&bgra[y.start * stride..y.end * stride]);
+    let wanted = &pixels[y.start * stride..y.end * stride];
+    let is_tight = x.len() * 4 == stride;
+    if is_tight && (fourth == FourthByte::PremultipliedAlpha || is_solid(wanted)) {
+        return f(wanted);
     }
     TIGHT.with_borrow_mut(|tight| {
         tight.clear();
-        for row in bgra.chunks_exact(stride).take(y.end).skip(y.start) {
+        for row in wanted.chunks_exact(stride) {
             tight.extend_from_slice(&row[x.start * 4..x.end * 4]);
+        }
+        if fourth == FourthByte::Padding {
+            for pixel in tight.as_chunks_mut::<4>().0 {
+                pixel[3] = 255;
+            }
         }
         let result = f(tight);
         if tight.capacity() > TIGHT_KEPT {
@@ -156,7 +193,17 @@ impl Texture {
         stride: usize,
         bgra: &[u8],
     ) -> Result<Rc<Self>> {
-        Self::part(renderer, w, h, stride, bgra, |_| None)
+        Self::part(renderer, w, h, stride, bgra, FourthByte::PremultipliedAlpha, |_| None)
+    }
+
+    pub fn opaque(
+        renderer: &MetalRenderer,
+        w: u32,
+        h: u32,
+        stride: usize,
+        bgrx: &[u8],
+    ) -> Result<Rc<Self>> {
+        Self::part(renderer, w, h, stride, bgrx, FourthByte::Padding, |_| None)
     }
 
     pub fn trimmed(
@@ -166,7 +213,7 @@ impl Texture {
         stride: usize,
         bgra: &[u8],
     ) -> Result<Rc<Self>> {
-        Self::part(renderer, w, h, stride, bgra, |bgra| {
+        Self::part(renderer, w, h, stride, bgra, FourthByte::PremultipliedAlpha, |bgra| {
             Kept::of(w as usize, h as usize, stride, bgra)
         })
     }
@@ -176,22 +223,25 @@ impl Texture {
         w: u32,
         h: u32,
         stride: usize,
-        bgra: &[u8],
+        pixels: &[u8],
+        fourth: FourthByte,
         keep: impl FnOnce(&[u8]) -> Option<Kept>,
     ) -> Result<Rc<Self>> {
         dimensions(w, h)?;
         let row = w as usize * 4;
         ensure!(
-            stride >= row && stride * h as usize == bgra.len(),
+            stride >= row && stride * h as usize == pixels.len(),
             "invalid image stride"
         );
-        let kept = keep(bgra);
+        let kept = keep(pixels);
         let (x, y) = match &kept {
             Some(kept) => (kept.x.clone(), kept.y.clone()),
             None => (0..w as usize, 0..h as usize),
         };
         let size = dimensions(x.len() as u32, y.len() as u32)?;
-        with_tight(bgra, stride, x, y, |bytes| Self::upload(renderer, size, bytes, kept))
+        with_tight(pixels, stride, x, y, fourth, |bytes| {
+            Self::upload(renderer, size, bytes, kept)
+        })
     }
 
     fn coverage(renderer: &MetalRenderer, id: u64, w: u32, h: u32, mask: &[u8]) -> Result<Rc<Self>> {
@@ -401,18 +451,20 @@ fn split_corner_curve(op: u32, p: &[u8]) -> Result<(&[u8], Option<CornerCurve>)>
     Ok((&p[..curveless], Some(curve)))
 }
 
-pub(super) fn read(
-    frame: &[u8],
+pub(super) fn read<'a>(
+    frame: impl Into<Frame<'a>>,
     list: &List,
     next: &mut List,
     renderer: &MetalRenderer,
     resources: &Resources,
     changes: &mut Changes,
 ) -> Result<Vec<Run>> {
-    let mut bytes = body(frame)?;
+    let Frame { records, pictures } = frame.into();
+    let mut bytes = body(records)?;
+    let mut pictures = pictures.iter();
     let mut runs = Vec::new();
     next.clear();
-    next.sequence = wide(frame, 16);
+    next.sequence = wide(records, 16);
     while !bytes.is_empty() {
         ensure!(bytes.len() >= 8, "invalid record header");
         let (op, len) = (word(bytes, 0), word(bytes, 4) as usize);
@@ -482,6 +534,18 @@ pub(super) fn read(
                 })?;
                 continue;
             }
+            (23 | 24, 28) => {
+                let (w, h, stride) = (word(p, 16), word(p, 20), word(p, 24) as usize);
+                let pixels = pictures.next().context("missing picture")?;
+                let pixels = pixels.get(..stride * h as usize).context("truncated picture")?;
+                changes.uploads += 1;
+                changes.uploaded_bytes += pixels.len();
+                changes.images.replace(&resources.images, p, || {
+                    let upload = if op == 24 { Texture::opaque } else { Texture::trimmed };
+                    upload(renderer, w, h, stride, pixels)
+                })?;
+                continue;
+            }
             (15, len)
                 if (20..=20 + 28 * 100_000).contains(&len)
                     && len == 20 + 28 * word(p, 16) as usize =>
@@ -543,5 +607,6 @@ pub(super) fn read(
         }
         next.push(op, raw, curve, image, path, text)?;
     }
+    ensure!(pictures.next().is_none(), "unused picture");
     Ok(runs)
 }

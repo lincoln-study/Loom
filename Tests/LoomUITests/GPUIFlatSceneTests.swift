@@ -71,7 +71,7 @@ final class GPUIFlatSceneTests: XCTestCase {
     private func render(_ view: LoomView, _ density: CGFloat) throws -> [UInt8] {
         guard let bridge = Self.bridge else { throw XCTSkip("set LOOM_GPUI_BUNDLE to the bundle built by Devkit/gpui/build.sh") }
         let frame = GPUIMirror().frame(root: try XCTUnwrap(view.layer), size: size, scale: density, time: 1)
-        let request: [Any] = ["render", Int(size.width * density), Int(size.height * density), Double(density), frame.data]
+        let request: [Any] = ["render", Int(size.width * density), Int(size.height * density), Double(density), frame.data, frame.pictures]
         return [UInt8](try XCTUnwrap(bridge.transformedValue(request) as? Data))
     }
 

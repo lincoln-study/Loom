@@ -92,7 +92,7 @@ class GPUIPixelTestCase: XCTestCase {
         guard let bridge = Self.bridge else { throw XCTSkip("set LOOM_GPUI_BUNDLE to the bundle built by Devkit/gpui/build.sh") }
         let mirror = GPUIMirror()
         let frame = mirror.frame(root: root, size: size, scale: scale, time: 1)
-        let request: [Any] = ["render", width, height, Double(scale), frame.data]
+        let request: [Any] = ["render", width, height, Double(scale), frame.data, frame.pictures]
         return [UInt8](try XCTUnwrap(bridge.transformedValue(request) as? Data))
     }
 

@@ -5,9 +5,12 @@ import LoomGeometry
 
 struct GPUIMirrorFrame {
     let data: Data
+    var pictures: [NSData] = []
     let natives: [CGRect]
     let animates: Bool
     var isUnchanged = false
+
+    var bytes: Int { pictures.reduce(data.count) { $0 + $1.length } }
 }
 
 final class GPUIMirror {
@@ -110,7 +113,7 @@ final class GPUIMirror {
             return GPUIMirrorFrame(data: Data(), natives: shownNatives, animates: false, isUnchanged: true)
         }
         let result = frame(root: root, size: size, scale: scale, time: time, sink: encoder)
-        return GPUIMirrorFrame(data: encoder.take(), natives: result.natives, animates: result.animates, isUnchanged: !encoder.changes)
+        return GPUIMirrorFrame(data: encoder.take(), pictures: encoder.takePictures(), natives: result.natives, animates: result.animates, isUnchanged: !encoder.changes)
     }
 
     private func needsWalk(_ root: CALayer, size: CGSize, scale: CGFloat) -> Bool {

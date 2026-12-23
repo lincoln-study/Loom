@@ -79,7 +79,7 @@ final class GPUITextTests: XCTestCase {
         guard let bridge = Self.bridge else { throw XCTSkip("set LOOM_GPUI_BUNDLE to the bundle built by Devkit/gpui/build.sh") }
         let root = try XCTUnwrap(view.layer)
         let frame = mirror.frame(root: root, size: size, scale: density, time: 1)
-        let request: [Any] = ["render", Int(size.width * density), Int(size.height * density), Double(density), frame.data]
+        let request: [Any] = ["render", Int(size.width * density), Int(size.height * density), Double(density), frame.data, frame.pictures]
         return [UInt8](try XCTUnwrap(bridge.transformedValue(request) as? Data))
     }
 

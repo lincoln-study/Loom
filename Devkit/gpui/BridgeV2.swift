@@ -93,7 +93,7 @@ private final class MetalThread {
         condition.unlock()
     }
 
-    func submit(_ surface: UInt64, _ data: Data) -> Bool {
+    func submit(_ surface: UInt64, _ data: Data, _ pictures: [NSData]) -> Bool {
         condition.lock()
         defer { condition.unlock() }
         guard failed.remove(surface) == nil else { return false }
@@ -104,8 +104,8 @@ private final class MetalThread {
             pending[surface] = remaining > 0 ? remaining : nil
             condition.unlock()
             let started = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
-            let ok = remaining == 0 ? loom_gpui_v2_submit(surface, data as CFData)
-                                    : loom_gpui_v2_resources(surface, data as CFData)
+            let ok = remaining == 0 ? loom_gpui_v2_submit(surface, data as CFData, pictures as CFArray)
+                                    : loom_gpui_v2_resources(surface, data as CFData, pictures as CFArray)
             if remaining == 0 { encodingTimes[surface]?.append(Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - started) / 1e6) }
             if !ok {
                 condition.lock()
@@ -159,9 +159,9 @@ extension BridgeV2 {
 
     static func transform(_ operation: String, _ input: [Any]) -> Any? {
         guard input.count >= 2 else { return nil }
-        if operation == "submit", input.count == 3, let id = input[1] as? NSNumber,
-           let data = input[2] as? Data, data.count >= 40 {
-            return worker.submit(id.uint64Value, data)
+        if operation == "submit", input.count == 4, let id = input[1] as? NSNumber,
+           let data = input[2] as? Data, data.count >= 40, let pictures = input[3] as? [NSData] {
+            return worker.submit(id.uint64Value, data, pictures)
         }
         if operation == "ready", input.count == 2, let id = input[1] as? NSNumber {
             return worker.isReady(id.uint64Value)
@@ -180,7 +180,7 @@ extension BridgeV2 {
             return true
         }
         let i = operation == "render" ? 1 : 2
-        guard input.count == 5, let w = input[i] as? NSNumber, let h = input[i + 1] as? NSNumber,
+        guard input.count == (operation == "render" ? 6 : 5), let w = input[i] as? NSNumber, let h = input[i + 1] as? NSNumber,
               let s = input[i + 2] as? NSNumber, let width = UInt32(exactly: w.doubleValue),
               let height = UInt32(exactly: h.doubleValue), (1...16384).contains(width),
               (1...16384).contains(height), s.floatValue.isFinite, s.floatValue > 0, s.floatValue <= 64, width * height <= 33_554_432 else { return nil }
@@ -196,11 +196,10 @@ extension BridgeV2 {
             worker.enqueue { _ = loom_gpui_v2_resize(id.uint64Value, width, height, scale) }
             return true
         }
-        if operation == "render", let data = input[4] as? Data, data.count >= 40 {
-            let bytes = [UInt8](data)
+        if operation == "render", let data = input[4] as? Data, data.count >= 40, let pictures = input[5] as? [NSData] {
             let count = Int(width * height) * 4
             var output = [UInt8](repeating: 0, count: count)
-            if loom_gpui_v2_readback(width, height, scale, bytes, bytes.count, &output, count) { return Data(output) }
+            if loom_gpui_v2_readback(width, height, scale, data as CFData, pictures as CFArray, &output, count) { return Data(output) }
         }
         return nil
     }

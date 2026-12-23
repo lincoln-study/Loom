@@ -28,7 +28,7 @@ final class GPUIMirrorShapesTests: XCTestCase {
         let mirror = GPUIMirror()
         root.isGeometryFlipped = true
         let frame = mirror.frame(root: root, size: rect.size, scale: CGFloat(scale), time: CACurrentMediaTime())
-        let input: [Any] = ["render", width, height, scale, frame.data]
+        let input: [Any] = ["render", width, height, scale, frame.data, frame.pictures]
         let data = try XCTUnwrap(bridge.transformedValue(input) as? Data, name, file: file, line: line)
         let probe = try SurfacePixelProbe(size: rect.size, scale: scale)
         root.isGeometryFlipped = false

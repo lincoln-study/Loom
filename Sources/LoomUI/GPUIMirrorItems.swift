@@ -1,5 +1,6 @@
 #if (DEBUG || LOOM_BENCH) && os(macOS)
-import AppKit
+import Foundation
+import LoomGeometry
 import LoomWireBytes
 
 struct GPUIResource: Hashable {
@@ -178,7 +179,8 @@ struct GPUIImageUpload {
     var width: Int
     var height: Int
     var bytesPerRow: Int
-    var bgra: Data
+    var isOpaque = false
+    var pixels: NSData
 }
 
 protocol GPUIDisplaySink: AnyObject {
@@ -203,19 +205,6 @@ extension GPUIDisplaySink {
 }
 
 enum GPUIColor {
-    private static let sRGB = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
-
-    static func packed(_ color: CGColor) -> UInt32 {
-        guard color.pattern == nil, let channels = color.converted(to: sRGB, intent: .defaultIntent, options: nil)?.components, channels.count == 4 else { return 0 }
-        let packed = channels.reduce(UInt32(0)) { $0 << 8 | UInt32((max(0, min(1, $1.isFinite ? $1 : 0)) * 255).rounded()) }
-        return packed & 0xFF == 0 ? 0 : packed
-    }
-
-    static func unpacked(_ color: UInt32) -> CGColor {
-        func channel(_ shift: UInt32) -> CGFloat { CGFloat(color >> shift & 0xFF) / 255 }
-        return CGColor.loomSRGB(red: channel(24), green: channel(16), blue: channel(8), alpha: channel(0))
-    }
-
     static func faded(_ color: UInt32, _ opacity: Float) -> UInt32 {
         guard opacity < 1 else { return color }
         let alpha = (Float(color & 0xFF) * max(0, opacity)).rounded()
@@ -225,7 +214,8 @@ enum GPUIColor {
 
 final class GPUIDisplayEncoder: GPUIDisplaySink {
     private var writer = GPUIDisplayListWriter()
-    private var pixels: [(wordOffset: Int, data: Data)] = []
+    private var masks: [(wordOffset: Int, data: Data)] = []
+    private var pictures: [NSData] = []
     private var sequence: UInt64 = 0
     private var base: UInt64 = 0
     private var count = 0
@@ -240,14 +230,15 @@ final class GPUIDisplayEncoder: GPUIDisplaySink {
         count = 0
         kept = nil
         changes = false
-        pixels.removeAll()
+        masks.removeAll()
+        pictures.removeAll()
         writer.begin(sequence: sequence, time: time)
     }
 
     func register(_ image: GPUIImageUpload) {
         changes = true
         writer.register(image)
-        pixels.append((writer.count, image.bgra))
+        pictures.append(image.pixels)
     }
 
     func register(path: GPUIResource, commands: [GPUIPathCommand]) {
@@ -258,7 +249,7 @@ final class GPUIDisplayEncoder: GPUIDisplaySink {
     func register(glyph: GPUIGlyph) {
         changes = true
         writer.register(glyph: glyph)
-        pixels.append((writer.count, Data(glyph.pixels)))
+        masks.append((writer.count, Data(glyph.pixels)))
     }
 
     func register(text: GPUIText, as resource: GPUIResource) {
@@ -317,17 +308,21 @@ final class GPUIDisplayEncoder: GPUIDisplaySink {
     }
 
     func take() -> Data {
-        var data = Data(capacity: Self.reusableCapacity(pixels.reduce(writer.count * 4) { $0 + $1.data.count }))
+        var data = Data(capacity: Self.reusableCapacity(masks.reduce(writer.count * 4) { $0 + $1.data.count }))
         var start = 0
-        for index in pixels.indices {
-            writer.appendBytes(start ..< pixels[index].wordOffset, to: &data)
-            data.append(pixels[index].data)
-            pixels[index].data = Data()
-            start = pixels[index].wordOffset
+        for mask in masks {
+            writer.appendBytes(start ..< mask.wordOffset, to: &data)
+            data.append(mask.data)
+            start = mask.wordOffset
         }
         writer.appendBytes(start ..< writer.count, to: &data)
-        pixels.removeAll()
+        masks.removeAll()
         return data
+    }
+
+    func takePictures() -> [NSData] {
+        defer { pictures.removeAll() }
+        return pictures
     }
 }
 
@@ -335,8 +330,8 @@ private struct GPUIDisplayListWriter {
     private enum Opcode: UInt32 {
         case begin = 1, end, quad, linearGradient, image, path
         case pushClip, popClip, pushOpacity, popOpacity, pushTransform, popTransform
-        case registerImage, releaseImage, registerPath, releasePath
-        case registerGlyph, releaseGlyph, registerText, releaseText, text, registerColorGlyph
+        case releaseImage = 14, registerPath, releasePath
+        case registerGlyph, releaseGlyph, registerText, releaseText, text, registerColorGlyph, registerPicture, registerOpaquePicture
         case keep = 32
         case radialGradient = 64, sweepGradient, beginMask, maskContent, endMask
         case backdrop, beginShadow, endShadow, pushBlend, popBlend, pushLayer, popLayer
@@ -407,7 +402,7 @@ private struct GPUIDisplayListWriter {
     mutating func extendKeep(to count: Int) { words[words.count - 1] = UInt32(count) }
 
     mutating func register(_ image: GPUIImageUpload) {
-        record(.registerImage, 28 + image.bgra.count)
+        record(image.isOpaque ? .registerOpaquePicture : .registerPicture, 28)
         resource(image.resource)
         word(UInt32(image.width))
         word(UInt32(image.height))

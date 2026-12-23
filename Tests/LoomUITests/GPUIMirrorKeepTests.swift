@@ -51,7 +51,7 @@ final class GPUIMirrorKeepTests: XCTestCase {
         guard !frame.isUnchanged else { return XCTAssertEqual(shown, full, step, line: line) }
         let sent = records(frame.data)
         var result: [[UInt8]] = []
-        for record in sent.dropFirst().dropLast() where !(13 ... 20).contains(record[0]) && record[0] != 22 {
+        for record in sent.dropFirst().dropLast() where !(13 ... 20).contains(record[0]) && !(22 ... 24).contains(record[0]) {
             guard record[0] == 32 else {
                 result.append(record)
                 drawn += 1

@@ -111,7 +111,7 @@ final class GPUIMirrorReuseTests: XCTestCase {
         encoder.end()
         let full = Array(records(encoder.take()).dropFirst().dropLast())
         guard !frame.isUnchanged else { return XCTAssertEqual(shown?.records, full, step, line: line) }
-        let resources: Set<UInt8> = [13, 14, 15, 16, 17, 18, 19, 20, 22]
+        let resources: Set<UInt8> = [13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 24]
         let sent = records(frame.data), known = shown?.records ?? []
         var result: [[UInt8]] = []
         for record in sent.dropFirst().dropLast() where !resources.contains(record[0]) {

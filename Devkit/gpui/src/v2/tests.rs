@@ -443,6 +443,98 @@ fn a_trimmed_picture_draws_like_the_whole_one() {
     }
 }
 
+fn whole_image(w: f32, h: f32) -> Vec<u32> {
+    let mut words = vec![1, 0, 1, 0];
+    words.extend([0., 0., w, h, 0., 0., 0., 0., 0., 0., 1., 1., 1.].map(f32::to_bits));
+    words
+}
+
+#[test]
+fn a_picture_beside_the_frame_draws_like_one_inside_it() {
+    let (w, h) = (24usize, 16usize);
+    let bytes = picture(w, h, 0, |x, y| {
+        let alpha = if (4..20).contains(&x) && y > 2 { 255 - y as u8 * 9 } else { 0 };
+        [alpha / 2, alpha / 3, alpha, alpha]
+    });
+    let mut inside = List::new();
+    upload_picture(&mut inside, w as u32, h as u32, &bytes);
+    inside.push(5, &whole_image(w as f32, h as f32));
+    let inside = surface(24, 16).read(&inside.finish()).unwrap();
+    for padding in [0usize, 6, 8] {
+        let stride = w * 4 + padding;
+        let rows = bytes.chunks_exact(w * 4);
+        let padded: Vec<u8> = rows.flat_map(|row| [row, &[77; 8][..padding]].concat()).collect();
+        let mut list = List::new();
+        list.push(23, &[1, 0, 1, 0, w as u32, h as u32, stride as u32]);
+        list.push(5, &whole_image(w as f32, h as f32));
+        let records = list.finish();
+        let mut s = surface(24, 16);
+        let pixels = s
+            .read(Frame { records: &records, pictures: &[padded.as_slice().into()] })
+            .unwrap();
+        assert!(pixels == inside, "differs with {padding} bytes after each row");
+        assert!(s.resources.images[&1].1.kept.is_some());
+        assert_eq!(s.resources.uploaded(), (1, padded.len()));
+    }
+}
+
+#[test]
+fn the_padding_of_an_opaque_picture_never_shows() {
+    let (w, h) = (24usize, 16usize);
+    let draw = |op: u32, alpha: fn(usize) -> u8, padding: usize| {
+        let stride = w * 4 + padding;
+        let bytes: Vec<u8> = (0..stride * h)
+            .map(|i| match (i % stride, i / stride) {
+                (x, _) if x >= w * 4 => 3,
+                (x, y) if x % 4 == 3 => alpha(x / 4 + y),
+                (x, y) => (x * 2 + y * 5) as u8,
+            })
+            .collect();
+        let mut list = List::new();
+        list.push(op, &[1, 0, 1, 0, w as u32, h as u32, stride as u32]);
+        list.push(5, &whole_image(w as f32, h as f32));
+        let records = list.finish();
+        surface(24, 16)
+            .read(Frame { records: &records, pictures: &[bytes.as_slice().into()] })
+            .unwrap()
+    };
+    let solid = draw(23, |_| 255, 0);
+    for padding in [0, 6, 12] {
+        assert!(solid == draw(24, |_| 255, padding));
+        assert!(solid == draw(24, |_| 0, padding));
+        assert!(solid == draw(24, |i| if i == 30 { 254 } else { 255 }, padding));
+    }
+}
+
+#[test]
+fn a_frame_comes_with_exactly_the_pictures_it_registers() {
+    let bytes = [255u8; 32];
+    let frame = |count: u32| {
+        let mut list = List::new();
+        for handle in 0..count {
+            list.push(23, &[handle + 1, 0, 1, 0, 2, 4, 8]);
+        }
+        list.finish()
+    };
+    let mut s = surface(8, 8);
+    for (count, pictures) in [
+        (1, &[][..]),
+        (2, &[&bytes[..]][..]),
+        (0, &[&bytes[..]][..]),
+        (1, &[&bytes[..], &bytes[..]][..]),
+        (1, &[&bytes[..31]][..]),
+    ] {
+        let pictures: Vec<_> = pictures.iter().map(|&bytes| bytes.into()).collect();
+        let records = frame(count);
+        assert!(s.prepare(Frame { records: &records, pictures: &pictures }).is_err());
+        assert!(s.resources.images.is_empty());
+    }
+    let records = frame(2);
+    let pictures = [bytes.as_slice().into(), bytes.as_slice().into()];
+    s.prepare(Frame { records: &records, pictures: &pictures }).unwrap();
+    assert_eq!(s.resources.images.len(), 2);
+}
+
 fn mixed() -> Vec<u8> {
     let mut list = List::new();
     list.push(11, &[F(1.), 0, 0, F(1.), 0, 0]);
@@ -563,7 +655,8 @@ fn studio_layer_2000() {
     let mut upload = List::new();
     upload.upload(1);
     let registration = upload.finish();
-    assert!(loom_gpui_v2_stage(id, registration.as_slice().into()));
+    let registration = registration.as_slice().into();
+    assert!(loom_gpui_v2_stage(id, registration, [].as_slice().into()));
     let mut frame = mixed();
     for changed in [false, true] {
         use gpui_renderer_metal::FrameEvent;
@@ -595,7 +688,9 @@ fn studio_layer_2000() {
                     }))
             });
             let start = Instant::now();
-            objc2::rc::autoreleasepool(|_| assert!(loom_gpui_v2(id, frame.as_slice().into())));
+            objc2::rc::autoreleasepool(|_| {
+                assert!(loom_gpui_v2(id, frame.as_slice().into(), [].as_slice().into()))
+            });
             let elapsed = start.elapsed().as_secs_f64() * 1000.;
             assert!(elapsed < 500., "drawable timeout");
             if counted {

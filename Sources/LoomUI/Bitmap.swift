@@ -5,6 +5,7 @@ import Foundation
 
 public final class LoomBitmap {
     public static let bgra = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+    static let bgrx = CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
     static let ownedLimit = 32 << 10
 
     public static func rowBytes(_ width: Int, bytesPerPixel: Int = 4) -> Int {
@@ -272,10 +273,9 @@ final class GPUIDisplayImages {
 
     func matching(_ image: CGImage) -> CGImage {
         let width = image.width, height = image.height
-        let opaque = CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
         guard (4...1024).contains(width), (1...1024).contains(height), width * height >= 4096,
               image.bitsPerComponent == 8, image.bitsPerPixel == 32, image.bytesPerRow <= 4096,
-              image.bitmapInfo.rawValue == opaque || image.bitmapInfo.rawValue == LoomBitmap.bgra,
+              image.bitmapInfo.rawValue == LoomBitmap.bgrx || image.bitmapInfo.rawValue == LoomBitmap.bgra,
               image.decode == nil, image.utType == nil, !image.isMask, image.colorSpace == LoomRasterSpace.sRGB else { return image }
         if #available(macOS 15, *), image.contentHeadroom > 1 { return image }
         guard let sample = Self.sample(image) else { return image }

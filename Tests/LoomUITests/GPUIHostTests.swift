@@ -22,15 +22,17 @@ private final class RecordingRenderer: ValueTransformer {
 
 private final class FrameWatcher: ValueTransformer {
     weak var frame: AnyObject?
+    weak var picture: NSData?
     var sizes: [Int] = []
     var ready = true
 
     override func transformedValue(_ value: Any?) -> Any? {
         guard let call = value as? [Any], let name = call.first as? String else { return nil }
         if name == "submit" {
-            let data = call[2] as AnyObject
+            let data = call[2] as AnyObject, pictures = call[3] as? [NSData] ?? []
             frame = data
-            sizes.append((data as? Data)?.count ?? 0)
+            picture = pictures.first
+            sizes.append(pictures.reduce((data as? Data)?.count ?? 0) { $0 + $1.length })
         }
         if name == "ready" { return NSNumber(value: ready) }
         return name == "create" ? NSNumber(value: UInt64(7)) : NSNumber(value: true)
@@ -231,6 +233,7 @@ final class GPUIHostTests: XCTestCase {
             surface.pass(at: 2)
             XCTAssertEqual(renderer.sizes.count, 1)
             XCTAssertNil(renderer.frame)
+            XCTAssertNil(renderer.picture)
             surface.pass(at: 3)
             surface.pass(at: 4)
             XCTAssertEqual(renderer.sizes.count, 1)

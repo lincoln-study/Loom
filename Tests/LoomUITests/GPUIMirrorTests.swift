@@ -32,6 +32,10 @@ final class GPUIRecordingSink: GPUIDisplaySink {
     var images: [GPUIImage] { items.compactMap { if case let .image(image) = $0 { return image } else { return nil } } }
 }
 
+extension GPUIImageUpload {
+    var bytes: [UInt8] { [UInt8](pixels as Data) }
+}
+
 final class GPUIMirrorTests: XCTestCase {
     private let red: UInt32 = 0xFF0000FF
     private let green: UInt32 = 0x00FF00FF
@@ -468,9 +472,9 @@ final class GPUIMirrorTests: XCTestCase {
         record()
         XCTAssertEqual(sink.uploads.count, 1)
         let first = try XCTUnwrap(sink.uploads.first)
-        XCTAssertEqual([first.width, first.height, first.bytesPerRow, first.bgra.count], [4, 4, 16, 64])
-        XCTAssertEqual(Array(first.bgra.prefix(4)), [0, 0, 255, 255])
-        XCTAssertEqual(Array(first.bgra.suffix(4)), [0, 0, 0, 0])
+        XCTAssertEqual([first.width, first.height, first.bytesPerRow, first.pixels.length], [4, 4, 16, 64])
+        XCTAssertEqual(first.bytes.prefix(4), [0, 0, 255, 255])
+        XCTAssertEqual(first.bytes.suffix(4), [0, 0, 0, 0])
         XCTAssertFalse(record().animates)
         XCTAssertEqual(sink.uploads.count, 0)
         XCTAssertEqual(sink.images.map(\.resource), [first.resource])
@@ -478,7 +482,7 @@ final class GPUIMirrorTests: XCTestCase {
         XCTAssertTrue(record().animates)
         let second = try XCTUnwrap(sink.uploads.first)
         XCTAssertNotEqual(second.resource, first.resource)
-        XCTAssertEqual(Array(second.bgra.prefix(4)), [0, 0, 128, 128])
+        XCTAssertEqual(second.bytes.prefix(4), [0, 0, 128, 128])
         XCTAssertEqual(sink.released, [])
         XCTAssertFalse(record().animates)
         XCTAssertEqual(sink.released, [first.resource])
@@ -726,14 +730,14 @@ final class GPUIMirrorTests: XCTestCase {
             record()
             let upload = try XCTUnwrap(sink.uploads.first)
             XCTAssertEqual([upload.width, upload.height], [source.width, source.height])
-            XCTAssertEqual(upload.bgra.count, upload.bytesPerRow * upload.height)
+            XCTAssertEqual(upload.pixels.length, upload.bytesPerRow * upload.height)
             let drawn = try XCTUnwrap(CGContext(data: nil, width: source.width, height: source.height, bitsPerComponent: 8, bytesPerRow: source.width * 4,
                                                 space: LoomRasterSpace.sRGB, bitmapInfo: LoomBitmap.bgra))
             drawn.interpolationQuality = .none
             drawn.setBlendMode(.copy)
             drawn.draw(source, in: CGRect(x: 0, y: 0, width: source.width, height: source.height))
             let expected = [UInt8](try XCTUnwrap(drawn.makeImage()?.dataProvider?.data as Data?))
-            let pixels = [UInt8](upload.bgra)
+            let pixels = upload.bytes
             let rows = (0 ..< upload.height).flatMap { pixels[($0 * upload.bytesPerRow) ..< ($0 * upload.bytesPerRow + upload.width * 4)] }
             XCTAssertEqual(rows, expected)
         }
@@ -797,14 +801,14 @@ final class GPUIMirrorTests: XCTestCase {
         record()
         let upload = try XCTUnwrap(sink.uploads.first)
         XCTAssertEqual([upload.width, upload.height], [20, 20])
-        XCTAssertEqual(Array(upload.bgra.prefix(4)), [0, 0, 255, 255])
+        XCTAssertEqual(upload.bytes.prefix(4), [0, 0, 255, 255])
         record()
         XCTAssertEqual(sink.uploads.count, 0)
         layer.fill = CGColor(srgbRed: 0, green: 0, blue: 1, alpha: 1)
         layer.setNeedsDisplay()
         layer.displayIfNeeded()
         record()
-        XCTAssertEqual(sink.uploads.first.map { Array($0.bgra.prefix(4)) }, [255, 0, 0, 255])
+        XCTAssertEqual(sink.uploads.first?.bytes.prefix(4), [255, 0, 0, 255])
     }
 
     func testTypedTextIsNotStretchedWhenItsLayerGrows() throws {
@@ -835,10 +839,10 @@ final class GPUIMirrorTests: XCTestCase {
             for upload in sink.uploads { pictures[upload.resource] = upload }
             var ink = CGRect.null
             for image in sink.images {
-                let picture = try XCTUnwrap(pictures[image.resource])
+                let picture = try XCTUnwrap(pictures[image.resource]), bytes = picture.bytes
                 let x = image.rect.width / CGFloat(picture.width), y = image.rect.height / CGFloat(picture.height)
                 for row in 0 ..< picture.height {
-                    for column in 0 ..< picture.width where picture.bgra[picture.bgra.startIndex + row * picture.bytesPerRow + column * 4 + 3] > 40 {
+                    for column in 0 ..< picture.width where bytes[row * picture.bytesPerRow + column * 4 + 3] > 40 {
                         ink = ink.union(CGRect(x: image.rect.minX + CGFloat(column) * x, y: image.rect.minY + CGFloat(row) * y, width: x, height: y))
                     }
                 }
@@ -1533,27 +1537,29 @@ final class GPUIMirrorTests: XCTestCase {
         XCTAssertEqual(try opcodes(encoder.take()), [1, 15, 6, 65, 69, 70, 71, 72, 73, 74, 75, 16, 14, 2])
         XCTAssertEqual(encodedSizes(continuous: true), encodedSizes(continuous: false).map { $0 + 4 })
         let frame = mirror.frame(root: root, size: root.bounds.size, scale: 2, time: 1)
-        XCTAssertEqual(try opcodes(frame.data), [1, 13, 11, 9, 3, 5, 10, 12, 2])
+        XCTAssertEqual(try opcodes(frame.data), [1, 23, 11, 9, 3, 5, 10, 12, 2])
+        XCTAssertEqual(frame.pictures.map(\.length), [24])
     }
 
-    func testEncoderKeepsPixelsBetweenTheirRecords() throws {
+    func testEncoderHandsPicturesOverBesideTheirRecords() throws {
         let encoder = GPUIDisplayEncoder()
-        let second = Data((0 ..< 8).map { UInt8(200 + $0) })
-        for bytesPerRow in [8, 9] {
-            let first = Data((0 ..< bytesPerRow * 2).map { UInt8($0) })
+        let first = Data((0 ..< 18).map { UInt8($0) }) as NSData, second = Data((0 ..< 8).map { UInt8(200 + $0) }) as NSData
+        for _ in 0 ..< 2 {
             encoder.begin(sequence: 1, time: 2)
-            encoder.register(GPUIImageUpload(resource: .init(handle: 1), width: 2, height: 2, bytesPerRow: bytesPerRow, bgra: first))
-            encoder.register(GPUIImageUpload(resource: .init(handle: 2), width: 2, height: 1, bytesPerRow: 8, bgra: second))
+            encoder.register(GPUIImageUpload(resource: .init(handle: 1), width: 2, height: 2, bytesPerRow: 9, pixels: first))
+            encoder.register(GPUIImageUpload(resource: .init(handle: 2), width: 2, height: 1, bytesPerRow: 8, isOpaque: true, pixels: second))
             encoder.draw(.popClip)
             encoder.end()
-            let data = encoder.take()
-            XCTAssertEqual(try opcodes(data), [1, 13, 13, 8, 2])
-            let firstEnd = 68 + first.count
-            let secondStart = firstEnd + 36
-            XCTAssertEqual(data.count, secondStart + second.count + 8 + 8)
-            XCTAssertEqual(data.subdata(in: 68 ..< firstEnd), first)
-            XCTAssertEqual(data.subdata(in: secondStart ..< secondStart + second.count), second)
+            XCTAssertEqual(try opcodes(encoder.take()), [1, 23, 24, 8, 2])
+            let pictures = encoder.takePictures()
+            XCTAssertEqual(pictures.count, 2)
+            XCTAssertTrue(pictures.first === first && pictures.last === second)
+            XCTAssertTrue(encoder.takePictures().isEmpty)
         }
+        encoder.register(GPUIImageUpload(resource: .init(handle: 1), width: 2, height: 2, bytesPerRow: 9, pixels: first))
+        encoder.begin(sequence: 2, time: 2)
+        encoder.end()
+        XCTAssertTrue(encoder.takePictures().isEmpty)
     }
 
     func testLargeFramesShareAFewBufferSizes() {
@@ -1589,7 +1595,7 @@ final class GPUIMirrorTests: XCTestCase {
     private func opcodes(_ data: Data) throws -> [UInt32] {
         let bytes = [UInt8](data)
         func word(_ index: Int) -> UInt32 { (0 ..< 4).reduce(0) { $0 | UInt32(bytes[index + $1]) << (8 * UInt32($1)) } }
-        let fixed: [UInt32: Int] = [1: 32, 2: 8, 3: 72, 5: 76, 7: 40, 8: 8, 9: 12, 10: 8, 11: 32, 12: 8, 14: 24, 16: 24, 69: 76, 70: 28, 71: 8, 72: 16, 73: 8, 74: 8, 75: 8]
+        let fixed: [UInt32: Int] = [1: 32, 2: 8, 3: 72, 5: 76, 7: 40, 8: 8, 9: 12, 10: 8, 11: 32, 12: 8, 14: 24, 16: 24, 23: 36, 24: 36, 69: 76, 70: 28, 71: 8, 72: 16, 73: 8, 74: 8, 75: 8]
         var result: [UInt32] = []
         var index = 0
         while index < bytes.count {
@@ -1598,7 +1604,6 @@ final class GPUIMirrorTests: XCTestCase {
             if let expected = fixed[opcode] { XCTAssertEqual(length, expected, "opcode \(opcode)") }
             if opcode == 6 { XCTAssertEqual(length, 68 + 4 * Int(word(index + length - 16))) }
             if opcode == 15 { XCTAssertEqual(length, 28 + 28 * Int(word(index + 24))) }
-            if opcode == 13 { XCTAssertEqual(length, 36 + Int(word(index + 28) * word(index + 32))) }
             result.append(opcode)
             index += length
         }
