@@ -119,6 +119,29 @@ final class MotionParsingTests: XCTestCase {
         XCTAssertEqual(LoomCurve.parse(.double(0.75)).0, 0.75)
     }
 
+    func testNamedSpringsNextToADurationAndADelay() {
+        for preset in ["spring", "smooth", "bouncy", "snappy", "interactive"] {
+            guard let own = LoomCurve.parse(.string(preset)).1,
+                  case let .spring(mass, stiffness, damping, _) = own.kind else { return XCTFail(preset) }
+
+            let (duration, curve) = LoomCurve.parse(.record([
+                "duration": .double(0.4), "curve": .string(preset), "delay": .double(0.1),
+            ]))
+            XCTAssertEqual(duration, 0.4, preset)
+            XCTAssertEqual(curve?.kind, .spring(mass: mass, stiffness: stiffness, damping: damping, springDuration: own.duration), preset)
+            XCTAssertEqual(curve?.duration, 0.4, preset)
+            XCTAssertEqual(curve?.delay, 0.1, preset)
+            XCTAssertEqual(curve?.progress(at: 0.3) ?? 0, own.progress(at: own.duration / 2), accuracy: 1e-9, preset)
+
+            let (ownDuration, late) = LoomCurve.parse(.record(["curve": .string(preset), "delay": .double(0.2)]))
+            XCTAssertEqual(ownDuration, own.duration, preset)
+            XCTAssertEqual(late?.kind, own.kind, preset)
+            XCTAssertEqual(late?.delay, 0.2, preset)
+
+            XCTAssertEqual(LoomCurve.parse(.record(["duration": .int(0), "curve": .string(preset)])).0, 0, preset)
+        }
+    }
+
     func testKeyframesParseTracksAliasesCurvesAndBounds() {
         XCTAssertNil(LoomKeyframes.parse(.int(1)))
         XCTAssertNil(LoomKeyframes.parse(.record(["opacity": .list([.double(1)])])))
