@@ -1,6 +1,6 @@
 import CLoomHost
 import Foundation
-import LoomCompiler
+@_spi(LoomDesktop) import LoomCompiler
 import LoomCore
 import LoomCoreAnimation
 #if os(Linux) || os(Windows)
@@ -174,7 +174,7 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
 
     static func compile(_ url: URL, prelude: Prelude, source text: String? = nil, registry: LoomLibraries? = nil) throws -> Document {
         let source = try text ?? String(contentsOf: url, encoding: .utf8)
-        let file = url.standardizedFileURL.resolvingSymlinksInPath()
+        let file = LoomScreenBuild.sourceFile(url)
         let folder = file.deletingLastPathComponent()
         return try LoomCompiler.compile(source, prelude: prelude.text.isEmpty ? nil : prelude.text, libraries: registry ?? prelude.libraries,
                                         resources: LoomSVG.fileResolver(base: folder), modules: LoomScreenBuild.moduleFiles(root: LoomScreenBuild.moduleRoot(from: folder)), sourceID: file.path)
@@ -194,7 +194,7 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         do {
             document = try fixture?.document ?? Self.compile(screenURL, prelude: prelude)
         } catch let error as CompileError {
-            throw Failure("\(error.file ?? screenURL.standardizedFileURL.resolvingSymlinksInPath().path):\(error.line):\(error.column): \(error.message)")
+            throw Failure("\(error.file ?? LoomScreenBuild.sourceFile(screenURL).path):\(error.line):\(error.column): \(error.message)")
         }
         clock = Clock()
         tooltips = Tooltips(clock)

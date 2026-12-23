@@ -35,8 +35,10 @@ public enum LoomScreenBuild {
         return root
     }
 
+    @_spi(LoomDesktop) public static func sourceFile(_ url: URL, followingLinks: Bool = true) -> URL { followingLinks ? url.resolvedFile : url.standardizedFile }
+
     public static func moduleFiles(root: URL) -> LoomModuleResolver {
-        let root = root.standardizedFileURL.resolvingSymlinksInPath()
+        let root = root.resolvedFile
         let components = root.pathComponents
         func contains(_ file: URL) -> Bool {
             let path = file.pathComponents
@@ -45,13 +47,13 @@ public enum LoomScreenBuild {
         return { path, importer in
             let base: URL
             if let importer {
-                let source = URL(fileURLWithPath: importer).standardizedFileURL
+                let source = URL(fileURLWithPath: importer).standardizedFile
                 guard contains(source) else { throw Failure(description: "module importer leaves the source directory") }
                 base = source.deletingLastPathComponent()
             } else {
                 base = root
             }
-            let file = base.appendingPathComponent(path).standardizedFileURL.resolvingSymlinksInPath()
+            let file = base.appendingPathComponent(path).resolvedFile
             guard contains(file) else { throw Failure(description: "module path leaves the source directory") }
             let info = try file.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
             guard info.isRegularFile == true, let size = info.fileSize, size <= 1_048_576 else {
@@ -79,7 +81,7 @@ public enum LoomScreenBuild {
     }
 
     public static func identity(tool: URL, prelude: String?) -> String {
-        let path = tool.standardizedFileURL.resolvingSymlinksInPath().path
+        let path = tool.resolvedFile.path
         let attributes = try? FileManager.default.attributesOfItem(atPath: path)
         let size = (attributes?[.size] as? NSNumber)?.int64Value ?? -1
         let modified = (attributes?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
@@ -98,7 +100,7 @@ public enum LoomScreenBuild {
         } catch {
             throw Failure(description: "\(file.path): error: \(error.localizedDescription)")
         }
-        let input = file.standardizedFileURL.resolvingSymlinksInPath()
+        let input = file.resolvedFile
         let base = input.deletingLastPathComponent()
         let files = moduleFiles(root: moduleRoot(from: base))
         let svg = LoomSVG.fileResolver(base: base)
@@ -260,7 +262,7 @@ public enum LoomScreenBuild {
             let recordURL = cache.appendingPathComponent(id + ".inputs", isDirectory: false)
             let binaryURL = cache.appendingPathComponent(id + ".loomb", isDirectory: false)
             if let data = try? Data(contentsOf: recordURL), let record = try? JSONDecoder().decode(Record.self, from: data),
-               record.inputs.first?.path == file.standardizedFileURL.resolvingSymlinksInPath().path,
+               record.inputs.first?.path == file.resolvedFile.path,
                validator.matches(record) {
                 if record.module { continue }
                 if let binary = try? Data(contentsOf: binaryURL) {

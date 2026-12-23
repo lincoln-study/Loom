@@ -171,7 +171,7 @@ public struct LoomPortableCommandLine {
         }
 
         let inputArgument = args[1]
-        let input = resolvePath(inputArgument, relativeTo: currentDirectory).standardizedFileURL.resolvingSymlinksInPath()
+        let input = resolvePath(inputArgument, relativeTo: currentDirectory).resolvedFile
         var warningsOutput = ""
         do {
             let source = try String(contentsOf: input, encoding: .utf8)
@@ -360,7 +360,7 @@ public struct LoomPortableCommandLine {
             profile = updated
         }
         let libraries = try parsed.libraries.map { try LoomLibraryManifest.load(resolvePath($0, relativeTo: currentDirectory)) }
-        let root = parsed.values["--repo"].map { resolvePath($0, relativeTo: currentDirectory).standardizedFileURL }
+        let root = parsed.values["--repo"].map { resolvePath($0, relativeTo: currentDirectory).standardizedFile }
             ?? profile.tooling.repositoryRoot(from: currentDirectory, levels: 8)
         return ResolvedEnvironment(profile: profile, libraries: libraries, trust: trust, root: root)
     }
@@ -470,8 +470,8 @@ public struct LoomPortableCommandLine {
             guard let color = Int(parsed.values["--color"] ?? "0"), color >= 0 else {
                 throw LoomToolError("--color takes a nonnegative integer")
             }
-            let before = resolvePath(parsed.positionals[0], relativeTo: currentDirectory).standardizedFileURL
-            let after = resolvePath(parsed.positionals[1], relativeTo: currentDirectory).standardizedFileURL
+            let before = resolvePath(parsed.positionals[0], relativeTo: currentDirectory).standardizedFile
+            let after = resolvePath(parsed.positionals[1], relativeTo: currentDirectory).standardizedFile
             let changes = try LoomPortableDiff.compare(before: before, after: after, points: points, color: color)
             if wantsJSON {
                 return Result(exitCode: 0, stdout: jsonString(["ok": true, "changes": changes]) + "\n")
@@ -532,7 +532,7 @@ public struct LoomPortableCommandLine {
             let env = try resolveEnvironment(parsed, host: host, currentDirectory: currentDirectory)
             let file = try LoomPortableCheck.resolveScreen(parsed.positionals[0], root: env.root, currentDirectory: currentDirectory)
             let edits = try JSONDecoder().decode([[String: String]].self, from: Data(parsed.positionals[1].utf8))
-            let output = parsed.values["--output"].map { resolvePath($0, relativeTo: currentDirectory).standardizedFileURL }
+            let output = parsed.values["--output"].map { resolvePath($0, relativeTo: currentDirectory).standardizedFile }
             let edited = try LoomPortableAST.edit(
                 file: file,
                 edits: edits,
