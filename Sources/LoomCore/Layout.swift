@@ -2175,7 +2175,10 @@ public final class LayoutEngine {
             if place {
                 for (k, c) in slice.enumerated() {
                     let x = CGFloat(k) * (colW + spacing)
-                    self.place(c, CGRect(x: origin.x + x, y: origin.y + y, width: colW, height: rowHeight))
+                    let own = size(c, proposal), style = c.storedStyle
+                    let w = style.width == nil && style.widthPercent == nil ? colW : min(own.width, colW)
+                    let h = style.height == nil && style.heightPercent == nil ? rowHeight : own.height
+                    self.place(c, CGRect(x: origin.x + x, y: origin.y + y, width: w, height: h))
                 }
             }
             y += rowHeight + spacing
