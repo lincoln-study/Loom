@@ -938,6 +938,7 @@ final class Painter {
         let s = e.style, name = face.name
         let tint = face.tint ?? (images.takesInk(name) && !s.originalColors ? palette.ink(e.effectiveForeground, "accent") : nil)
         guard !name.isEmpty, rect.width > 0, rect.height > 0 else { return }
+        let rect = s.checkmark.isEmpty ? rect : images.size(name).map { Self.placed($0, in: rect, mode: "center") } ?? rect
         draw(name, c, rect, radii, mode: s.contentMode, current: palette.ink(e.effectiveForeground, "text"), tint: tint, blur: blur ?? look(e).blur)
     }
 

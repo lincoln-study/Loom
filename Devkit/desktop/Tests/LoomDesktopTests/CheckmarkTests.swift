@@ -111,13 +111,16 @@ final class CheckmarkTests: XCTestCase {
 
         func shot(_ view: String) throws -> Data {
             let page = folder.appendingPathComponent("page.loom"), file = folder.appendingPathComponent("shot.png")
-            try Data("ZStack { \(view).frame(width: 24, height: 24) }".utf8).write(to: page)
+            try Data("ZStack { \(view) }".utf8).write(to: page)
             let options = try Options([page.path, "--icons", folder.path, "--size", "40,40", "--shot", file.path])
             XCTAssertTrue(try Desktop.run(Screen(options), options))
             return try Data(contentsOf: file)
         }
-        let plain = try shot("Image(\"box\")")
-        XCTAssertEqual(try shot("\(Self.box).selected(false)"), plain)
-        XCTAssertNotEqual(try shot("\(Self.box).selected(true)"), plain)
+        let room = ".frame(width: 24, height: 20)", plain = try shot("Image(\"box\")" + room)
+        XCTAssertEqual(try shot("\(Self.box).selected(false)" + room), plain)
+        XCTAssertNotEqual(try shot("\(Self.box).selected(true)" + room), plain)
+        let pair = try shot("Image(\"box\") Image(\"tick\")")
+        XCTAssertEqual(try shot("\(Self.box).selected(true)"), pair)
+        XCTAssertEqual(try shot("\(Self.box).selected(true).frame(width: 36, height: 36)"), pair)
     }
 }
