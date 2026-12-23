@@ -31,6 +31,26 @@ final class StringOutputLimitTests: XCTestCase {
         XCTAssertEqual(runtime.value(of: "output"), .string(""))
     }
 
+    func testPluralChoosesTheFormByTheAbsoluteCount() throws {
+        let doc = try LoomCompiler.compile("""
+        state output = nil
+        on two(n) { output = plural(n, "# degree", "# degrees") }
+        on three(n) { output = plural(n, "# one", "# few", "# many") }
+        Text("")
+        """)
+        let runtime = LoomRuntime(document: doc)
+        func form(_ name: String, _ count: Int) -> Value? {
+            XCTAssertTrue(runtime.handle(name, [.int(count)]))
+            return runtime.value(of: "output")
+        }
+        XCTAssertEqual(form("two", 1), .string("1 degree"))
+        XCTAssertEqual(form("two", -1), .string("-1 degree"))
+        XCTAssertEqual(form("two", -2), .string("-2 degrees"))
+        XCTAssertEqual(form("two", 0), .string("0 degrees"))
+        XCTAssertEqual(form("three", -1), .string("-1 one"))
+        XCTAssertEqual(form("three", -3), .string("-3 few"))
+    }
+
     func testPluralUsesRenderedCountLength() throws {
         let runtime = try runtime()
         let full = String(repeating: "x", count: VM.stringLimit - 2)
