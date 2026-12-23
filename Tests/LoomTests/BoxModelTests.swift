@@ -440,6 +440,26 @@ final class BoxModelTests: XCTestCase {
         XCTAssertEqual(find(root, "raised").frame.size, CGSize(width: 100, height: 50))
     }
 
+    func testAspectHeightOfAShapeFollowsItsWidthInABoundedParent() throws {
+        let root = try layout("""
+        VStack(spacing: 0, alignment: .leading) {
+            Rect().fillWidth().aspect(2).frame(maxHeight: 300).id("limited")
+            HStack(spacing: 0, alignment: .top) {
+                Rect().fillWidth().aspect(2).id("cover")
+                Rect().frame(width: 40, height: 300)
+            }
+            ZStack(alignment: .topLeading) {
+                Rect().fillWidth().aspect(4).id("layer")
+                Rect().fillWidth().fillHeight().aspect(4).id("filling")
+            }.frame(height: 200)
+        }
+        """, CGSize(width: 400, height: CGFloat.infinity))
+        XCTAssertEqual(find(root, "limited").frame.size, CGSize(width: 400, height: 200))
+        XCTAssertEqual(find(root, "cover").frame.size, CGSize(width: 360, height: 180))
+        XCTAssertEqual(find(root, "layer").frame.size, CGSize(width: 400, height: 100))
+        XCTAssertEqual(find(root, "filling").frame.size, CGSize(width: 400, height: 200))
+    }
+
     func testBoxPropertiesCompile() throws {
         let doc = try LoomCompiler.compile("""
         VStack {
