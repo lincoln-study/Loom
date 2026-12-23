@@ -98,4 +98,42 @@ final class MovingMaskTests: XCTestCase {
             XCTAssertEqual(try drawn(".mask(path: \"\(narrow)\")", wipe, shape: shape), try drawn(".mask(path: \"\(wide)\")", shape: shape))
         }
     }
+
+    private func revealed(_ text: String, _ count: Int, _ modifiers: String = "") throws -> (bands: [CGRect]?, text: Typesetter.Placed, size: CGSize) {
+        let stage = try Stage("VStack { Text(\"\(text)\").font(24)\(modifiers) }")
+        _ = stage.frame(at: 0)
+        let element = try XCTUnwrap(stage.session.runtime.root.children.first), placed = stage.painter.type.placed(element)
+        return (placed.bands(TextReveal(from: 0, to: Double(count), progress: 1), at: .zero, in: element.frame.size), placed, element.frame.size)
+    }
+
+    func testARevealEndsAtTheLeadingEdgeOfTheNextLetter() throws {
+        let line = try revealed("Hello world", 6), edge = CGFloat(line.text.block.x(0, 6))
+        XCTAssertEqual(line.bands?.filter { !$0.isEmpty }, [CGRect(x: 0, y: 0, width: edge, height: line.size.height)])
+        XCTAssertEqual(try revealed("Hello world", 0).bands?.filter { !$0.isEmpty }, [])
+        XCTAssertNil(try revealed("Hello world", 11).bands)
+        XCTAssertEqual(try revealed("a\u{1F44D}\u{1F3FD}b", 2).bands, try revealed("a\u{1F44D}\u{1F3FD}b", 1).bands)
+        XCTAssertNotEqual(try revealed("a\u{1F44D}\u{1F3FD}b", 5).bands, try revealed("a\u{1F44D}\u{1F3FD}b", 1).bands)
+
+        let first = try XCTUnwrap(revealed("A quiet dawn\\nThe train leaves", 13, ".lineLimit(0)").bands), second = try revealed("A quiet dawn\\nThe train leaves", 14, ".lineLimit(0)")
+        XCTAssertEqual(first.filter { !$0.isEmpty }.count, 1)
+        XCTAssertEqual(first[0].width, second.size.width)
+        XCTAssertLessThan(first[0].height, second.size.height)
+        XCTAssertEqual(second.bands?.first, first[0])
+        XCTAssertEqual(second.bands?.last, CGRect(x: 0, y: first[0].maxY, width: CGFloat(second.text.block.x(1, 14)), height: second.size.height - first[0].maxY))
+
+        let hebrew = try revealed("\u{5E9}\u{5DC}\u{5D5}\u{5DD}", 1), letter = try XCTUnwrap(hebrew.bands?.last)
+        XCTAssertGreaterThan(letter.minX, hebrew.size.width / 2)
+        XCTAssertEqual(letter.maxX, hebrew.text.rects(0..<8)[0].maxX, accuracy: 0.01)
+    }
+
+    func testARevealClipsTheTextAndItsBackground() throws {
+        func drawn(_ frames: String) throws -> Data { try shot("ZStack { Text(\"Hello world\").font(24).padding(10).background(\"#ffff00\")\(frames) }.frame(width: 200, height: 100)", at: 0) }
+        func reveal(_ progress: Double) -> String { ".keyframes(reveal: [0, 11], duration: 1).scrub(by: \(progress))" }
+        let whole = try drawn(""), empty = try drawn(".hidden(true)"), half = try drawn(reveal(0.5))
+        XCTAssertEqual(try drawn(reveal(0)), empty)
+        XCTAssertEqual(try drawn(reveal(1)), whole)
+        XCTAssertNotEqual(half, whole)
+        XCTAssertNotEqual(half, empty)
+        XCTAssertNotEqual(half, try drawn(reveal(0.7)))
+    }
 }

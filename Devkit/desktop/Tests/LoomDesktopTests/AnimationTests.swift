@@ -136,6 +136,27 @@ final class AnimationTests: XCTestCase {
         XCTAssertEqual(try late.paint(5.5).look.pathMask?.trim, StrokeTrim(start: 0, end: 0.5))
     }
 
+    func testARevealStepsThroughTheLettersAndStaysAtTheLast() throws {
+        let stage = try Stage(#"state n = 5"# + "\n" + #"Text("Hello world").keyframes(reveal: [0, n], duration: 1, curve: "easeIn").id("box")"#)
+        XCTAssertNotNil(try stage.paint(2).wake)
+        XCTAssertEqual(try stage.paint(2.5).look.reveal?.count(of: 11), 3)
+        for time in [3.1, 4, 5] {
+            let ended = try stage.paint(time)
+            XCTAssertEqual(ended.look.reveal?.count(of: 11), 5)
+            XCTAssertNil(ended.wake)
+        }
+        XCTAssertNotNil(try stage.paint(6, ["n": 11]).wake)
+        XCTAssertEqual(try stage.paint(6.5).look.reveal?.count(of: 11), 6)
+        XCTAssertNil(try Stage(#"Text("Hello").mask("circle").keyframes(reveal: [0, 5], duration: 1).id("box")"#).paint(2).look.reveal)
+
+        func counts(_ from: Double, _ to: Double, _ total: Int, steps: Int) -> [Int] {
+            (0..<steps).map { TextReveal(from: from, to: to, progress: (Double($0) + 0.5) / Double(steps)).count(of: total) }
+        }
+        XCTAssertEqual(counts(0, 4, 10, steps: 5), [0, 1, 2, 3, 4])
+        XCTAssertEqual(counts(12, 7.6, 10, steps: 3), [10, 9, 8])
+        XCTAssertEqual(counts(0, 2000, 1000, steps: 335).suffix(3), [996, 999, 1000])
+    }
+
     func testSizeKeyframesKeepTheLeadingEdgeOrExplicitAnchor() throws {
         for (anchor, dx, dy) in [("", 0.0, 0.0), (".anchor(.bottomTrailing)", 20.0, 10.0), (".anchor(.center)", 10.0, 5.0)] {
             let stage = try Stage("ZStack(alignment: .topLeading) { Rect().frame(width: 80, height: 40)" + anchor + #".keyframes(width: [80, 40], height: [40, 20], duration: 1, curve: "linear").id("box") }.fillWidth().fillHeight()"#)

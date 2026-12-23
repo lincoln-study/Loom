@@ -539,9 +539,11 @@ final class Painter {
                 for shade in shades.reversed() where shade.finish(e, in: self) { again(1.0 / 60) }
             }
         }
-        if let mask = shown?.revealMask {
-            mask.draw(c, visible: visible) { clipped, region in
-                paint(e, look, shown, clipped, bounds, radii, resting: resting, region)
+        if let masks = keyframeMasks(e, shown, bounds) {
+            for mask in masks {
+                mask.draw(c, visible: visible) { clipped, region in
+                    paint(e, look, shown, clipped, bounds, radii, resting: resting, region)
+                }
             }
             return
         }
@@ -776,7 +778,7 @@ final class Painter {
         let rest = Animations.Rest(frame: e.frame, stamp: e.styleStamp, palette: type.generation, pressed: pressLook === e, hovered: hoverColored === e)
         if animations.rests(e, rest) { return nil }
         let shown = shown(e)
-        guard shown.running || e.style.scrub != nil || shown.look.revealMask != nil else {
+        guard shown.running || e.style.scrub != nil || shown.look.isCut else {
             animations.settle(e, rest)
             return nil
         }
@@ -819,7 +821,7 @@ final class Painter {
         }
     }
 
-    private func contentBounds(_ e: Element, _ bounds: CGRect) -> CGRect {
+    func contentBounds(_ e: Element, _ bounds: CGRect) -> CGRect {
         if Self.stretches(e) { return bounds }
         switch e.kind {
         case .text:

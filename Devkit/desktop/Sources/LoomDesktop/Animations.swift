@@ -194,10 +194,13 @@ struct Shown {
     var blur: Double?
     var shadowOpacity: Double?
     var revealMask: KeyframeMask?
+    var reveal: TextReveal?
     var pathFrame: PathFrame?
     var pathStroke: StrokeTrim?
     var dashPhase: Double?
     var pathMask: PathMaskFrame?
+
+    var isCut: Bool { revealMask != nil || reveal != nil }
 }
 
 @dynamicMemberLookup
@@ -400,15 +403,24 @@ private struct PathTrack {
 private extension LoomKeyframes {
     var movesShape: Bool { lists["path"] != nil || values.keys.contains(where: Self.shapeTracks.contains) }
 
+    func reveal(_ e: Element, at progress: Double) -> TextReveal? {
+        guard e.kind == .text, ElementMask.isAbsent(e), let counts = values["reveal"], let from = counts.first, let to = counts.last else { return nil }
+        return TextReveal(from: from, to: to, progress: progress)
+    }
+
     func hold(_ e: Element, _ look: inout Shown) {
-        guard ElementMask.isAbsent(e), values.keys.contains(where: Self.maskTracks.contains) else { return }
-        look.revealMask = KeyframeMask(LoomKeyframeMaskPlan(self, bounds: CGRect(origin: .zero, size: look.frame.size)))
+        if ElementMask.isAbsent(e), values.keys.contains(where: Self.maskTracks.contains) {
+            look.revealMask = KeyframeMask(LoomKeyframeMaskPlan(self, bounds: CGRect(origin: .zero, size: look.frame.size)))
+        } else {
+            look.reveal = reveal(e, at: 1)
+        }
     }
 }
 
 private struct DesktopKeyframes {
     let hasMask: Bool
     let movesMask: Bool
+    let reveals: Bool
     let path: PathTrack?
     let source: LoomKeyframes
     let clock: LoomKeyframeClock
@@ -420,6 +432,7 @@ private struct DesktopKeyframes {
 
     init(_ k: LoomKeyframes, for element: Element, at now: Double, on clock: (Double) -> Double) {
         movesMask = ElementMask.isPath(element) && k.movesShape
+        reveals = element.kind == .text && k.values["reveal"] != nil
         let hasShape = movesMask || !element.style.pathData.isEmpty
         path = hasShape ? PathTrack(k) : nil
         gradientColors = GradientTrack<ColorRef?>(k, name: "gradientColors") { list in
@@ -471,7 +484,7 @@ private struct DesktopKeyframes {
     func apply(_ e: Element, to look: inout Shown, palette: Palette, at now: Double) -> Bool {
         let scrub = e.style.scrub.map { Double($0) }
         guard let u = scrub ?? clock.progress(at: now) else {
-            if hasMask { source.hold(e, &look) }
+            if hasMask || reveals { source.hold(e, &look) }
             return false
         }
         if gradientColors != nil || gradientStops != nil || gradientAngle != nil,
@@ -486,9 +499,9 @@ private struct DesktopKeyframes {
             }
             look.gradientStops = gradientStops?.sample(u, count: max(2, count)) { a, b, t in a + (b - a) * t }
         }
-        let shape = path?.sample(u)
+        let shape = path?.sample(u), reveal = reveals ? source.reveal(e, at: u) : nil
         if let shape, !movesMask { look.pathFrame = shape }
-        guard shape != nil || fill != nil || !tracks.isEmpty || look.gradientColors != nil || look.gradientStops != nil || look.gradientAngle != nil else { return false }
+        guard shape != nil || fill != nil || reveal != nil || !tracks.isEmpty || look.gradientColors != nil || look.gradientStops != nil || look.gradientAngle != nil else { return false }
         func sample(_ name: String) -> Double? {
             guard let value = tracks[name]?.value(at: u), value.isFinite else { return nil }
             return value
@@ -523,6 +536,8 @@ private struct DesktopKeyframes {
             let y = (Double(look.frame.height) - height) / 2 + (sample("maskY") ?? 0)
             let radius = min(width / 2, height / 2, max(0, sample("maskRadius") ?? 0))
             look.revealMask = KeyframeMask(rect: CGRect(x: x, y: y, width: width, height: height), radius: radius, inverted: source.maskInverted)
+        } else {
+            look.reveal = reveal
         }
         if let value = sample("cornerRadius") { look.radii = Radii(max(0, value)) }
         if let ink = fill?.ink(at: u, palette: palette) {
