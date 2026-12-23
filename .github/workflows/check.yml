@@ -1,0 +1,109 @@
+name: LoomDesktop on a Mac
+on:
+  push:
+    branches: [check-desk-one]
+permissions:
+  contents: read
+concurrency:
+  group: check-desk-one
+  cancel-in-progress: true
+jobs:
+  desktop:
+    name: desktop one
+    runs-on: macos-26-intel
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - run: sudo xcode-select --switch /Applications/Xcode_26.2.app
+      - uses: swift-actions/setup-swift@v3
+        with: { swift-version: '6.2.3' }
+      - name: Metal compiler
+        run: xcrun -sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
+      - name: Script
+        run: |
+          cat > $RUNNER_TEMP/one.sh <<'SCRIPT'
+          set -u
+          name=$1 ref=$2
+          out=$RUNNER_TEMP/$name; mkdir -p "$out"
+          say() { echo "$(date -u +%H:%M:%S) $*" | tee -a "$out/summary.txt"; }
+          git checkout -qf "$ref" || exit 1
+          say "$(git log -1 --format='%h %s')"
+          export CARGO_TARGET_DIR=$RUNNER_TEMP/target CARGO_TERM_COLOR=never
+          (cd Devkit/gpui && cargo rustc --release --locked --lib --crate-type cdylib --features capture -- -C "link-arg=-Wl,-install_name,@rpath/libloom_gpui.dylib" > "$out/cargo.txt" 2>&1) &
+          rust=$!
+          (cd Devkit/desktop && LOOM_HOST_LIBRARY=$CARGO_TARGET_DIR/release swift build --target LoomDesktop -Xswiftc -Xfrontend -Xswiftc -disable-round-trip-debug-types > "$out/swift.txt" 2>&1); say "LoomDesktop compiled: $?"
+          wait $rust; say "library: $?"
+          ls -l "$CARGO_TARGET_DIR/release/libloom_gpui.dylib" || { grep -E "^error" -A6 "$out/cargo.txt" | head -60; exit 1; }
+          export LOOM_HOST_LIBRARY=$CARGO_TARGET_DIR/release
+          cd Devkit/desktop
+          swift build --build-tests -Xswiftc -Xfrontend -Xswiftc -disable-round-trip-debug-types > "$out/tests.txt" 2>&1 || { say "BUILD failed"; grep -E "error:" "$out/tests.txt" | sort -u | head -40 | tee -a "$out/summary.txt"; exit 1; }
+          say "tests built"
+          python3 - "$out" <<'PY'
+          import re, subprocess, sys
+          out = sys.argv[1]
+          passed, failed, crashed, begun = set(), {}, [], set()
+          skip = []
+          for turn in range(12):
+              try:
+                  p = subprocess.run(["swift", "test", "--skip-build", "--filter", "^(LoomDesktopTests|SurfaceLifecycleTests|WindowsClipboardTests)\\."] + [a for s in skip for a in ("--skip", s)], capture_output=True, timeout=900)
+                  text, code = (p.stdout + b"\n" + p.stderr).decode("utf-8", "replace"), p.returncode
+              except subprocess.TimeoutExpired as e:
+                  text, code = ((e.stdout or b"") + b"\n" + (e.stderr or b"")).decode("utf-8", "replace"), "timeout"
+              open(f"{out}/run.{turn}.txt", "w").write(text)
+              passed |= set(re.findall(r"Test Case '-\[([^\]]+)\]' passed", text))
+              for m in re.finditer(r"([\w+]+\.swift:\d+): error: -\[([\w.]+ \w+)\] : (.{0,200})", text): failed.setdefault(m[2], f"{m[1]} {m[3]}")
+              if code in (0, 1) and "unexpected signal" not in text: break
+              last = re.findall(r"Test Case '-\[([\w.]+) (\w+)\]' started", text)
+              if not last: break
+              crashed.append(" ".join(last[-1]))
+              skip = sorted({c for c, _ in last[:-1]} - {last[-1][0]} | {"/".join(last[-1])} | set(skip))
+          lines = [f"passed {len(passed)} failed {len(failed)} crashed {len(crashed)}"] + [f"FAILED {n} | {failed[n]}" for n in sorted(failed)] + [f"CRASHED {c}" for c in crashed]
+          open(f"{out}/summary.txt", "a").write("\n".join(lines) + "\n")
+          print("\n".join(lines))
+          PY
+          say "DONE"
+          SCRIPT
+      - name: main
+        if: always()
+        continue-on-error: true
+        run: bash $RUNNER_TEMP/one.sh main fc8e860eae90783f78b895e35fbde7916736d8e7
+      - name: Result of main
+        if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: main, path: '${{ runner.temp }}/main' }
+      - name: painter
+        if: always()
+        continue-on-error: true
+        run: bash $RUNNER_TEMP/one.sh painter 634c5034ea6e32155bdd5d4b6342e5da8bfc547f
+      - name: Result of painter
+        if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: painter, path: '${{ runner.temp }}/painter' }
+      - name: r2
+        if: always()
+        continue-on-error: true
+        run: bash $RUNNER_TEMP/one.sh r2 1475e067b56829918521ab83ae077aaba7f11009
+      - name: Result of r2
+        if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: r2, path: '${{ runner.temp }}/r2' }
+      - name: b2
+        if: always()
+        continue-on-error: true
+        run: bash $RUNNER_TEMP/one.sh b2 5b21fec19635a3145b2df13cfc877798b3ecaca1
+      - name: Result of b2
+        if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: b2, path: '${{ runner.temp }}/b2' }
+      - name: p2
+        if: always()
+        continue-on-error: true
+        run: bash $RUNNER_TEMP/one.sh p2 876ad3fb9631e7a6fddec05df8366c84772efc74
+      - name: Result of p2
+        if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: p2, path: '${{ runner.temp }}/p2' }
