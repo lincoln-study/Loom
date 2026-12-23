@@ -681,6 +681,8 @@ public extension LoomScreenHost {
     }
 }
 
+extension LoomController: NavigationScreenEvents {}
+
 extension LoomScreenHost: LoomSplitPane {
     public var splitPaneSlot: LoomSplitSlot {
         if let slot = splitSlot, slot.view === view { return slot }
@@ -1092,11 +1094,8 @@ open class LoomNavigationHost: LoomScreenHost {
         }
         previous.hostedTransition?(controller, style, true)
         controller.hostedTransition?(previous, style, false)
-        if previous === controller {
-            previous.viewWillDisappear(false)
-            previous.viewDidDisappear(false)
-            controller.viewWillAppear(false)
-            controller.viewDidAppear(false)
+        let change = NavigationScreenChange(previous: previous, next: controller, transition: transition)
+        if change.showAgain() {
             _ = controller.becomeFirstResponder()
             navigation.locked = false
             return
@@ -1112,10 +1111,7 @@ open class LoomNavigationHost: LoomScreenHost {
         let lock = animated ? controller.hostedTransitionLock : nil
         lock?(true)
         if !animated { CATransaction.begin() }
-        previous.viewWillDisappear(animated)
-        if !animated { outgoing?.view.removeFromSuperview() }
-        if transition.removesPrevious { navigation.remove(previous) }
-        if animated { controller.viewWillAppear(true) }
+        change.leave(takeOut: { outgoing?.view.removeFromSuperview() }, removeFromStack: { navigation.remove(previous) })
         navigation.display(controller, page: incoming, replacing: animated ? outgoing : nil,
             push: style == .push, geometry: stageGeometry, duration: ContainerLayout.metric("motion"), interactiveX: popInteractiveInset,
             updateHeaders: { [weak self] in
@@ -1123,16 +1119,15 @@ open class LoomNavigationHost: LoomScreenHost {
                 self.containerView.raiseHeaders(self.loomHeaders)
             }, departed: { [weak self, weak outgoing = outgoing?.view] in
                 guard let self else { return }
-                if !animated { controller.viewWillAppear(false) }
-                switch NavigationDeparture(isInStack: self.stack.contains(where: { $0 === previous }), animated: animated, keepLeft: keepLeft,
-                                           previousKeepLeft: previous.stake.keepLeft) {
-                case .release: self.discardContainer(for: previous)
-                case .detach:
-                    outgoing?.layer?.opacity = 1
-                    outgoing?.removeFromSuperview()
-                case .stay: return
-                }
-                previous.viewDidDisappear(animated)
+                change.finish(
+                    NavigationDeparture(isInStack: self.stack.contains(where: { $0 === previous }), animated: animated, keepLeft: keepLeft,
+                                        previousKeepLeft: previous.stake.keepLeft),
+                    release: { self.discardContainer(for: previous) },
+                    detach: {
+                        outgoing?.layer?.opacity = 1
+                        outgoing?.removeFromSuperview()
+                    }
+                )
             }, arrived: { [weak self, weak incoming = incoming.view] in
                 guard let self else { return }
                 controller.viewDidAppear(animated)
