@@ -1,0 +1,196 @@
+name: Check
+on:
+  push:
+    branches: [check-win-loomfix]
+permissions:
+  contents: read
+concurrency:
+  group: check-win-loomfix
+  cancel-in-progress: true
+jobs:
+  check:
+    runs-on: windows-2022
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false && git config --global core.longpaths true
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: compnerd/gha-setup-swift@main
+        with:
+          swift-version: swift-6.2.3-release
+          swift-build: 6.2.3-RELEASE
+      - name: Command
+        run: |
+          mkdir -p /c/proof
+          base64 -d > /c/proof/reveal.c <<'EOF'
+          I2RlZmluZSBXSU4zMl9MRUFOX0FORF9NRUFOCiNkZWZpbmUgX0NSVF9TRUNVUkVfTk9fV0FSTklO
+          R1MKI2luY2x1ZGUgPHdpbmRvd3MuaD4KI2luY2x1ZGUgPG9iamJhc2UuaD4KI2luY2x1ZGUgPHN0
+          ZGJvb2wuaD4KI2luY2x1ZGUgPHN0ZGlvLmg+CiNpbmNsdWRlIDx3Y2hhci5oPgoKdHlwZWRlZiBi
+          b29sICgqUmV2ZWFsKShjb25zdCBjaGFyICpmb2xkZXIsIGNvbnN0IGNoYXIgKnBhdGhzKTsKCmlu
+          dCB3bWFpbihpbnQgY291bnQsIHdjaGFyX3QgKip2YWx1ZXMpIHsKICAgIHN0YXRpYyB3Y2hhcl90
+          IGpvaW5lZFs0MDAwMF07CiAgICBzdGF0aWMgY2hhciBmb2xkZXJbMTIwMDAwXSwgcGF0aHNbMTIw
+          MDAwXTsKICAgIEFDVENUWFcgY29udGV4dCA9IHsuY2JTaXplID0gc2l6ZW9mKGNvbnRleHQpLCAu
+          bHBTb3VyY2UgPSBMIkM6XFxwcm9vZlxcTG9vbURlc2t0b3AuZXhlLm1hbmlmZXN0In07CiAgICBV
+          TE9OR19QVFIgY29va2llID0gMDsKICAgIEhBTkRMRSBjb250cm9scyA9IENyZWF0ZUFjdEN0eFco
+          JmNvbnRleHQpOwogICAgaWYgKGNvbnRyb2xzID09IElOVkFMSURfSEFORExFX1ZBTFVFIHx8ICFB
+          Y3RpdmF0ZUFjdEN0eChjb250cm9scywgJmNvb2tpZSkpIHByaW50Zigibm8gbWFuaWZlc3QsIGVy
+          cm9yICVsdTsgIiwgR2V0TGFzdEVycm9yKCkpOwogICAgSE1PRFVMRSBsaWJyYXJ5ID0gTG9hZExp
+          YnJhcnlFeFcodmFsdWVzWzFdLCBOVUxMLCBMT0FEX1dJVEhfQUxURVJFRF9TRUFSQ0hfUEFUSCk7
+          CiAgICBSZXZlYWwgcmV2ZWFsID0gbGlicmFyeSA/IChSZXZlYWwpKHZvaWQgKilHZXRQcm9jQWRk
+          cmVzcyhsaWJyYXJ5LCAibG9vbV93b3Jrc3BhY2VfcmV2ZWFsIikgOiBOVUxMOwogICAgaWYgKHJl
+          dmVhbCA9PSBOVUxMKSB7CiAgICAgICAgcHJpbnRmKCJubyBsaWJyYXJ5LCBlcnJvciAlbHVcbiIs
+          IEdldExhc3RFcnJvcigpKTsKICAgICAgICByZXR1cm4gMTsKICAgIH0KICAgIGZvciAoaW50IGlu
+          ZGV4ID0gMzsgaW5kZXggPCBjb3VudDsgaW5kZXgrKykgewogICAgICAgIGlmIChpbmRleCA+IDMp
+          IHdjc2NhdChqb2luZWQsIEwiXG4iKTsKICAgICAgICB3Y3NjYXQoam9pbmVkLCB2YWx1ZXNbaW5k
+          ZXhdKTsKICAgIH0KICAgIFdpZGVDaGFyVG9NdWx0aUJ5dGUoQ1BfVVRGOCwgMCwgdmFsdWVzWzJd
+          LCAtMSwgZm9sZGVyLCBzaXplb2YgZm9sZGVyLCBOVUxMLCBOVUxMKTsKICAgIFdpZGVDaGFyVG9N
+          dWx0aUJ5dGUoQ1BfVVRGOCwgMCwgam9pbmVkLCAtMSwgcGF0aHMsIHNpemVvZiBwYXRocywgTlVM
+          TCwgTlVMTCk7CiAgICBMQVJHRV9JTlRFR0VSIHJhdGUsIGJlZm9yZSwgYWZ0ZXI7CiAgICBDb0lu
+          aXRpYWxpemVFeChOVUxMLCBDT0lOSVRfQVBBUlRNRU5UVEhSRUFERUQpOwogICAgUXVlcnlQZXJm
+          b3JtYW5jZUZyZXF1ZW5jeSgmcmF0ZSk7CiAgICBRdWVyeVBlcmZvcm1hbmNlQ291bnRlcigmYmVm
+          b3JlKTsKICAgIGNvbnN0IGJvb2wgc2hvd24gPSByZXZlYWwoZm9sZGVyLCBwYXRocyk7CiAgICBR
+          dWVyeVBlcmZvcm1hbmNlQ291bnRlcigmYWZ0ZXIpOwogICAgcHJpbnRmKCIlcyBhZnRlciAlLjJm
+          IG1zIiwgc2hvd24gPyAidHJ1ZSIgOiAiZmFsc2UiLCAxMDAwLjAgKiAoZG91YmxlKShhZnRlci5R
+          dWFkUGFydCAtIGJlZm9yZS5RdWFkUGFydCkgLyAoZG91YmxlKXJhdGUuUXVhZFBhcnQpOwogICAg
+          ZmZsdXNoKHN0ZG91dCk7CiAgICBTbGVlcCgzNTAwKTsKICAgIHJldHVybiAwOwp9Cg==
+          EOF
+          base64 -d > /c/proof/explorer.ps1 <<'EOF'
+          77u/cGFyYW0oW3N0cmluZ10kV2hpY2gpCltDb25zb2xlXTo6T3V0cHV0RW5jb2RpbmcgPSBbVGV4
+          dC5FbmNvZGluZ106OlVURjgKJFByb2dyZXNzUHJlZmVyZW5jZSA9ICdTaWxlbnRseUNvbnRpbnVl
+          Jwokc2hlbGwgPSBOZXctT2JqZWN0IC1Db21PYmplY3QgU2hlbGwuQXBwbGljYXRpb24KJHJvb3Qg
+          PSAnQzpccHJvb2ZccmV2ZWFsJwpmdW5jdGlvbiBDbG9zZS1BbGwgeyBmb3JlYWNoICgkdyBpbiBA
+          KCRzaGVsbC5XaW5kb3dzKCkpKSB7IHRyeSB7ICR3LlF1aXQoKSB9IGNhdGNoIHt9IH07IFN0YXJ0
+          LVNsZWVwIC1NaWxsaXNlY29uZHMgOTAwIH0KZnVuY3Rpb24gTG9vaygkc2Vjb25kcykgewogICRl
+          bmQgPSAoR2V0LURhdGUpLkFkZFNlY29uZHMoJHNlY29uZHMpOyAkc2VlbiA9IEAoKQogIGRvIHsK
+          ICAgIFN0YXJ0LVNsZWVwIC1NaWxsaXNlY29uZHMgMzAwCiAgICAkc2VlbiA9IEAoZm9yZWFjaCAo
+          JHcgaW4gQCgkc2hlbGwuV2luZG93cygpKSkgeyB0cnkgeyAkZCA9ICR3LkRvY3VtZW50OyAiRXhw
+          bG9yZXIgc2hvd3MgJyQoJGQuRm9sZGVyLlNlbGYuUGF0aCknLCBzZWxlY3RlZCAnJCgoQCgkZC5T
+          ZWxlY3RlZEl0ZW1zKCkpIHwgRm9yRWFjaC1PYmplY3QgeyAkXy5QYXRoIH0pIC1qb2luICInIGFu
+          ZCAnIiknIiB9IGNhdGNoIHt9IH0pCiAgfSB3aGlsZSAoKEdldC1EYXRlKSAtbHQgJGVuZCAtYW5k
+          IC1ub3QgKCRzZWVuIC1tYXRjaCAic2VsZWN0ZWQgJy4rJyQiKSkKICBpZiAoJHNlZW4pIHsgJHNl
+          ZW4gLWpvaW4gImBuICAgICAgICAiIH0gZWxzZSB7ICdubyBFeHBsb3JlciB3aW5kb3cnIH0KfQpm
+          dW5jdGlvbiBTaG93KCR3aGF0LCAkZm9sZGVyLCAkZmlsZXMpIHsKICBDbG9zZS1BbGwKICAkYW5z
+          d2VyID0gJiBDOlxwcm9vZlxyZXZlYWwuZXhlICJDOlxwcm9vZlwkV2hpY2hcbG9vbV9ncHVpLmRs
+          bCIgJGZvbGRlciBAZmlsZXMKICAiICAgJCgkd2hhdCk6ICRhbnN3ZXIiCiAgIiAgICAgICAgJChM
+          b29rIDMpIgp9CiRmb2xkZXIgPSAiJHJvb3RcS2l0ZSwgY2x1YiAmICdmcmllbmRzJyDQv9GA0LjQ
+          stC10YIiCltJTy5EaXJlY3RvcnldOjpDcmVhdGVEaXJlY3RvcnkoJGZvbGRlcikgfCBPdXQtTnVs
+          bAokbmFtZXMgPSAncGxhbi50eHQnLCAiaXQncyAxMDAlICMxIFt4XTsgw5xiZXJibGljayDQv9GA
+          0LjQstC10YIg8J+OgSDmlofku7YudHh0IiwgJ25vIGV4dGVuc2lvbicKZm9yZWFjaCAoJG5hbWUg
+          aW4gJG5hbWVzKSB7IFtJTy5GaWxlXTo6V3JpdGVBbGxUZXh0KCIkZm9sZGVyXCRuYW1lIiwgJG5h
+          bWUpIH0KIj09IFskV2hpY2hdIGxvb21fd29ya3NwYWNlX3JldmVhbCBhbmQgdGhlIHJlYWwgRXhw
+          bG9yZXIiClNob3cgJ3dhcm1pbmcgdXAnICRmb2xkZXIgQCgiJGZvbGRlclxwbGFuLnR4dCIpClNo
+          b3cgJ29uZSBmaWxlJyAkZm9sZGVyIEAoIiRmb2xkZXJccGxhbi50eHQiKQpTaG93ICdhIFVuaWNv
+          ZGUgbmFtZScgJGZvbGRlciBAKCIkZm9sZGVyXCQoJG5hbWVzWzFdKSIpClNob3cgJ3R3byBmaWxl
+          cycgJGZvbGRlciBAKCIkZm9sZGVyXHBsYW4udHh0IiwgIiRmb2xkZXJcbm8gZXh0ZW5zaW9uIikK
+          U2hvdyAnb25lIGZpbGUgaXMgZ29uZSwgb25lIGlzIHRoZXJlJyAkZm9sZGVyIEAoIiRmb2xkZXJc
+          Z29uZS50eHQiLCAiJGZvbGRlclxwbGFuLnR4dCIpCiRzaGFyZSA9ICRmb2xkZXIgLXJlcGxhY2Ug
+          J15DOicsICdcXGxvY2FsaG9zdFxDJCcKU2hvdyAnYSBmaWxlIG9uIGEgc2hhcmUnICRzaGFyZSBA
+          KCIkc2hhcmVccGxhbi50eHQiKQpTaG93ICd0aGUgZmlsZSBpcyBnb25lJyAkZm9sZGVyIEAoIiRm
+          b2xkZXJcZ29uZS50eHQiKQpTaG93ICdvbmx5IHRoZSBmb2xkZXInICRmb2xkZXIgQCgpClNob3cg
+          J3RoZSBmb2xkZXIgaXMgZ29uZScgIiRyb290XGdvbmUiIEAoIiRyb290XGdvbmVcZ29uZS50eHQi
+          KQpTaG93ICdhIGZpbGUgaXMgZ2l2ZW4gYXMgdGhlIGZvbGRlcicgIiRmb2xkZXJccGxhbi50eHQi
+          IEAoKQpDbG9zZS1BbGwKR2V0LVByb2Nlc3Mgbm90ZXBhZCAtRXJyb3JBY3Rpb24gU2lsZW50bHlD
+          b250aW51ZSB8IEZvckVhY2gtT2JqZWN0IHsgIiAgIGEgcHJvZ3JhbSB3YXMgc3RhcnRlZDogJCgk
+          Xy5OYW1lKSI7ICRfIHwgU3RvcC1Qcm9jZXNzIC1Gb3JjZSB9Cg==
+          EOF
+          base64 -d > /c/proof/look.sh <<'EOF'
+          d2hpY2g9JDEgYXBwPSQyL0xvb21EZXNrdG9wLmV4ZQpleHBvcnQgTVNZU19OT19QQVRIQ09OVj0x
+          IFBBVEg9Ii9jL3Byb29mLyR3aGljaDokUEFUSCIKc2hhcmU9J1xcbG9jYWxob3N0XEMkXHByb29m
+          XGxvb20nCnRyeSgpIHsgZWNobyAiICAgPiAkKiI7ICIkQCIgMj4mMSB8IHRyIC1kICdccicgfCBo
+          ZWFkIC02IHwgY3V0IC1jMS0yNjAgfCBzZWQgJ3MvXi8gICAgIC8nOyBlY2hvICIgICAgIGV4aXQg
+          JHtQSVBFU1RBVFVTWzBdfSI7IH0KaW5zaWRlKCkgeyBlY2hvICIgICBpbiB0aGUgZm9sZGVyICQx
+          OiAkKGxzIC9jL3Byb29mL2xvb20vJDEgfCB0ciAnXG4nICcgJykiOyB9CmVjaG8gIj09IFskd2hp
+          Y2hdIGxvb21jIgpjZCAvYy9wcm9vZgpsb29tYz1DOi9wcm9vZi8kd2hpY2gvbG9vbWMuZXhlCnRy
+          eSAkbG9vbWMgY2hlY2sgJ0M6XHByb29mXGxvb21cTG9vbVxwYWdlc1xob21lLmxvb20nCnRyeSAk
+          bG9vbWMgY2hlY2sgIiRzaGFyZVxcTG9vbVxccGFnZXNcXGhvbWUubG9vbSIKdHJ5ICRsb29tYyBj
+          aGVjayAnWjpcTG9vbVxwYWdlc1xob21lLmxvb20nCihjZCAvei9Mb29tL3BhZ2VzICYmIHRyeSAk
+          bG9vbWMgY2hlY2sgaG9tZS5sb29tKQp0cnkgJGxvb21jICIkc2hhcmVcXExvb21cXHBhZ2VzXFxo
+          b21lLmxvb20iIC1vICIkc2hhcmVcXExvb21cXHBhZ2VzXFxob21lLmxvb21iIgppbnNpZGUgTG9v
+          bS9wYWdlczsgcm0gLWYgL2MvcHJvb2YvbG9vbS9Mb29tL3BhZ2VzL2hvbWUubG9vbWIKdHJ5ICRs
+          b29tYyAnWjpcTG9vbVxwYWdlc1xob21lLmxvb20nIC1vICdaOlxMb29tXHBhZ2VzXGhvbWUubG9v
+          bWInCmluc2lkZSBMb29tL3BhZ2VzOyBybSAtZiAvYy9wcm9vZi9sb29tL0xvb20vcGFnZXMvaG9t
+          ZS5sb29tYgplZGl0PSdbeyJvcCI6ImFkZE1vZGlmaWVyIiwiZWxlbWVudCI6ImZsYWciLCJ2YWx1
+          ZSI6InBhZGRpbmcoNCkifV0nCnRyeSAkbG9vbWMgYXN0ICIkc2hhcmVcXExvb21cXHBhZ2VzXFxo
+          b21lLmxvb20iICIkZWRpdCIgLS1vdXRwdXQgIiRzaGFyZVxcTG9vbVxccGFnZXNcXGVkaXRlZC5s
+          b29tIgp0cnkgJGxvb21jIGFzdCAnWjpcTG9vbVxwYWdlc1xob21lLmxvb20nICIkZWRpdCIgLS1v
+          dXRwdXQgJ1o6XExvb21ccGFnZXNcZWRpdGVkLXoubG9vbScKaW5zaWRlIExvb20vcGFnZXM7IHJt
+          IC1mIC9jL3Byb29mL2xvb20vTG9vbS9wYWdlcy9lZGl0ZWQqLmxvb20KdHJ5ICRsb29tYyBuZXcg
+          c2NyZWVuICIkc2hhcmVcXCR3aGljaCIKaW5zaWRlIC4KWyAtZCAvYy9sb2NhbGhvc3QgXSAmJiBl
+          Y2hvICIgICBvbiB0aGUgZHJpdmUgQzogJChmaW5kIC9jL2xvY2FsaG9zdCAtdHlwZSBmIHwgdHIg
+          J1xuJyAnICcpIgp0cnkgJGxvb21jIGV4cG9ydC1wcm9maWxlICIkc2hhcmVcXHByb2ZpbGUtJHdo
+          aWNoIgppbnNpZGUgcHJvZmlsZS0kd2hpY2gKdHJ5ICRsb29tYyBleHBvcnQtcHJvZmlsZSAiWjpc
+          XHByb2ZpbGUtJHdoaWNoLXoiCmluc2lkZSBwcm9maWxlLSR3aGljaC16CmVjaG8gIj09IFskd2hp
+          Y2hdIExvb21EZXNrdG9wIgpmb3IgbmFtZSBpbiBjIHMgejsgZG8KICBjYXNlICRuYW1lIGluIGMp
+          IHBsYWNlPSdDOlxwcm9vZlxsb29tJyA7OyBzKSBwbGFjZT0kc2hhcmUgOzsgeikgcGxhY2U9J1o6
+          JyA7OyBlc2FjCiAgdHJ5ICIkYXBwIiAiJHBsYWNlXFxMb29tXFxwYWdlc1xcaG9tZS5sb29tIiAt
+          LWljb25zICIkcGxhY2VcXGljb25zIiAtLXNpemUgNDgwLDMwMCAtLXNob3QgIkM6L3Byb29mLyR3
+          aGljaC0kbmFtZS5wbmciCmRvbmUKdHJ5ICIkYXBwIiAiJHNoYXJlXFxMb29tXFxwYWdlc1xcaG9t
+          ZS5sb29tIiAtLWpvdXJuYWwgIiRzaGFyZVxcam91cm5hbC0kd2hpY2guanNvbiIKaW5zaWRlIC4K
+          bHMgLWxhIC9jL3Byb29mLyR3aGljaC0qLnBuZwpzaGEyNTZzdW0gL2MvcHJvb2YvJHdoaWNoLSou
+          cG5nIHwgY3V0IC1jMS0xNiw2NS0K
+          EOF
+          set +e
+          begin=$SECONDS
+          say() { echo "#### $((SECONDS - begin)) s: $*"; }
+          root=$PWD
+          proof=/c/proof; mkdir -p $proof/before $proof/after
+          base=bf5c4cec50948f8d655ab4e6ce4fd768bd55c4ad
+          git fetch -q --depth 1 https://github.com/TelegramMessenger/Loom $base && git branch base FETCH_HEAD; git log --oneline -1 base | cat
+          git clone -q --depth 1 --filter=blob:none --sparse -b loom https://github.com/TelegramMessenger/telegram-macos ../telegram && (cd ../telegram && git sparse-checkout set packages/PlatformServices packages/PlatformIsolation && git log --oneline -1 | cat)
+          export LOOM_PLATFORM_SERVICES=$(cygpath -m "$root/../telegram/packages/PlatformServices")
+          export MSYS2_ARG_CONV_EXCL='/STACK:'
+          cp Devkit/desktop/windows/LoomDesktop.exe.manifest $proof/
+          say "prepared"
+          
+          library() {
+            cd "$root/Devkit/gpui"
+            cargo rustc --locked --lib --crate-type cdylib --features capture > $proof/cargo-$1.txt 2>&1; echo "library $1 exit $?"
+            cp target/debug/loom_gpui.dll $proof/$1/ && cp target/debug/loom_gpui.dll.lib $proof/$1/loom_gpui.lib
+            tail -2 $proof/cargo-$1.txt
+          }
+          (
+            library after
+            for file in windows_shell/src/lib.rs src/desktop/workspace.rs src/desktop/dialogs.rs; do git show base:Devkit/gpui/$file > $file; done
+            library before
+            git checkout -q -- .
+          ) > $proof/cargo-all.txt 2>&1 &
+          cargo=$!
+          swift build --build-tests -Xlinker /STACK:8388608 > $proof/build.txt 2>&1; echo "portable package, build exit $?"; grep -E "error:" $proof/build.txt | sort -u | head -20
+          say "portable package built"
+          cd "$root"
+          timeout 300 swift test --skip-build -Xlinker /STACK:8388608 --filter 'WindowsShareTests|PortableCommandLineTests' > $proof/tests-new.txt 2>&1; echo "the new tests exit $?"
+          grep -E "error:|WindowsShareTests|OnAShare|skipped|Fatal|Executed .* tests" $proof/tests-new.txt | grep -v started | tail -20 | cut -c1-300
+          say "the new tests are done"
+          wait $cargo; cat $proof/cargo-all.txt
+          say "cargo is done"
+          clang -O1 -municode -o $proof/reveal.exe $proof/reveal.c -lole32 2>&1 | tail -5
+          [ -f $proof/reveal.exe ] || MSYS_NO_PATHCONV=1 clang -O1 -o C:/proof/reveal.exe C:/proof/reveal.c -lole32 -Xlinker /entry:wmainCRTStartup -Xlinker /subsystem:console 2>&1 | tail -5
+          for which in before after; do timeout 200 powershell -NoProfile -ExecutionPolicy Bypass -File 'C:\proof\explorer.ps1' $which < /dev/null 2>&1 | tr -d '\r'; done
+          say "Explorer is done"
+          
+          (cd "$root"; timeout 1500 swift test --skip-build -Xlinker /STACK:8388608 > $proof/tests.txt 2>&1; echo "portable package, tests exit $?" >> $proof/tests.txt) &
+          suite=$!
+          export LOOM_HOST_LIBRARY=C:/proof/after
+          cd "$root/Devkit/desktop"
+          swift build --product LoomDesktop > $proof/desktop.txt 2>&1; echo "LoomDesktop, build exit $?"; grep -E "error:" $proof/desktop.txt | sort -u | head -20
+          say "LoomDesktop built"
+          mkdir -p $proof/loom/Loom/pages $proof/loom/icons
+          printf 'component Tile(text) {\n    Text(text).id("tile").font(28).foreground(.white).padding(24).background("#2f7cf6").cornerRadius(18)\n}\n' > $proof/loom/Loom/parts.loom
+          printf 'import parts from "../parts.loom"\nVStack(spacing: 24) {\n    Image("flag").frame(width: 96, height: 96).id("flag")\n    parts.Tile(text: "Read from a network folder")\n}.frame(width: 480, height: 300).background(.white).id("root")\n' > $proof/loom/Loom/pages/home.loom
+          printf '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4 2 L4 22 L6 22 L6 14 L20 14 L16 8 L20 2 Z" fill="#e53935"/></svg>\n' > $proof/loom/icons/flag.svg
+          powershell -NoProfile -Command 'net use Z: \\localhost\C$\proof\loom' < /dev/null 2>&1 | tr -d '\r' | head -3
+          products=$(cygpath -m "$root/Devkit/desktop/$(ls -d .build/*/debug | head -1)")
+          cp "$root"/.build/*/debug/loomc.exe $proof/after/
+          timeout 200 bash $proof/look.sh after "$products"
+          say "after is done"
+          for file in $proof/after-s.png $proof/after-z.png; do [ -f $file ] || continue; echo "BEGIN-$(basename $file)"; base64 -w 0 $file; echo; echo "END-$(basename $file)"; done
+          
+          wait $suite; grep -E "failed \(|Fatal" $proof/tests.txt | sort -u | head -40 | cut -c1-200
+          grep -E "error:" $proof/tests.txt | sort -u | head -30 | cut -c1-300
+          grep -E "Executed .* tests|^portable package" $proof/tests.txt | tail -3
+          say "all done"
+          
