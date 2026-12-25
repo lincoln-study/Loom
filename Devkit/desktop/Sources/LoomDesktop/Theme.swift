@@ -229,9 +229,10 @@ struct Palette {
         }
     }
 
-    static func weight(_ weight: LoomFontWeight) -> Double {
-        let names = ["thin", "light", "regular", "medium", "semibold", "bold", "heavy", "black"]
-        return Self.weight(names.last { LoomFontWeight(named: $0) <= weight } ?? "ultraLight")
+    static func weight(_ weight: LoomFontWeight) -> Double { Self.weight(name(of: weight)) }
+
+    static func name(of weight: LoomFontWeight) -> String {
+        ["thin", "light", "regular", "medium", "semibold", "bold", "heavy", "black"].last { LoomFontWeight(named: $0) <= weight } ?? "ultraLight"
     }
 
     func face(_ spec: FontSpec) -> Face {
