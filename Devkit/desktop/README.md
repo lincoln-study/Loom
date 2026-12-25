@@ -783,6 +783,8 @@ System dialogs that don't name a window belong to the app window: file panels, o
 
 Notifications go through `org.freedesktop.Notifications` in the same way. The host accepts signals only from the owner of that name, with at most 64 KiB of text each. `LOOM_NOTIFICATION_SMOKE` names a program that clicks, counts and replies to alerts for the native test.
 
+`HostNotificationBus.isInhibited` reads the property `Inhibited` of the server, which is the "Do not disturb" of Plasma. The answer is `nil` if the server doesn't have the property. An app needs it when the server can't play sounds and the app plays them itself.
+
 Each alert names the desktop file of the app in the `desktop-entry` hint. After a click the server may send an `ActivationToken` first. The host keeps the token for 5 seconds, and the next `activate()` uses it up. On X11 the window manager gets the time of the click from it, on Wayland the compositor gets the token through `xdg_activation_v1`. Without it the desktop leaves the window behind the others and only marks it.
 
 ## Linux window activation
