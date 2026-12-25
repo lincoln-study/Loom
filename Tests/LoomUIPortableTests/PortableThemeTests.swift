@@ -59,6 +59,17 @@ final class PortableThemeTests: XCTestCase {
         XCTAssertLessThan(headline.descender, 0)
     }
 
+    func testBoldItalicTextIsAsBoldAsBoldText() {
+        let boldItalic = LoomFont.boldItalic(13)
+        XCTAssertTrue(boldItalic.isItalic)
+        #if canImport(AppKit)
+        XCTAssertEqual(boldItalic, LoomFontFamily.current.font(13, weight: .medium, italic: true))
+        #else
+        XCTAssertEqual(boldItalic, LoomFontFamily.current.font(13, weight: .semibold, italic: true))
+        XCTAssertEqual(boldItalic.isBold, LoomFont.bold(13).isBold)
+        #endif
+    }
+
     func testWeightNamesMatchTheirOrder() {
         let names = ["ultraLight", "thin", "light", "regular", "medium", "semibold", "bold", "heavy", "black"]
         let weights = names.map { LoomFontWeight(named: $0) }
