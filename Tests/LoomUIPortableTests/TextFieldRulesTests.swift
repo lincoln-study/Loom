@@ -29,6 +29,8 @@ final class TextFieldRulesTests: XCTestCase {
             XCTAssertEqual(type(typed, over: at, in: "123", allow: "[a-z]*"), .restore("2", replacing: at, selection: at), typed)
         }
         XCTAssertEqual(type("۱,۵5", over: at, in: "123", allow: "[0-9,]*"), .rewrite("1,55", replacing: NSRange(location: 1, length: 4)))
+        XCTAssertEqual(type("١٫٥", over: at, in: "123", allow: "[0-9.]*"), .rewrite("1.5", replacing: NSRange(location: 1, length: 3)))
+        XCTAssertEqual(type("٫", over: at, in: "123"), .restore("2", replacing: at, selection: at))
         XCTAssertEqual(type("۵x", over: at, in: "123"), .restore("2", replacing: NSRange(location: 1, length: 2), selection: at))
     }
 

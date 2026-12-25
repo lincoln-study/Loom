@@ -193,7 +193,6 @@ final class LoomTextEditTests: XCTestCase {
         var edit = LoomTextEdit("1")
         edit.allow = "[0-9.,]"
         XCTAssertTrue(edit.replace(with: "۲۳"))
-        XCTAssertFalse(edit.replace(with: "٫"))
         XCTAssertTrue(edit.replace(with: ",٤"))
         XCTAssertFalse(edit.replace(with: "۵x"))
         XCTAssertEqual(edit.text, "123,4")
@@ -201,6 +200,33 @@ final class LoomTextEditTests: XCTestCase {
         edit.allow = ""
         XCTAssertTrue(edit.replace(with: "۵"))
         XCTAssertEqual(edit.text, "123,4۵")
+    }
+
+    func testADecimalMarkOfAnotherScriptStaysADecimalMark() {
+        for (typed, expected) in [("٢٫٥", "2.5"), ("۲،۵", "2,5"), ("２．５", "2.5"), ("２，５", "2,5")] {
+            for parts in [[typed], typed.map { String($0) }] {
+                var edit = LoomTextEdit("")
+                edit.allow = "[0-9.,]"
+                for part in parts { XCTAssertTrue(edit.replace(with: part), typed) }
+                XCTAssertEqual(edit.text, expected, typed)
+            }
+            var whole = LoomTextEdit("1")
+            whole.allow = "[0-9]"
+            XCTAssertFalse(whole.replace(with: typed), typed)
+            XCTAssertEqual(whole.text, "1", typed)
+        }
+        XCTAssertEqual(LoomTextFilter.admitted("٢٫٥", by: "[0-9٫]"), "2٫5")
+        XCTAssertEqual(LoomTextFilter.admitted("٢٫٥", by: ""), "٢٫٥")
+    }
+
+    func testAPasteWithAMarkForThousandsIsRefusedAndNeverALargerNumber() {
+        for mixed in ["1٬234٫5", "١٬٢٣٤٫٥"] {
+            XCTAssertNil(LoomTextFilter.admitted(mixed, by: "[0-9.,]"), mixed)
+            var edit = LoomTextEdit("")
+            edit.allow = "[0-9.,]"
+            for part in mixed { edit.replace(with: String(part)) }
+            XCTAssertEqual(edit.text, "1234.5", mixed)
+        }
     }
 
     func testDroppedTextNeverSplitsALetterAndIsNeverLost() {
