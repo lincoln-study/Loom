@@ -123,7 +123,7 @@ final class ShaderTextures {
                 painter.spoil()
                 return 0
             }
-            _ = loom_image_keep(image)
+            _ = loom_image_keep(image, 0)
             painter.recordPicture(image, hosted: host.map { _ in (name, wanted) })
             if host?.next != nil { movesPictures = true }
             let key = Key.image(image, loom_image_stamp(image))
