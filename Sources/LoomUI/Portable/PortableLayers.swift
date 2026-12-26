@@ -38,6 +38,12 @@ public struct LoomLayerAutoresizingMask: OptionSet, Sendable {
     public static let layerMaxYMargin = LoomLayerAutoresizingMask(rawValue: 32)
 }
 
+private extension SimpleLayer {
+    var ancestry: some Sequence<SimpleLayer> {
+        sequence(first: self, next: { $0.superlayer ?? $0.masked }).prefix(Self.longestChain)
+    }
+}
+
 open class SimpleLayer: LoomHostLayer {
     public struct EdgeMask: OptionSet, Sendable {
         public let rawValue: Int
@@ -80,12 +86,15 @@ open class SimpleLayer: LoomHostLayer {
         didSet {
             if contents == nil { enlarged = nil }
             bump()
+            if isInHierarchy, didChangeContents == nil, contentsFade == nil, let oldValue, let image = picture,
+               Self.playPicture?(self, movesIn, oldValue as AnyObject, image) == true { return }
             let time = LoomHostMotion.now(), isSlow = time - pictured >= Self.shortestShared
             pictured = time
             if !isSlow || !isInHierarchy || LoomWindowFrames.driving(movesIn)?.brings({ [weak self] in self?.redraw() }) != true { redraw() }
             didChangeContents?()
         }
     }
+    @_spi(LoomDesktop) public static var playPicture: ((SimpleLayer, LoomHostWindow?, AnyObject, LoomPixelImage) -> Bool)?
     private static let shortestShared = 0.015
     private var pictured = -Double.infinity
     public var didChangeContents: (() -> Void)?
@@ -273,15 +282,7 @@ open class SimpleLayer: LoomHostLayer {
         return LoomTransform(a: played.m11, b: played.m12, c: played.m21, d: played.m22, tx: played.m41, ty: played.m42)
     }
 
-    var hasFlippedSublayers: Bool {
-        var flipped = false, next: SimpleLayer? = self
-        for _ in 0 ..< Self.longestChain {
-            guard let layer = next else { break }
-            flipped = flipped != layer.isGeometryFlipped
-            next = layer.superlayer ?? layer.masked
-        }
-        return flipped
-    }
+    var hasFlippedSublayers: Bool { ancestry.reduce(false) { $0 != $1.isGeometryFlipped } }
 
     private func mirrored(_ own: CGRect) -> CGRect {
         guard let parent = superlayer ?? masked, parent.hasFlippedSublayers else { return own }
@@ -491,34 +492,9 @@ open class SimpleLayer: LoomHostLayer {
 
     var ownWindow: LoomViewWindow? { shownIn?.window }
 
-    var movesIn: LoomHostWindow? {
-        var next: SimpleLayer? = self
-        for _ in 0 ..< Self.longestChain {
-            guard let layer = next else { break }
-            if let window = layer.ownWindow { return window }
-            next = layer.superlayer ?? layer.masked
-        }
-        return nil
-    }
-
-    var isAttached: Bool {
-        var next: SimpleLayer? = self
-        for _ in 0 ..< Self.longestChain {
-            guard let layer = next else { break }
-            if layer.isInHierarchy { return true }
-            next = layer.superlayer ?? layer.masked
-        }
-        return false
-    }
-
-    func bump() {
-        var next: SimpleLayer? = self
-        for _ in 0 ..< Self.longestChain {
-            guard let layer = next else { return }
-            layer.flat = nil
-            next = layer.superlayer ?? layer.masked
-        }
-    }
+    var movesIn: LoomHostWindow? { ancestry.first { $0.ownWindow != nil }?.ownWindow }
+    var isAttached: Bool { ancestry.contains { $0.isInHierarchy } }
+    func bump() { for layer in ancestry { layer.flat = nil } }
 
     func changed() {
         bump()

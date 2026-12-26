@@ -29,7 +29,7 @@ pub use hosted::{MAX_SIDE, loom_image_push};
 #[cfg(target_os = "linux")]
 pub use hosted::{MAX_PAGE_SIDE, show_page};
 #[cfg(test)]
-pub use {hosted::{loom_image_close, loom_image_create}, still::loom_image_read};
+pub use {hosted::{loom_image_close, loom_image_create}, soft::loom_image_blur, still::loom_image_read};
 pub use pixels::{Cache as PixelCache, swap};
 use extent::Extent;
 use soft::{Soft, decoded, reduced};
@@ -342,6 +342,7 @@ struct Media {
     handle: u64,
     ticket: u64,
     host_ticket: u64,
+    playing_from: Option<ImageId>,
     derived_ticket: u64,
     owners: u32,
     path: String,
@@ -582,6 +583,7 @@ pub fn is_opaque(image: &RenderImage) -> bool {
     })
 }
 
+#[derive(Clone)]
 pub struct Draw {
     pub bounds: Bounds<Pixels>,
     pub image: Bounds<Pixels>,
@@ -682,6 +684,33 @@ pub fn reset() {
 
 pub fn still(id: u32) -> Option<Arc<RenderImage>> {
     STORE.with_borrow(|s| prepare(s.items.get(id.wrapping_sub(1) as usize)?.pixels.as_ref()?, 0))
+}
+
+pub fn playing(id: u32) -> Option<ImageId> {
+    STORE.with_borrow_mut(|s| {
+        let media = s.items.get_mut(id.wrapping_sub(1) as usize)?;
+        let image = media.prepared.get(&0)?;
+        let copied = media.prepared.len() > 1 || media.softens || media.texture.is_some() || media.extent.whole || s.still_images.shared.contains_key(&image.id);
+        if media.handle != hosted::HANDLE || media.panes.as_slice() != [panes::current()] || copied {
+            return None;
+        }
+        media.playing_from = Some(image.id);
+        Some(image.id)
+    })
+}
+
+pub fn played(id: u32, from: ImageId) -> Option<Arc<RenderImage>> {
+    STORE.with_borrow_mut(|s| {
+        let media = s.items.get_mut(id.wrapping_sub(1) as usize)?;
+        if media.playing_from.take() != Some(from) || !media.prepared.is_empty() || media.panes.as_slice() != [panes::current()] {
+            return None;
+        }
+        let image = prepare(media.pixels.as_ref()?, 0)?;
+        media.prepared.insert(0, image.clone());
+        media.used.insert(0);
+        media.painted = true;
+        Some(image)
+    })
 }
 
 pub fn retire(image: Arc<RenderImage>) {
@@ -834,10 +863,16 @@ pub fn sweep(cx: &mut App, window: &mut Window) {
     STORE.with_borrow_mut(|s| {
         retire_idle(s);
         shrink_unseen(s, CLOSED_PICTURES_BUDGET);
-        retired.extend(std::mem::take(&mut s.retired));
-        remove_live_retirements(s, &mut retired);
     });
     retired.extend(pixels::sweep());
+    discard(retired, cx, window);
+}
+
+pub fn discard(mut retired: Vec<Arc<RenderImage>>, cx: &mut App, window: &mut Window) {
+    STORE.with_borrow_mut(|s| {
+        retired.append(&mut s.retired);
+        remove_live_retirements(s, &mut retired);
+    });
     for image in retired {
         cx.drop_image(image, Some(window));
     }

@@ -44,6 +44,17 @@ enum Part {
     GroupOpen([f32; 4]),
     GroupClose(f32),
     Wheel(f32, f32),
+    Picture(u32, [f32; 4], [f32; 4], f32),
+    Soft(u32, [f32; 4]),
+    Backdrop([f32; 4]),
+    ShadeOpen,
+    ShadeClose,
+    FarShadow,
+    TurnOpen,
+    TurnClose,
+    BlurOpen,
+    BlurClose,
+    Ring,
 }
 
 thread_local! {
@@ -55,6 +66,7 @@ thread_local! {
     static WAIT: Cell<Option<f64>> = const { Cell::new(None) };
     static ENDS: Cell<f64> = const { Cell::new(f64::INFINITY) };
     static MARKS: RefCell<Vec<(u32, f32, f32)>> = const { RefCell::new(Vec::new()) };
+    static STEPPED: Cell<Option<(u32, [u32; 4])>> = const { Cell::new(None) };
 }
 
 fn block(x: f32, y: f32, w: f32, h: f32, color: u32) {
@@ -160,6 +172,29 @@ fn show(part: &Part, time: f64) {
             assert!(loom_group_end(1, opacity));
         }
         Part::Wheel(x, y) => wheel(x, y, time, EVERY, &COLORS),
+        Part::Picture(id, [x, y, w, h], [left, top, width, height], r) => {
+            loom_clip_push(left, top, width, height);
+            media::loom_image_paint(id, 0., x, y, w, h, x, y, w, h, r, r, r, r, 0, 1., 1.);
+            loom_clip_pop();
+        }
+        Part::Soft(id, [x, y, w, h]) => {
+            media::loom_image_blur(id, 0., x, y, w, h, x, y, w, h, x, y, w, h, 0., 0., 0., 0., 3., 0, 1.);
+        }
+        Part::Backdrop([x, y, w, h]) => {
+            use crate::desktop::backdrop::{LoomBackdrop, loom_backdrop};
+            let look = LoomBackdrop { blur: 3., opacity: 1., saturation: 1., ..Default::default() };
+            assert!(loom_backdrop(x, y, w, h, 4., 4., 4., 4., look, [].as_slice().into()));
+        }
+        Part::ShadeOpen => loom_shade_begin(),
+        Part::FarShadow => { assert!(loom_shade_end(65., 0., 1., 0x000000e0)); }
+        Part::TurnOpen => { assert!(soft::loom_turn_begin()); }
+        Part::TurnClose => { assert!(soft::loom_turn_end(0.8, 0.6, -0.6, 0.8, 43., -5., 0.9)); }
+        Part::BlurOpen => loom_blur_begin(),
+        Part::BlurClose => { assert!(loom_blur_end(3.)); }
+        Part::Ring => moving(67., 12., time),
+        Part::ShadeClose => {
+            loom_shade_end(3., 4., 2., 0x000000c0);
+        }
     }
 }
 
@@ -167,6 +202,10 @@ extern "C" fn draw(_: f32, _: f32, _: f32, time: f64) {
     STAGED.set(STAGED.get() + 1);
     PLAYED.set(true);
     LAST.set(time);
+    if let Some((id, pixels)) = STEPPED.take() {
+        put(id, pixels);
+        loom_host_drawing();
+    }
     let content = CONTENT.get();
     loom_quad(0., 0., 120., 90., 0., 0., 0., 0., 0x1c2733ff, 0., 0);
     block(4., 4., 60., 40., 0x3390ecff);
@@ -599,6 +638,10 @@ impl Stand {
     fn change(&mut self, parts: &[Part]) -> usize {
         PARTS.set(parts.to_vec());
         loom_host_redraw();
+        self.present()
+    }
+
+    fn present(&mut self) -> usize {
         self.cx.update_window(self.window, |_, window, cx| settle(window, cx)).unwrap();
         let before = painted_items();
         self.tick(RequestFrameOptions { bypass_inactive_throttling: true, ..Default::default() });
@@ -1013,5 +1056,317 @@ fn randomized_in_group_gradient_and_dual_edits_match_whole_frames() {
             assert!(pixels == whole(&parts, scale), "scale {scale}, step {step}");
         }
         assert!(kept > 50, "scale {scale}: kept only {kept}");
+    }
+}
+
+fn push(id: u32, pixels: [u32; 4]) {
+    assert!(media::loom_image_push(id, 2, 2, Some(pixels.map(u32::to_be_bytes).as_flattened().into())));
+}
+
+fn put(id: u32, pixels: [u32; 4]) -> bool {
+    let is_played = loom_image_play(id);
+    push(id, pixels);
+    if !is_played {
+        loom_host_redraw();
+    }
+    is_played
+}
+
+fn with_pictures<const N: usize>(scale: f32, pixels: [u32; 4]) -> (Stand, [u32; N]) {
+    PARTS.set(Vec::new());
+    let stand = Stand::new(Content::Parts, scale);
+    let ids = [0; N].map(|_| media::loom_image_create());
+    ids.iter().for_each(|&id| push(id, pixels));
+    (stand, ids)
+}
+
+fn blocks(count: u32) -> Vec<Part> {
+    (0..count).map(|at| Part::Block([(at % 20) as f32 * 6., (at / 20) as f32 * 11., 5., 9.], 2., 0x3390ec80)).collect()
+}
+
+const ALL: [f32; 4] = [0., 0., 120., 90.];
+const SOLID: [u32; 4] = [0xff3b30ff, 0x34c759ff, 0x007affff, 0xffcc00ff];
+const CLEAR: [u32; 4] = [0x401010ff, 0, 0x00406080, 0xffffffff];
+const PICTURES: [[u32; 4]; 6] = [SOLID, CLEAR, [0x34c759ff, 0xff3b30ff, 0xffcc00ff, 0x007affff], [0; 4], [0x80808080; 4], SOLID];
+
+#[test]
+fn a_playing_picture_shows_what_a_whole_frame_shows() {
+    let _guard = exclusive();
+    let area = [24.4, 12.3, 48., 52.];
+    let over = Part::Block([40., 30., 30., 20.], 6., 0x70908099);
+    let shows = |id, other| -> [(&str, Option<bool>, Vec<Part>); 15] {
+        let picture = Part::Picture(id, area, [16., 10., 50., 48.], 12.);
+        [
+            ("clip", Some(true), vec![picture, over]),
+            ("last", Some(true), vec![over, picture]),
+            ("shadow before", Some(true), vec![Part::Shadow(area, 0x000000a0), Part::Picture(id, area, ALL, 0.), over]),
+            ("shadow of itself", Some(false), vec![Part::ShadeOpen, picture, Part::ShadeClose, over]),
+            ("cover", Some(true), vec![Part::Picture(id, ALL, ALL, 0.), over]),
+            ("twice", Some(false), vec![picture, Part::Picture(id, [70., 40., 30., 30.], ALL, 0.)]),
+            ("other", Some(true), vec![Part::Picture(other, [10., 10., 40., 40.], ALL, 0.), picture, over]),
+            ("wheel", Some(true), vec![picture, Part::Wheel(20., 20.), over]),
+            ("backdrop", None, vec![picture, Part::Backdrop([28., 20., 30., 26.]), over]),
+            ("mixed", None, vec![picture, Part::Mixed([30., 20., 30., 20.], 0x8080ffff), over]),
+            ("mixed below", None, vec![Part::Mixed([30., 20., 30., 20.], 0x8080ffff), picture, over]),
+            ("round", None, vec![Part::RoundOpen, Part::Picture(id, area, ALL, 0.), Part::RoundClose([26., 14., 40., 40.], 14.), over]),
+            ("faded", None, vec![Part::FadeOpen, picture, over, Part::FadeClose(0.6)]),
+            ("group", None, vec![Part::GroupOpen(ALL), picture, over, Part::GroupClose(0.5)]),
+            ("soft copy", Some(false), vec![Part::Soft(id, [60., 30., 40., 40.]), picture]),
+        ]
+    };
+    for scale in [1., 1.5] {
+        let (mut stand, [id, other]) = with_pictures(scale, SOLID);
+        for (name, plays, parts) in shows(id, other) {
+            let plays = plays.unwrap_or(glass::loom_glass_supported());
+            let parts = [blocks(40), parts].concat();
+            push(id, [0x202020ff; 4]);
+            stand.change(&parts);
+            let before = stand.painted();
+            let shots = PICTURES.map(|pixels| {
+                let is_played = put(id, pixels);
+                (is_played, stand.present(), stand.pixels())
+            });
+            let after = stand.painted();
+            let counts = shots.each_ref().map(|shot| (shot.0, shot.1));
+            assert!(counts.iter().all(|(is_played, _)| *is_played == plays), "{name} at {scale}: {counts:?}");
+            assert_eq!((after.0 - before.0, after.1 - before.1), (if plays { 0 } else { 6 }, 6), "{name} at {scale}");
+            assert!(!plays || counts[1..].iter().all(|(_, count)| *count <= 6), "{name} at {scale}: {counts:?}");
+            for (step, (pixels, (_, _, shot))) in PICTURES.into_iter().zip(shots).enumerate() {
+                push(id, pixels);
+                stand.repaint();
+                assert!(shot == stand.pixels(), "{name} at {scale}, step {step}");
+            }
+        }
+    }
+}
+
+#[test]
+fn pictures_play_together_apart_and_beside_other_changes() {
+    let _guard = exclusive();
+    let (mut stand, [left, right]) = with_pictures(1.5, SOLID);
+    let build = |shows_caret: bool| {
+        let mut parts = blocks(160);
+        parts.insert(30, Part::Picture(left, [2., 2., 40., 40.], ALL, 4.));
+        parts.insert(130, Part::Picture(right, [60., 20., 40., 40.], ALL, 20.));
+        if shows_caret {
+            parts.insert(80, Part::Block([50., 30., 2., 14.], 0., 0xff0000ff));
+        }
+        parts
+    };
+    stand.change(&build(false));
+    let mut images = [SOLID; 2];
+    let shots: Vec<_> = (0..24_u32).map(|step| {
+        let before = stand.painted();
+        let (is_whole, had_caret) = (step % 6 == 5, step / 6 % 2 == 1);
+        for (at, id) in [left, right].into_iter().enumerate().filter(|(at, _)| [2, *at as u32].contains(&(step % 3))) {
+            for time in 0..=step % 2 {
+                images[at] = [step * 0x0a0000 + time * 0x4000 + 0xff, 0x40, 0xffffffff, PICTURES[2][at]];
+                assert!(put(id, images[at]), "step {step}");
+            }
+        }
+        let count = if is_whole { stand.change(&build(!had_caret)) } else { stand.present() };
+        let after = stand.painted();
+        assert_eq!((after.0 - before.0, after.1 - before.1), (u32::from(is_whole), 1), "step {step}");
+        assert!(step < 6 || count <= 3, "step {step}: {count}");
+        (images, had_caret != is_whole, stand.pixels())
+    }).collect();
+    for (step, (images, shows_caret, shot)) in shots.into_iter().enumerate() {
+        push(left, images[0]);
+        push(right, images[1]);
+        PARTS.set(build(shows_caret));
+        stand.repaint();
+        assert!(shot == stand.pixels(), "step {step}");
+    }
+}
+
+#[test]
+fn a_picture_of_a_whole_frame_or_a_hidden_window_is_not_played() {
+    let _guard = exclusive();
+    let (mut stand, [id]) = with_pictures(1., SOLID);
+    let parts = [Part::Picture(id, [10., 10., 60., 60.], ALL, 8.), Part::Block([30., 30., 20., 20.], 0., 0xffffff80)];
+    stand.change(&parts);
+    let before = stand.painted();
+    STEPPED.set(Some((id, CLEAR)));
+    stand.change(&parts);
+    (0..4).for_each(|_| _ = stand.present());
+    assert_eq!(stand.painted(), (before.0 + 1, before.1 + 1), "a picture stepped by a frame is part of it");
+    let clear = stand.pixels();
+    let platform = stand.cx.platform().window(stand.window).unwrap();
+    for resizes in [false, true] {
+        let before = stand.painted();
+        assert!(put(id, SOLID));
+        stand.cx.update_window(stand.window, |_, window, cx| settle(window, cx)).unwrap();
+        if resizes {
+            platform.simulate_resize(size(px(130.), px(90.)));
+        } else {
+            platform.simulate_visibility_change(gpui::WindowVisibility::Hidden);
+            stand.pass(moment(1));
+            assert_eq!(stand.painted(), before, "a hidden window plays nothing");
+            assert!(!put(id, CLEAR));
+            platform.simulate_visibility_change(gpui::WindowVisibility::Visible);
+        }
+        stand.pass(moment(2));
+        assert_eq!(stand.pixels() == clear, !resizes);
+        let shot = stand.pixels();
+        stand.repaint();
+        assert!(stand.pixels() == shot);
+    }
+    extern "C" fn given() -> f64 { 10. }
+    assert!(loom_image_play(id));
+    TICK.set(Some(given));
+    assert!(!loom_image_play(id), "with a given time every picture is a whole frame");
+}
+
+#[test]
+fn a_playing_picture_does_not_leave_a_copy_or_an_offset_shadow_behind() {
+    let _guard = exclusive();
+    let (mut stand, [id]) = with_pictures(1., SOLID);
+    let picture = Part::Picture(id, [8., 15., 32., 34.], ALL, 0.);
+    for (name, parts) in [
+        ("outside", vec![Part::Picture(id, [140., 5., 22., 22.], ALL, 0.)]),
+        ("clipped", vec![Part::Picture(id, ALL, [4., 5., 0., 40.], 0.)]),
+        ("offset", vec![Part::ShadeOpen, picture, Part::FarShadow]),
+        ("blur", vec![Part::BlurOpen, picture, Part::BlurClose]),
+        ("turned", vec![Part::TurnOpen, picture, Part::TurnClose]),
+        ("copy in a turn", vec![picture, Part::TurnOpen, picture, Part::TurnClose]),
+        ("copy in a blur", vec![picture, Part::BlurOpen, picture, Part::BlurClose]),
+        ("rounded bands", vec![Part::RoundOpen, picture, Part::RoundClose([8., 15., 32., 34.], 6.)]),
+    ] {
+        push(id, SOLID);
+        stand.change(&parts);
+        let played = put(id, CLEAR);
+        stand.present();
+        let shot = stand.pixels();
+        stand.repaint();
+        assert!(shot == stand.pixels(), "{name}");
+        assert_eq!(played, name == "rounded bands" && glass::loom_glass_supported(), "{name}");
+    }
+}
+
+#[test]
+fn a_queued_picture_does_not_follow_a_reused_number_or_a_new_size() {
+    let _guard = exclusive();
+    let (mut stand, [id]) = with_pictures(1., SOLID);
+    let picture = Part::Picture(id, [4., 6., 48., 27.], ALL, 3.);
+    for reuse in [true, false] {
+        push(id, SOLID);
+        stand.change(&[picture]);
+        let before = stand.painted().0;
+        assert!(put(id, CLEAR));
+        if reuse {
+            media::loom_image_close(id);
+            assert_eq!(media::loom_image_create(), id);
+            push(id, SOLID);
+            push(id, PICTURES[2]);
+            PARTS.set(Vec::new());
+        } else {
+            assert!(media::loom_image_push(id, 1, 1, Some([0xff; 4].as_slice().into())));
+        }
+        stand.present();
+        let shot = stand.pixels();
+        stand.repaint();
+        assert!(shot == stand.pixels(), "reused: {reuse}");
+        assert_eq!(stand.painted().0, before + 2);
+    }
+}
+
+#[test]
+fn a_slow_picture_keeps_the_last_step_and_sleeps_until_the_next_one() {
+    let _guard = exclusive();
+    let (mut stand, [id]) = with_pictures(1.5, SOLID);
+    let picture = Part::Picture(id, [4., 6., 48., 27.], ALL, 3.);
+    stand.change(&[picture]);
+    for step in 1..=3 {
+        let before = stand.painted();
+        for pixels in PICTURES.into_iter().take(3 + step) {
+            assert!(put(id, pixels));
+            stand.cx.update_window(stand.window, |_, window, cx| settle(window, cx)).unwrap();
+        }
+        stand.pass(10. + step as f64 * 3.);
+        let shot = stand.pixels();
+        stand.pass(11. + step as f64 * 3.);
+        assert_eq!(stand.painted(), (before.0, before.1 + 1));
+        stand.repaint();
+        assert!(shot == stand.pixels());
+    }
+}
+
+#[test]
+fn a_picture_and_a_waiting_ring_advance_together() {
+    let _guard = exclusive();
+    let (mut stand, [id]) = with_pictures(1., SOLID);
+    WAIT.set(Some(EVERY));
+    let picture = Part::Picture(id, [4., 6., 48., 27.], ALL, 3.);
+    stand.change(&[blocks(90), vec![picture, Part::Ring]].concat());
+    let mut shots = Vec::new();
+    for (at, pixels) in PICTURES.into_iter().enumerate() {
+        assert!(put(id, pixels));
+        stand.cx.update_window(stand.window, |_, window, cx| settle(window, cx)).unwrap();
+        let painted = painted_items();
+        stand.pass(moment(at as u32 + 1));
+        if at > 0 { assert!(painted_items() - painted < 15, "step {at}"); }
+        shots.push((pixels, TEST_TIME.get(), stand.pixels()));
+    }
+    for (at, (pixels, time, shot)) in shots.into_iter().enumerate() {
+        TEST_TIME.set(time);
+        push(id, pixels);
+        stand.repaint();
+        assert!(shot == stand.pixels(), "step {at}");
+    }
+    WAIT.set(None);
+}
+
+#[test]
+fn a_picture_shared_by_windows_never_changes_just_one_of_them() {
+    let _guard = exclusive();
+    let (mut stand, [id]) = with_pictures(1., SOLID);
+    let picture = Part::Picture(id, [4., 6., 48., 27.], ALL, 3.);
+    stand.change(&[picture]);
+    assert!(put(id, CLEAR));
+    let other = stand.cx.open_headless_window(size(px(120.), px(90.)), screen).unwrap().into();
+    stand.cx.platform().window(other).unwrap().simulate_scale_factor_change(1.);
+    let first = std::mem::replace(&mut stand.window, other);
+    stand.repaint();
+    assert!(!loom_image_play(id));
+    let clear = stand.pixels();
+    stand.window = first;
+    let before = stand.painted().0;
+    stand.present();
+    assert!(stand.painted().0 > before);
+    assert!(stand.pixels() == clear);
+    assert!(!loom_image_play(id));
+}
+
+#[test]
+fn a_new_scale_a_theme_and_a_scroll_take_priority_over_a_picture() {
+    let _guard = exclusive();
+    let (mut stand, [id]) = with_pictures(1., SOLID);
+    let picture = Part::Picture(id, [4., 6., 48., 27.], ALL, 3.);
+    let ground = Part::Block(ALL, 0., 0xf0f0f0ff);
+    for step in 0..4 {
+        if step == 3 {
+            gpui::VisualTestContext::from_window(stand.window, &stand.cx).simulate_accessibility_activation();
+            stand.repaint();
+        }
+        push(id, SOLID);
+        stand.change(&[picture]);
+        let before = stand.painted().0;
+        if step == 1 {
+            loom_host_redraw();
+            stand.cx.update_window(stand.window, |_, window, cx| settle(window, cx)).unwrap();
+        }
+        assert!(put(id, CLEAR));
+        stand.cx.update_window(stand.window, |_, window, cx| settle(window, cx)).unwrap();
+        match step {
+            0 => stand.cx.platform().window(stand.window).unwrap().simulate_scale_factor_change(1.5),
+            1 => PARTS.set(vec![ground, picture]),
+            2 => { stand.change(&[ground]); }
+            _ => {}
+        }
+        stand.present();
+        assert!(stand.painted().0 > before, "step {step}");
+        let shot = stand.pixels();
+        stand.repaint();
+        assert!(shot == stand.pixels(), "step {step}");
     }
 }

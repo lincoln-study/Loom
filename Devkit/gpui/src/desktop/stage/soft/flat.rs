@@ -34,6 +34,10 @@ fn sign_turn(key: &mut Vec<u32>, resolution: f32, [width, height]: [u32; 2], tur
 }
 
 pub(super) fn picture(s: &mut Stage, group: &mut Group, place: Bounds<Pixels>, turn: Option<Placement>, clips: &[RoundedArea]) -> Option<Arc<RenderImage>> {
+    s.frame.captured.extend(group.parts.iter().filter_map(|(_, part)| match part {
+        super::Part::Picture(.., data) => Some(data.id),
+        _ => None,
+    }));
     let (scale, [left, top, ..]) = (s.scale, edges(&place));
     let [width, height] = output_size(&place, scale);
     let size = if turn.is_some() { group.size(scale) } else { [width, height] };

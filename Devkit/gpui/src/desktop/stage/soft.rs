@@ -229,7 +229,7 @@ impl Layers {
         self.open.last().map(|capture| capture.start)
     }
 
-    fn made(&self, picture: &Arc<RenderImage>) -> bool {
+    pub(super) fn made(&self, picture: &Arc<RenderImage>) -> bool {
         self.held.values().any(|held| Arc::ptr_eq(&held.image, picture))
     }
 

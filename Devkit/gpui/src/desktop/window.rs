@@ -35,6 +35,7 @@ struct Input {
 struct Pending {
     redraw: bool,
     redraw_alone: bool,
+    pictures: Vec<(u32, gpui::ImageId)>,
     quit: bool,
     paste: bool,
     paste_selection: bool,
@@ -119,6 +120,7 @@ struct Shown {
     scale: f32,
     scene: stage::Scene,
     steps: Option<Rc<stage::Steps>>,
+    pictures: Vec<(u32, gpui::ImageId)>,
 }
 
 #[derive(Default)]
@@ -251,6 +253,7 @@ fn await_frame(window: &mut Window, cx: &App) {
 fn request_frame(window: &mut Window, cx: &App) {
     #[cfg(feature = "capture")]
     DUE.set(Some(f64::MIN));
+    SHOWN.with_borrow_mut(|shown| shown.iter_mut().for_each(|shown| shown.pictures.clear()));
     queue_frame(window, cx);
 }
 
@@ -333,18 +336,21 @@ fn advance(window: &mut Window, cx: &mut App) {
 }
 
 fn restage(window: &mut Window, cx: &mut App) {
+    let pictures = SHOWN.with_borrow_mut(|shown| shown.as_mut().map(|shown| std::mem::take(&mut shown.pictures))).unwrap_or_default();
     let Some(shown) = SHOWN.with_borrow(Option::clone)
         .filter(|s| s.window == window.window_handle() && s.scale == window.scale_factor())
     else {
         return window.refresh();
     };
-    let Some(scene) = stage_frame(shown.bounds, window, cx) else { return };
+    let played = play(&shown.scene, &pictures, window, cx);
+    let keeps_parts = played.is_some();
+    let Some(scene) = played.or_else(|| stage_frame(shown.bounds, window, cx)) else { return };
     if scene == shown.scene && !field::moved() && !access::changed() {
         SHOWN.set(Some(Shown { scene, ..shown }));
         surface::unchanged();
         settle(window, cx);
     } else {
-        let is_kept = !window.is_a11y_active() && !shown.scene.has_parts() && !scene.has_parts();
+        let is_kept = !window.is_a11y_active() && (keeps_parts || !shown.scene.has_parts() && !scene.has_parts());
         let steps = is_kept.then(|| stage::Steps::between(&shown.scene, &scene, shown.steps.as_deref(), cx)).flatten().map(Rc::new);
         if steps.is_some() {
             cx.notify(shown.view);
@@ -353,6 +359,41 @@ fn restage(window: &mut Window, cx: &mut App) {
         }
         NEXT.set(Some(Shown { scene, steps, ..shown }));
     }
+}
+
+fn is_followed() -> bool {
+    PACED.get().or(LINKED.get()).is_some()
+}
+
+fn play(scene: &stage::Scene, pictures: &[(u32, gpui::ImageId)], window: &mut Window, cx: &mut App) -> Option<stage::Scene> {
+    let is_asked = is_followed() || field::moved() || access::changed() || PENDING.with_borrow(|p| p.redraw || p.redraw_alone);
+    if pictures.is_empty() || is_asked || !window.is_visible() || window.is_a11y_active() {
+        return None;
+    }
+    let scene = scene.played(pictures, now())?;
+    media::discard(Vec::new(), cx, window);
+    Some(scene)
+}
+
+#[ffi_export]
+pub fn loom_image_play(id: u32) -> bool {
+    #[cfg(feature = "capture")]
+    if TICK.get().is_some() {
+        return false;
+    }
+    if !surface::visible() || is_followed() || NEXT.with_borrow(Option::is_some) {
+        return false;
+    }
+    let is_queued = |pictures: &[(u32, gpui::ImageId)]| pictures.iter().any(|(queued, _)| *queued == id);
+    SHOWN.with_borrow(|shown| {
+        let Some(shown) = shown else { return false };
+        if is_queued(&shown.pictures) || PENDING.with_borrow(|p| is_queued(&p.pictures)) {
+            return true;
+        }
+        let Some(image) = media::playing(id).filter(|image| shown.scene.shows_alone(*image)) else { return false };
+        PENDING.with_borrow_mut(|p| p.pictures.push((id, image)));
+        true
+    })
 }
 
 pub fn staged_at() -> f64 {
@@ -603,8 +644,16 @@ pub fn settle(window: &mut Window, cx: &mut App) {
     if pending.quit {
         cx.quit();
     }
-    if (pending.redraw || pending.redraw_alone) && surface::request_redraw() {
-        request_frame(window, cx);
+    let is_whole = pending.redraw || pending.redraw_alone;
+    if (is_whole || !pending.pictures.is_empty()) && surface::request_redraw() {
+        if is_whole {
+            request_frame(window, cx);
+        } else {
+            SHOWN.with_borrow_mut(|shown| {
+                shown.iter_mut().filter(|shown| !STAGING.get() || !shown.pictures.is_empty()).for_each(|shown| shown.pictures.extend(&pending.pictures));
+            });
+            queue_frame(window, cx);
+        }
     }
     let delay = pending.wake.into_iter().chain(access::next_update(now())).reduce(f64::min);
     let paced = pending.pace.map(|wait| paced(STAGED_AT.get(), wait));
@@ -784,7 +833,7 @@ impl Render for Screen {
                         let staged = next.or_else(|| {
                             stage::expect_single_frame();
                             let scene = stage_frame(bounds, window, cx)?;
-                            Some(Shown { window: handle, view: window.current_view(), bounds, scale, scene, steps: None })
+                            Some(Shown { window: handle, view: window.current_view(), bounds, scale, scene, steps: None, pictures: Vec::new() })
                         });
                         let Some(shown) = staged else {
                             if !window.is_visible() {
@@ -1679,7 +1728,7 @@ pub fn loom_host_redraw() {
 #[ffi_export]
 pub fn loom_host_drawing() {
     panes::share_requests();
-    PENDING.with_borrow_mut(|p| (p.redraw, p.redraw_alone) = (false, false));
+    PENDING.with_borrow_mut(|p| (p.redraw, p.redraw_alone, p.pictures) = (false, false, Vec::new()));
 }
 
 #[ffi_export]

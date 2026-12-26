@@ -776,7 +776,7 @@ public final class DesktopStage: LoomWindowSystem {
     private final class Picture {
         let id = loom_image_create()
         let scale: Double
-        private(set) weak var shown: LoomPixelImage?
+        weak var shown: LoomPixelImage?
         private(set) var leaving: Picture?
         private var start: Double?
 
@@ -1117,6 +1117,14 @@ public final class DesktopStage: LoomWindowSystem {
         LoomHostMotion.now = { Shot.uptime + RenderWindows.ahead }
         LoomHostMotion.onNeedsFrame = { RenderWindows.redraw() }
         LoomHostMotion.onNeedsWindowFrame = { RenderWindows.redraw($0) }
+        SimpleLayer.playPicture = { layer, window, previous, image in
+            guard let stage = RenderWindows.current.stage, stage.window === window, !LoomHostMotion.isRunning(in: stage.window),
+                  let picture = stage.pictures[id(layer)], let shown = picture.shown, shown === previous,
+                  shown.width == image.width, shown.height == image.height, picture.leaving == nil,
+                  loom_image_play(picture.id), PicturePixels.show(image, as: picture.id) else { return false }
+            picture.shown = image
+            return true
+        }
         if let presenter { LoomPresentedWindow.presenter = presenter }
         LoomDustLayer.drawsSpecks = { $0.specks(at: $1, $2) }
         LoomFlights.host = { FlightDeck(holding($0)?.screen) }

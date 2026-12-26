@@ -306,6 +306,7 @@ static inline LoomLottieImage loom_image_load_lottie(const uint8_t *_Nonnull dat
     return loom_image_open_lottie((LoomImageBytes){data, length});
 }
 uint32_t loom_image_create(void);
+bool loom_image_play(uint32_t id);
 bool loom_image_push(uint32_t id, uint32_t width, uint32_t height, LoomImageBytes rgba);
 static inline bool loom_image_show(uint32_t id, uint32_t width, uint32_t height, const uint8_t *_Nonnull rgba, size_t length) {
     return loom_image_push(id, width, height, (LoomImageBytes){rgba, length});

@@ -4,12 +4,13 @@ mod hidden;
 mod layer;
 mod drawing;
 mod part;
+mod playing;
 mod replay;
 pub(super) mod soft;
 
 pub use cycle::Steps;
 #[cfg(all(test, feature = "capture"))]
-pub use {cycle::loom_path_cycle, part::{loom_part_begin, loom_part_end}, layer::{loom_fade_begin, loom_fade_end, loom_mix_end, loom_round_begin, loom_round_end}, soft::{loom_blur_begin, loom_blur_end}};
+pub use {cycle::loom_path_cycle, part::{loom_part_begin, loom_part_end}, layer::{loom_fade_begin, loom_fade_end, loom_mix_end, loom_round_begin, loom_round_end}, soft::{loom_blur_begin, loom_blur_end, loom_shade_begin, loom_shade_end}};
 
 use super::{
     backdrop::Backdrop,
@@ -104,7 +105,7 @@ enum Step {
     Close,
 }
 
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 enum Shape {
     Masked(Box<Shape>, std::sync::Arc<[Bounds<Pixels>]>),
     Quad(Bounds<Pixels>, Corners<Pixels>, Fill, Edges<Pixels>, Hsla),
@@ -237,20 +238,21 @@ impl PartialEq for Outline {
     }
 }
 
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 struct Item {
     clip: Bounds<Pixels>,
     shape: Shape,
     curve: CornerCurve,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Frame {
     viewport: Bounds<Pixels>,
     items: Vec<Item>,
     stops: Vec<Stop>,
     colors: Vec<u32>,
     cycles: Vec<cycle::Cycling>,
+    captured: Vec<gpui::ImageId>,
     specks: usize,
 }
 
@@ -260,6 +262,7 @@ impl Frame {
         self.stops.clear();
         self.colors.clear();
         self.cycles.clear();
+        self.captured.clear();
         self.specks = 0;
     }
 }
@@ -1122,7 +1125,12 @@ pub fn forget_glyphs() {
 }
 
 pub fn image(draw: media::Draw) {
-    stage(|s| s.push(Some(draw.bounds), Shape::Image(draw)));
+    stage(|s| {
+        if s.layers.is_open() || s.parts.is_open() {
+            s.frame.captured.push(draw.data.id);
+        }
+        s.push(Some(draw.bounds), Shape::Image(draw));
+    });
 }
 
 pub fn backdrop(backdrop: Backdrop) -> bool {
