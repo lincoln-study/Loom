@@ -733,6 +733,7 @@ impl Render for Screen {
             .size_full()
             .on_key_down(cx.listener(|_, event: &KeyDownEvent, window, cx| {
                 panes::enter(window);
+                access::end_scroll();
                 if drag_out::ends_with(&event.keystroke.key) {
                     return cx.stop_propagation();
                 }
@@ -899,6 +900,7 @@ fn listen(window: &mut Window) {
     window.on_mouse_event(|e: &MouseDownEvent, phase, window, cx| {
         if phase.bubble() && !drag_out::replaying() {
             panes::enter(window);
+            access::end_scroll();
             if e.button == MouseButton::Left {
                 carry::pressed(window, cx);
             }
@@ -970,6 +972,9 @@ fn listen(window: &mut Window) {
                 }
             };
             let normalized = super::scroll::normalize(unit, super::scroll::DEFAULT_LINE_HEIGHT_PX);
+            if !normalized.is_zero() {
+                access::scrolled(now());
+            }
             let momentum = MOMENTUM.take();
             let (x, y) = (e.position.x.into(), e.position.y.into());
             let is_finger = e.source == gpui::ScrollSource::Touch;
@@ -1998,6 +2003,71 @@ mod tests {
         show(&mut visual, 11.35);
         assert!(DESCRIBED.take().is_empty(), "a still screen wakes no more");
 
+        TEST_TIME.set(None);
+        drop(visual);
+        drop(cx);
+        forget();
+        surface::recycle();
+    }
+
+    #[test]
+    fn a_screen_under_the_wheel_is_described_when_it_rests_or_a_key_or_a_press_arrives() {
+        thread_local! {
+            static DESCRIBED: RefCell<Vec<bool>> = RefCell::default();
+        }
+        extern "C" fn frame(_: f32, _: f32, _: f32, _: f64) {
+            DESCRIBED.with_borrow_mut(|d| d.push(access::loom_access_active()));
+        }
+        extern "C" fn turned(_: f32, _: f32, _: f32, _: f32, _: bool) {
+            loom_host_redraw();
+        }
+        extern "C" fn pressed(_: u32, _: u32, _: u32) {
+            loom_host_redraw();
+        }
+        extern "C" fn clicked(kind: u32, _: f32, _: f32, _: u32, _: u32, _: u32) {
+            if kind == 1 {
+                loom_host_redraw();
+            }
+        }
+
+        let _guard = media::tests::exclusive();
+        forget();
+        surface::recycle();
+        install_hooks(frame, clicked, turned, pressed);
+        let mut cx = TestAppContext::builder().with_text_system(gpui_platform::current_text_system()).build();
+        let handle = cx.open_window(size(px(480.), px(320.)), screen_view);
+        let mut visual = gpui::VisualTestContext::from_window(handle.into(), &cx);
+        visual.simulate_accessibility_activation();
+        visual.update(|window, _| window.activate_window());
+        visual.run_until_parked();
+        TEST_TIME.set(Some(9.));
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        visual.run_until_parked();
+        let show = |visual: &mut gpui::VisualTestContext, time: f64, input: Option<gpui::PlatformInput>| {
+            TEST_TIME.set(Some(time));
+            if let Some(input) = input {
+                visual.update(|window, cx| window.dispatch_event(input, cx));
+            }
+            visual.platform_window().simulate_scheduled_frame();
+            visual.run_until_parked();
+            DESCRIBED.take()
+        };
+        let position = gpui::point(px(50.), px(50.));
+        let notch = || Some(gpui::PlatformInput::Scroll(ScrollEvent { position, delta: ScrollDelta::Lines(gpui::point(0., -1.)), ..Default::default() }));
+        let key = gpui::PlatformInput::KeyDown(KeyDownEvent { keystroke: Keystroke::parse("tab").unwrap(), is_held: false, prefer_character_input: false });
+        let press = gpui::PlatformInput::MouseDown(MouseDownEvent { button: MouseButton::Left, position, click_count: 1, ..Default::default() });
+        for (start, input) in [(10., None), (20., Some(key)), (30., Some(press))] {
+            show(&mut visual, start - 0.5, None);
+            for frame in 0..30 {
+                assert_eq!(show(&mut visual, start + f64::from(frame) / 60., notch()), [false], "{start} {frame}");
+            }
+            if input.is_some() {
+                assert_eq!(show(&mut visual, start + 0.5, input).first(), Some(&true), "{start}");
+            } else {
+                visual.advance_clock(Duration::from_millis(300));
+                assert_eq!(show(&mut visual, start + 0.8, None), [true], "{start}");
+            }
+        }
         TEST_TIME.set(None);
         drop(visual);
         drop(cx);

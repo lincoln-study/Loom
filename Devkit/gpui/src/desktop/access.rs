@@ -256,6 +256,14 @@ impl Snapshot {
 type Perform = extern "C" fn(u64, u32, u32, f64, char_p::Raw);
 
 const UPDATE_PERIOD: f64 = 0.1;
+const SCROLL_PERIOD: f64 = 1.;
+const SCROLL_REST: f64 = 0.25;
+
+#[derive(Clone, Copy)]
+struct Scroll {
+    began: f64,
+    last: f64,
+}
 
 #[derive(Default)]
 struct Tree {
@@ -263,6 +271,7 @@ struct Tree {
     updating: bool,
     screen_reader: bool,
     updated: Option<f64>,
+    scroll: Option<Scroll>,
     frames: u32,
     scale: f64,
     current: Snapshot,
@@ -283,8 +292,8 @@ impl Tree {
             && self.scale == scale
             && self.screen_reader == screen_reader;
         self.screen_reader = screen_reader;
-        let recent = self.updated.is_some_and(|at| (0. ..UPDATE_PERIOD).contains(&(now - at)));
-        self.updating = active && !(continues && recent);
+        let waits = self.updated.zip(self.due()).is_some_and(|(at, due)| (at..due).contains(&now));
+        self.updating = active && !(continues && waits);
         if self.updating {
             self.updated = Some(now);
         }
@@ -303,9 +312,27 @@ impl Tree {
         self.stand_ins.clear();
     }
 
+    fn due(&self) -> Option<f64> {
+        let at = self.updated?;
+        let soonest = at + UPDATE_PERIOD;
+        let Some(scroll) = self.scroll.filter(|_| !self.screen_reader) else {
+            return Some(soonest);
+        };
+        let latest = at.max(scroll.began) + SCROLL_PERIOD;
+        Some((scroll.last + SCROLL_REST).min(latest).max(soonest))
+    }
+
     fn next_update(&self, now: f64) -> Option<f64> {
-        let at = self.updated.filter(|_| self.active && !self.updating)?;
-        Some((at + UPDATE_PERIOD - now).clamp(0.03, UPDATE_PERIOD))
+        let due = self.due().filter(|_| self.active && !self.updating)?;
+        Some((due - now).clamp(0.03, SCROLL_PERIOD))
+    }
+
+    fn scrolled(&mut self, now: f64) {
+        let began = self
+            .scroll
+            .filter(|scroll| (0. ..SCROLL_REST).contains(&(now - scroll.last)))
+            .map_or(now, |scroll| scroll.began);
+        self.scroll = Some(Scroll { began, last: now });
     }
 
     fn arena_capacity_bytes(&self) -> usize {
@@ -446,6 +473,14 @@ pub fn withdraw(window: &mut Window, cx: &mut App) {
 
 pub fn next_update(now: f64) -> Option<f64> {
     TREE.with_borrow(|tree| tree.next_update(now))
+}
+
+pub fn scrolled(now: f64) {
+    TREE.with_borrow_mut(|tree| tree.scrolled(now));
+}
+
+pub fn end_scroll() {
+    TREE.with_borrow_mut(|tree| tree.scroll = None);
 }
 
 pub fn reset() {
@@ -701,6 +736,7 @@ fn perform((id, part): (u64, u32), code: u32, value: f64, text: &str) {
     let Some(perform) = PERFORM.get() else {
         return;
     };
+    end_scroll();
     if text.is_empty() {
         perform(id, part, code, value, char_p::Ref::from(c"").into());
         return;
@@ -1426,6 +1462,60 @@ mod tests {
         tree.shown.copy_from(&tree.current);
         tree.forget();
         assert!(tree.current.nodes.is_empty() && tree.shown.nodes.is_empty() && !tree.screen_reader);
+    }
+
+    fn described(tree: &mut Tree, screen_reader: bool, frames: std::ops::RangeInclusive<u32>, scrolls: impl Fn(u32) -> bool) -> Vec<u32> {
+        frames
+            .filter(|&frame| {
+                let now = f64::from(frame) / 100.;
+                if scrolls(frame) {
+                    tree.scrolled(now);
+                }
+                tree.begin(true, screen_reader, 1., now);
+                assert_eq!(tree.next_update(now).is_none(), tree.updating);
+                tree.updating
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_page_under_the_wheel_is_described_when_it_rests() {
+        let _guard = crate::desktop::media::tests::exclusive();
+        let mut tree = Tree::default();
+        assert_eq!(described(&mut tree, false, 0..=0, |_| false), [0]);
+        assert!(described(&mut tree, false, 500..=560, |frame| frame <= 540 && frame % 20 == 0).is_empty());
+        assert!(tree.next_update(5.6).is_some_and(|wait| (0.049..0.051).contains(&wait)), "a page that rests wakes the window once more");
+        assert_eq!(described(&mut tree, false, 561..=590, |_| false), [565, 575, 585]);
+    }
+
+    #[test]
+    fn a_page_that_never_rests_is_described_once_a_second() {
+        let _guard = crate::desktop::media::tests::exclusive();
+        let mut tree = Tree::default();
+        assert_eq!(described(&mut tree, false, 0..=0, |_| false), [0]);
+        assert_eq!(described(&mut tree, false, 500..=830, |_| true), [600, 700, 800]);
+    }
+
+    #[test]
+    fn a_screen_reader_follows_the_wheel_ten_times_a_second() {
+        let _guard = crate::desktop::media::tests::exclusive();
+        let mut tree = Tree::default();
+        assert_eq!(described(&mut tree, true, 500..=525, |_| true), [500, 510, 520]);
+    }
+
+    #[test]
+    fn a_window_without_a_tree_does_not_wait_for_the_wheel() {
+        let _guard = crate::desktop::media::tests::exclusive();
+        let mut tree = Tree::default();
+        for frame in 0..50 {
+            let now = f64::from(frame) / 100.;
+            tree.scrolled(now);
+            tree.begin(false, false, 1., now);
+            assert!(!tree.updating && tree.next_update(now).is_none());
+        }
+        tree.scrolled(0.5);
+        tree.begin(true, false, 1., 0.5);
+        assert!(tree.updating, "a tool that connects under the wheel waits for nothing");
     }
 
     #[test]

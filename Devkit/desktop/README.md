@@ -581,7 +581,7 @@ python3 Tests/ime/hosted.py
 
 ## Screen readers
 
-While assistive technology is connected, every frame describes the screen to it: roles, labels, values and actions, by the rules in [accessibility](../../Sources/LoomCompiler/Docs/accessibility.md). Without it the tree is not built. The text of a secure field is never described, except for the digits of a `CodeField`, which are read cell by cell like in LoomUI.
+While assistive technology is connected, the screen is described to it: roles, labels, values and actions, by the rules in [accessibility](../../Sources/LoomCompiler/Docs/accessibility.md). A screen that moves is described at most ten times a second. While no screen reader runs, the description also waits for the wheel and the touchpad: it comes 0.25 s after their last event, at least once a second, and without this wait after a key, a press or an action of the program that reads. Without assistive technology the tree is not built. The text of a secure field is never described, except for the digits of a `CodeField`, which are read cell by cell like in LoomUI.
 
 The text of a `TextField`, `SearchField` and `TokenField` can be read by characters, words and lines. The field that has the focus also gives its caret, its selection and the places of its visible lines, and a screen reader can set the caret and the selection. A secure or secret field gives none of this. A view that is `busy` is announced with `Loading` after 0.25 s and with `Done` at the end, as in LoomUI.
 
