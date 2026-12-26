@@ -4,7 +4,7 @@ import LoomCompiler
 import LoomCore
 import XCTest
 
-final class FieldTests: ScreenTestCase {
+final class FieldTests: DesktopTextTestCase {
     private final class Measurer: TextMeasurer {
         func measureText(_ element: Element, maxWidth: CGFloat) -> CGSize { CGSize(width: 40, height: 16) }
         func imageSize(_ element: Element) -> CGSize { .zero }
@@ -25,21 +25,16 @@ final class FieldTests: ScreenTestCase {
     }
 
     func testUnboundFieldKeepsTypedText() throws {
-        let (session, field) = try open("""
-        VStack { TextField("Name") }
-        """)
+        let (session, field) = try open(#"VStack { TextField("Name") }"#)
         type("ab", into: field, session)
         XCTAssertEqual(field.edit.text, "ab")
     }
 
     private func nameScreen() throws -> Screen {
-        let size = CGSize(width: 300, height: 100)
-        let screen = try open(#"VStack { TextField("Name").id("name") }"#, size: size)
-        return screen
+        try open(#"VStack { TextField("Name").id("name") }"#, size: CGSize(width: 300, height: 100))
     }
 
     func testLinesPastedIntoAOneLineFieldKeepASpaceBetweenThem() throws {
-        prepareDesktopText()
         for (limit, expected) in [("", "one two three"), (".lineLimit(4)", "one\ntwo\n\nthree\n")] {
             let document = try LoomCompiler.compile("VStack { TextField(\"Name\").id(\"name\")\(limit) }"), size = CGSize(width: 300, height: 200)
             let screen = try Screen(document: document, title: "", size: size, state: [:])
@@ -77,7 +72,6 @@ final class FieldTests: ScreenTestCase {
     }
 
     func testExternalReplacementBringsTheCaretBackIntoView() throws {
-        prepareDesktopText()
         let size = CGSize(width: 200, height: 100)
         let screen = try open(#"""
         state text = ""
@@ -118,7 +112,6 @@ final class FieldTests: ScreenTestCase {
     }
 
     func testFieldEmptiedByItsDocumentShowsItsStart() throws {
-        prepareDesktopText()
         let size = CGSize(width: 300, height: 100)
         let screen = try make("""
         state text = ""
@@ -508,7 +501,6 @@ final class FieldTests: ScreenTestCase {
     }
 
     private func noteScreen(_ note: String, _ options: String = "", kind: String = "TextField") throws -> (Screen, Field) {
-        prepareDesktopText()
         let size = CGSize(width: 300, height: 400)
         let screen = try make("""
         state note = "\(note)"
@@ -527,7 +519,6 @@ final class FieldTests: ScreenTestCase {
     }
 
     func testAGrowingFieldIsAsTallAsTheLinesItDraws() throws {
-        prepareDesktopText()
         let size = CGSize(width: 300, height: 200)
         for padding in ["", ".padding(leading: 30)", ".padding(h: 16)"] {
             for width in stride(from: 120, through: 200, by: 2) {
@@ -545,7 +536,6 @@ final class FieldTests: ScreenTestCase {
     }
 
     func testTheCaretStaysInViewAfterTrailingSpaces() throws {
-        prepareDesktopText()
         for (kind, text, rightToLeft) in [("TextField", "a line that is longer than its field     ", false), ("TextField", "one     ", true), ("SearchField", "one     ", true)] {
             let size = CGSize(width: 200, height: 40)
             let screen = try make("state note = \"\"\nVStack { \(kind)(\"Note\", text: $note).id(\"note\").frame(width: 160) }", size: size, rightToLeft: rightToLeft)
@@ -580,7 +570,6 @@ final class FieldTests: ScreenTestCase {
     }
 
     func testTheCaretStaysInViewAfterSpacesBehindRightToLeftText() throws {
-        prepareDesktopText()
         for (kind, rightToLeft) in [("TextField", false), ("TextField", true), ("SearchField", false), ("SearchField", true)] {
             for word in ["שלום", "مرحبا", String(repeating: "שלום ", count: 12) + "עולם"] {
                 let size = CGSize(width: 200, height: 40)
@@ -612,7 +601,6 @@ final class FieldTests: ScreenTestCase {
     }
 
     func testTheCaretOfAGrowingFieldStaysInViewAfterSpacesAtTheEndOfALine() throws {
-        prepareDesktopText()
         for rightToLeft in [false, true] {
             for word in ["one", "שלום"] {
                 let document = try LoomCompiler.compile("state note = \"\"\nVStack { TextField(\"Note\", text: $note).lineLimit(3).id(\"note\").frame(width: 90) }")
@@ -632,7 +620,6 @@ final class FieldTests: ScreenTestCase {
     }
 
     func testOnlySpacesBehindRightToLeftTextMoveAField() throws {
-        prepareDesktopText()
         for (kind, hint, note, options, moves) in [("TextField", "Note", "שלום ", "", true), ("SearchField", "Note", "שלום ", "", true), ("TextField", "Note", "", ".prefix(\"שלום \")", true),
                                                    ("TextField", "Note", "שלום", "", false), ("TextField", "Note", "hi ", "", false), ("TextField", "Note", "hi שלום ", "", false),
                                                    ("TextField", "שלום ", "", "", false), ("SearchField", "שלום ", "", "", false),
@@ -648,7 +635,6 @@ final class FieldTests: ScreenTestCase {
     }
 
     func testTheCaretStaysInViewWhenTheFieldChangesItsSize() throws {
-        prepareDesktopText()
         for lines in [1, 3] {
             let screen = try make("""
             state note = "a line that is longer than its field"
@@ -681,7 +667,6 @@ final class FieldTests: ScreenTestCase {
     }
 
     func testTheCaretStaysInViewWhenTheFieldChangesItsLook() throws {
-        prepareDesktopText()
         let size = CGSize(width: 120, height: 40)
         for (options, rightToLeft) in [(".secure(!changed)", false), (".padding(leading: changed ? 60 : 8)", false), (".padding(leading: changed ? 60 : 8)", true), (".font(changed ? 24 : 13)", false)] {
             let screen = try make("""
@@ -720,7 +705,6 @@ final class FieldTests: ScreenTestCase {
     }
 
     func testARightToLeftFieldStartsAtTheRight() throws {
-        prepareDesktopText()
         for (options, start) in [("", 10.0), (".lineLimit(3)", 10), (".padding(leading: 30)", 30), (".padding(trailing: 30)", 10)] {
             let size = CGSize(width: 200, height: 40)
             let screen = try make("state note = \"one\"\nVStack { TextField(\"Note\", text: $note)\(options).background(.surface).id(\"note\").frame(width: 160) }", size: size, rightToLeft: true)
@@ -742,7 +726,6 @@ final class FieldTests: ScreenTestCase {
     }
 
     func testAParagraphStartsAtTheEdgeOfItsLanguageAndTheArrowsFollowIt() throws {
-        prepareDesktopText()
         let document = try LoomCompiler.compile("state note = \"\"\nVStack { TextField(\"Note\", text: $note).lineLimit(4).background(.surface).id(\"note\").frame(width: 160) }")
         let size = CGSize(width: 200, height: 120), screen = try Screen(document: document, title: "", size: size, state: [:])
         screen.frame(size, scale: 1, time: 0)
@@ -772,7 +755,6 @@ final class FieldTests: ScreenTestCase {
     }
 
     private func directionScreen(_ text: String, _ kind: String = "TextField", _ modifiers: String = "", width: Double = 300, rightToLeft: Bool = false) throws -> (Screen, Field) {
-        prepareDesktopText()
         let document = try LoomCompiler.compile("state note = \"\"\nVStack { \(kind)(\"Note\", text: $note)\(modifiers).id(\"note\").frame(width: \(width)) }")
         let size = CGSize(width: width + 40, height: 240), screen = try Screen(document: document, title: "", size: size, state: ["note": .string(text)], rightToLeft: rightToLeft)
         screen.frame(size, scale: 1, time: 0)
@@ -1237,7 +1219,6 @@ final class FieldTests: ScreenTestCase {
         let rare = ["        ", String(repeating: " ", count: 25), "\t", "\u{200F}", "\u{200E}", "\u{200C}"]
         let breaks = ["\n", "\n", "\n\n", "\r\n", "\u{2028}"]
         let prefixed = ".prefix(\"שם: \").suffix(\" ok\")", suffixed = ".prefix(\"$ \").suffix(\" שח\")"
-        prepareDesktopText()
         for (modifiers, width, count) in [("", 300.0, 60), ("", 60, 30), (prefixed, 300, 30), (".lineLimit(8)", 300, 60), (".lineLimit(8)", 130, 90),
                                           (".lineLimit(8)", 45, 60), ("\(prefixed).lineLimit(6)", 150, 40), ("\(suffixed).lineLimit(3)", 90, 40)] {
             let document = try LoomCompiler.compile("state note = \"\"\nVStack { TextField(\"Note\", text: $note)\(modifiers).id(\"note\").frame(width: \(width)) }")
@@ -1273,7 +1254,6 @@ final class FieldTests: ScreenTestCase {
     }
 
     func testAHostSetsTheInsetOfSingleLineFields() throws {
-        prepareDesktopText()
         let document = try LoomCompiler.compile("""
         state code = "+44"
         VStack(alignment: .leading, spacing: 0) {
@@ -1621,7 +1601,6 @@ final class FieldTests: ScreenTestCase {
     }
 
     func testWrappedFieldEdgesUseOriginalTextOffsets() throws {
-        prepareDesktopText()
         let typesetter = try Typesetter(palette: Palette(file: nil, name: "Day"), images: Images(icons: nil, media: nil))
         for secure in [false, true] {
             let (session, field) = try open("""

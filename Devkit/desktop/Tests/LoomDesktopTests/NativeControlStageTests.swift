@@ -107,8 +107,7 @@ final class NativeControlStageTests: OpenStageTestCase {
     }
 
     func testFocusGoesToTheControlAndNotToAHiddenField() throws {
-        let input = Input()
-        let (view, screen) = try show(source, context(hosted: input))
+        let input = Input(), (view, screen) = try show(source, context(hosted: input))
         XCTAssertTrue(screen.focus(on: "city"))
         XCTAssertEqual(view.focusedFieldId, "city")
         XCTAssertTrue(screen.focus(on: "name"))
@@ -118,6 +117,18 @@ final class NativeControlStageTests: OpenStageTestCase {
         XCTAssertTrue(screen.focus(on: "city"))
         XCTAssertFalse(view.window?.focusTarget === input.field)
         XCTAssertEqual(view.focusedFieldId, "city")
+    }
+
+    func testAPageInASlotKeepsTheCaretWhenThePageAroundItChanges() throws {
+        let slot = #"Media("editor").fillWidth().fillHeight()"#, (page, _) = try show("state row = false\nif row { HStack { \(slot) } } else { \(slot) }", context(hosted: nil))
+        let editor = LoomView(document: try LoomCompiler.compile(source), frame: page.bounds, trust: .app)
+        page.media = { _, _ in LoomHostedControl(editor) }
+        XCTAssertTrue(editor.focusField(id: "name"))
+        page.runtime.set("row", .bool(true))
+        page.updateNow()
+        XCTAssertEqual(editor.focusedFieldId, "name")
+        page.update(context: page.context, document: try LoomCompiler.compile(slot))
+        XCTAssertEqual(editor.focusedFieldId, "name")
     }
 
     func testAViewMayUpdateWhileTheFieldOfItsFormerDocumentLosesTheFocus() throws {
@@ -130,9 +141,12 @@ final class NativeControlStageTests: OpenStageTestCase {
         }
         defer { NotificationCenter.default.removeObserver(observer) }
         view.update(context: context(hosted: input), document: try LoomCompiler.compile(source.replacingOccurrences(of: "City", with: "Town")))
+        XCTAssertEqual(updates, 0)
+        XCTAssertTrue(view.window?.focusTarget === input.field)
+        view.update(context: context(hosted: input), document: try LoomCompiler.compile("Rect()"))
         XCTAssertEqual(updates, 1)
         XCTAssertNil(view.window?.focusTarget)
-        XCTAssertTrue(input.field.superview === view)
+        XCTAssertNil(input.field.superview)
     }
 
     func testAClickReachesAViewAboveNativesAndNotTheHostedControlUnderIt() throws {
@@ -175,10 +189,8 @@ final class NativeControlStageTests: OpenStageTestCase {
 
     func testShakeWholeMovesContainerAndHostedControlTogetherAndBeepsOnce() throws {
         let inside = Input(), outside = Input()
-        let beep = Screen.beep
         var beeps = 0
-        Screen.beep = { beeps += 1 }
-        defer { Screen.beep = beep }
+        hold(Screen.beep, { beeps += 1 }) { Screen.beep = $0 }
         let context = LoomUIContext(theme: .light, localize: { $0 }, nativeControls: [.textField], makeNativeControl: { element, _ in
             guard element.kind == .textField else { return nil }
             return element.style.id == "inside" ? inside : outside
