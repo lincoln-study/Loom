@@ -124,12 +124,20 @@ impl<'a> Pointer<'a> {
     fn drag(&mut self, point: Point) {
         self.at = point;
         self.travel.move_to(point, SLOP);
-        self.send(&[Touch::MovePress { point, threshold: SLOP }, self.hover(false)]);
+        let threshold = SLOP;
+        self.send(&[
+            Touch::MovePress { point, threshold },
+            Touch::DragMove { point, threshold, modifiers: 0 },
+            self.hover(false),
+        ]);
     }
 
     fn release(&mut self, clicks: u32) {
         let point = self.at;
-        let mut inputs = vec![Touch::PressHandlerEnd { point: Some(point) }];
+        let mut inputs = vec![
+            Touch::PressHandlerEnd { point: Some(point) },
+            Touch::DragEnd { point, threshold: SLOP, modifiers: 0 },
+        ];
         if !self.travel.is_drag {
             inputs.push(Touch::DoubleTap { point, clicks });
         }
