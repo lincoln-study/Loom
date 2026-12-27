@@ -20,6 +20,9 @@ mod fast;
 pub(crate) use fast::{ExprPlan, try_eval};
 #[cfg(test)]
 mod limit_tests;
+mod scan;
+#[cfg(test)]
+mod scan_tests;
 mod search;
 
 pub(crate) struct Budget {
@@ -227,6 +230,7 @@ impl Machine<'_, '_> {
         }
     }
 
+    #[inline(never)]
     fn environment_calls(
         &mut self,
         code: &[Instruction],
@@ -793,7 +797,7 @@ impl Machine<'_, '_> {
                     }
                     self.budget.consume(slice - left);
                     let probe = crate::probe::call(f);
-                    let value = self.each(
+                    let value = self.walk(
                         op,
                         f,
                         source,
