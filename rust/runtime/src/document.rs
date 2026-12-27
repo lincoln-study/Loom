@@ -102,6 +102,7 @@ pub(crate) struct DocumentFacts {
     pub(crate) skip_field_labels: bool,
     pub(crate) reads_media: bool,
     pub(crate) doc_has_targets: bool,
+    pub(crate) has_pagers: bool,
     pub(crate) matches_views: bool,
     pub(crate) animates: bool,
     pub(crate) blend_paths: std::sync::Arc<[bool]>,
@@ -181,6 +182,10 @@ impl Document<'_> {
                     Some(Kind::TextField | Kind::SearchField | Kind::TokenField)
                 )
             });
+            let has_pagers = self.tree.nodes.iter().any(|node| {
+                Kind::from_code(node.kind) == Some(Kind::HScroll)
+                    && node.properties.slice(&self.tree.properties).is_some_and(|props| props.iter().any(|p| p.key == 192))
+            });
             let reads_media = self
                 .functions
                 .iter()
@@ -199,6 +204,7 @@ impl Document<'_> {
                 skip_field_labels,
                 reads_media,
                 doc_has_targets,
+                has_pagers,
                 matches_views,
                 animates,
                 blend_paths,

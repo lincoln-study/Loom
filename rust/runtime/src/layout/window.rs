@@ -91,6 +91,20 @@ pub(super) struct Pin {
     pub(super) rows: Vec<PinnedRow>,
 }
 
+impl Pin {
+    fn new(tree: &Tree, scroll: u32, rows: Vec<PinnedRow>) -> Self {
+        let (offset, furthest) = (position(tree, scroll), furthest(tree, scroll));
+        let edge = if tree.anchors_bottom(scroll) {
+            tree.sticks_to_bottom(scroll)
+        } else if starts_right(tree, scroll) {
+            offset >= furthest - 0.5
+        } else {
+            offset <= 0.5
+        };
+        Self { scroll, offset, edge, furthest, rows }
+    }
+}
+
 pub(super) fn position(tree: &Tree, scroll: u32) -> f64 {
     let offset = tree.offset(scroll);
     if tree.n(scroll).kind == Kind::HScroll { offset.x } else { offset.y }
@@ -418,6 +432,15 @@ impl PageLayout {
         }
     }
 
+    fn is_held(&self, rows: u32) -> bool {
+        let tree = &self.layout.tree;
+        self.layout.holds_hidden_pages && tree.is_live(rows) && tree.is_on_hidden_slide(rows)
+    }
+
+    pub(super) fn is_shelved(&self, rows: u32) -> bool {
+        self.is_left_out(rows, true) || self.is_held(rows)
+    }
+
     pub(crate) fn is_left_out(&self, e: u32, hidden: bool) -> bool {
         let tree = &self.layout.tree;
         let mut child = e;
@@ -495,29 +518,16 @@ impl PageLayout {
                 continue;
             }
             let Some((scroll, top)) = list_place(tree, rows) else { continue };
-            if except.iter().any(|p| p.scroll == scroll) {
+            if except.iter().chain(&self.hidden_pins).any(|p| p.scroll == scroll) {
                 continue;
             }
             let Some(seen) = self.window(rows, viewport).filter(|w| w.length.is_finite()) else {
                 continue;
             };
             let at = pins.iter().position(|p| p.scroll == scroll).unwrap_or_else(|| {
-                let offset = position(tree, scroll);
                 let mut rows_buf = pool.pop().unwrap_or_default();
                 rows_buf.clear();
-                pins.push(Pin {
-                    scroll,
-                    offset,
-                    edge: if tree.anchors_bottom(scroll) {
-                        tree.sticks_to_bottom(scroll)
-                    } else if starts_right(tree, scroll) {
-                        offset >= furthest(tree, scroll) - 0.5
-                    } else {
-                        offset <= 0.5
-                    },
-                    furthest: furthest(tree, scroll),
-                    rows: rows_buf,
-                });
+                pins.push(Pin::new(tree, scroll, rows_buf));
                 pins.len() - 1
             });
             if limit != 1 && tree.scroll(scroll).is_some_and(|s| s.target != EMPTY_REVEAL) {
@@ -573,6 +583,14 @@ impl PageLayout {
         for pin in pins.iter_mut() {
             pin.rows.sort_by(|a, b| a.y.total_cmp(&b.y));
         }
+    }
+
+    fn take_hidden_pins(&mut self, pins: &mut Vec<Pin>) {
+        let tree = &self.layout.tree;
+        let hidden = self.hidden_pins.drain(..).filter(|pin| tree.is_live(pin.scroll));
+        pins.extend(hidden.map(|pin| {
+            if pin.offset == position(tree, pin.scroll) { pin } else { Pin::new(tree, pin.scroll, pin.rows) }
+        }));
     }
 
     pub fn can_pin_row(offset: f64, height: f64, first: f64, sticky: bool, header: bool) -> bool {
@@ -709,7 +727,7 @@ impl PageLayout {
                 }
                 continue;
             }
-            if count == 0 || self.is_left_out(rows, true) {
+            if count == 0 || self.is_shelved(rows) {
                 continue;
             }
             let before = now.len() + retained.len();
@@ -870,8 +888,6 @@ impl PageLayout {
             && self.learned == self.revision
             && self.is_calm()
             && self.laid == Some(self.layout_key(viewport))
-            && self.layout.tree.held.is_empty()
-            && self.layout.parked.is_empty()
             && self.layout.tree.n(self.root()).kind != Kind::HScroll
             && !self.has_unbuilt_reveal();
         if calm {
@@ -885,6 +901,7 @@ impl PageLayout {
         let mut held = std::mem::take(&mut self.scratch.held);
         let mut pool = std::mem::take(&mut self.scratch.pin_pool);
         self.fill_pins(viewport, PINNED_ROWS, &[], &mut held, &mut pool);
+        self.take_hidden_pins(&mut held);
         if self.layout.left_places.is_some() && self.pinned.is_empty() {
             self.pinned.extend(held.iter().map(|pin| (pin.scroll, pin.rows.clone())));
         }
@@ -903,6 +920,8 @@ impl PageLayout {
                 self.layout(session, host, viewport)?;
                 self.movers.updates.rearranged |= self.movers.updates.restructured || self.layout.rows_resized;
             }
+            let is_hidden = |pin: &mut Pin| pin.rows.first().is_some_and(|row| self.is_held(row.list));
+            self.hidden_pins = held.extract_if(.., is_hidden).collect();
             held.retain_mut(|pin| {
                 if self.restore_with(pin, &moved, &mut places, &mut starts) {
                     true

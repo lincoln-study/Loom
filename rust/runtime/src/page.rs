@@ -2087,6 +2087,8 @@ impl<'doc> Page<'doc> {
         self.layout.row_keep = surface.row_keep;
         self.layout.reduces_transparency = surface.reduces_transparency;
         self.layout.builds_rows_later = true;
+        let facts = self.session.document().facts();
+        self.layout.layout.holds_hidden_pages = facts.has_pagers && !facts.doc_has_targets;
         let theme_changed = surface.dark != self.surface.dark;
         if self.revision == 0 {
             self.layout.theme = self.session.theme(surface.dark);

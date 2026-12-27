@@ -22,7 +22,7 @@ impl PageLayout {
         if node.kind != Kind::Scroll || distance == 0. {
             return;
         }
-        let limit = if self.lists.iter().any(|&rows| self.is_inside(rows, scroll) && !self.is_left_out(rows, true)) {
+        let limit = if self.lists.iter().any(|&rows| self.is_inside(rows, scroll) && !self.is_shelved(rows)) {
             LIST_AHEAD
         } else {
             AHEAD
@@ -54,7 +54,7 @@ impl PageLayout {
         ];
         let mut pinned = Vec::new();
         for &rows in &self.lists {
-            if !self.is_inside(rows, scroll) || self.is_left_out(rows, true) {
+            if !self.is_inside(rows, scroll) || self.is_shelved(rows) {
                 continue;
             }
             let (count, built) = session.lazy_rows(self.identity(rows))?;
@@ -83,7 +83,7 @@ impl PageLayout {
 
     pub fn pin_rows(&self, scroll: u32) -> Option<(crate::identity::InstanceId, f64, &super::rows::Rows)> {
         self.lists.iter().find_map(|&list| {
-            if !self.is_inside(list, scroll) || self.is_left_out(list, true) { return None; }
+            if !self.is_inside(list, scroll) || self.is_shelved(list) { return None; }
             let seen = self.window(list, Size::default())?;
             let rows = self.layout.tree.rows(list);
             (seen.scroll == Some(scroll) && !seen.across && seen.length.is_finite() && rows.heights.len() == rows.offsets.len())
@@ -92,11 +92,11 @@ impl PageLayout {
     }
 
     pub fn can_follow_row_moves(&self, list: u32) -> bool {
-        self.is_left_out(list, true) || self.window(list, Size::default()).is_some_and(|w| !w.across && w.scroll.is_some())
+        self.is_shelved(list) || self.window(list, Size::default()).is_some_and(|w| !w.across && w.scroll.is_some())
     }
 
     pub fn visible_row_place(&self, list: u32, index: usize) -> Option<(f64, f64, crate::model::Frame)> {
-        if self.is_left_out(list, true) { return None }
+        if self.is_shelved(list) { return None }
         let window = self.window(list, Size::default())?;
         if window.across || window.scroll.is_none() { return None }
         let table = self.layout.tree.rows(list);
@@ -107,7 +107,7 @@ impl PageLayout {
 
     pub fn visible_rows(&self, scroll: u32, slide: f64) -> Option<(u32, std::ops::Range<usize>)> {
         self.lists.iter().find_map(|&rows| {
-            if !self.is_inside(rows, scroll) || self.is_left_out(rows, true) {
+            if !self.is_inside(rows, scroll) || self.is_shelved(rows) {
                 return None;
             }
             let seen = self.window(rows, Size::default())?;
@@ -129,7 +129,7 @@ impl PageLayout {
     pub fn row_in_view(&self, scroll: u32) -> Option<(u32, usize, f64)> {
         let lists = || {
             self.lists.iter().filter_map(|&rows| {
-                if !self.is_inside(rows, scroll) || self.is_left_out(rows, true) {
+                if !self.is_inside(rows, scroll) || self.is_shelved(rows) {
                     return None;
                 }
                 let seen = self.window(rows, Size::default())?;

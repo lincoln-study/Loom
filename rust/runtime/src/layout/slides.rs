@@ -230,6 +230,18 @@ impl Tree {
         ))
     }
 
+    pub(crate) fn is_on_hidden_slide(&self, e: u32) -> bool {
+        let mut child = e;
+        while let Some(host) = self.host(child) {
+            let holds = self.is_pager(host) && !self.scroll(host).is_some_and(|state| state.measures_pages);
+            if holds && !self.attached_slides(host).is_some_and(|(pages, _)| pages.contains(&child)) {
+                return true;
+            }
+            child = host;
+        }
+        false
+    }
+
     pub(crate) fn ink_in_range(
         &self,
         e: u32,

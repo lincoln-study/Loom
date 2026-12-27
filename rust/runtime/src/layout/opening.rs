@@ -90,7 +90,7 @@ impl PageLayout {
         openings.retain_mut(|opening| {
             opening.next = None;
             let Some(rows) = self.live(opening.rows) else { return false };
-            let Some(seen) = self.window(rows, viewport).filter(|_| !self.is_left_out(rows, true)) else { return true };
+            let Some(seen) = self.window(rows, viewport).filter(|_| !self.is_shelved(rows)) else { return true };
             if self.layout.tree.rows(rows).estimate == 0.0 && !has_rows(session, opening.rows) {
                 return true;
             }
@@ -117,7 +117,7 @@ impl PageLayout {
         openings.retain_mut(|opening| {
             opening.place = None;
             let Some(rows) = self.live(opening.rows).filter(|_| has_rows(session, opening.rows)) else { return false };
-            if self.is_left_out(rows, true) {
+            if self.is_shelved(rows) {
                 return true;
             }
             let Some(seen) = self.window(rows, viewport) else { return false };
