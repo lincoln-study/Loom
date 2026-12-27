@@ -209,6 +209,10 @@ impl Frame {
             let key = surface.shader_range.as_ref().map_or(0, |range| (range.start + source as u32) * 8 + 1);
             self.submit_source(ids, index, surface, key)?;
         }
+        if surface.shader.is_some() {
+            self.spans.resize(self.surfaces.len(), 0..0);
+            self.spans[index as usize] = base as usize..self.vertices.len();
+        }
         Ok(())
     }
 

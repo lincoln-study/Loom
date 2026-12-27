@@ -750,6 +750,63 @@ Scene3D(camera: .ortho(size: 4, position: [0,0,10], target: [0,0,0]), background
 }
 
 #[test]
+fn a_heavy_material_keeps_its_blocks_while_others_come_and_go() {
+    let document = compile(
+        r##"
+state step = 0
+shader curve """
+LOOM_MATERIAL(curve) {
+    float v = surface.local.x;
+    for (int i = 0; i < 650; i++) {
+        v += (sin(v) + cos(v) + sin(v * 2.0) + cos(v * 2.0) + sin(v * 3.0) + cos(v * 3.0) + sin(v * 4.0) + cos(v * 4.0)) * 0.0004;
+    }
+    return half4(surface.screen.x * surface.screen.x + v * 0.000001, 0, 0, 1);
+}
+"""
+Scene3D(camera: .ortho(size: 2, position: [0, 0, 5]), background: "clear", shadows: false) {
+    if step > 0 {
+        Mesh(.box).size(step == 1 ? [0.25, 0.0625, 0.2] : [2, 1.25, 0.2]).position([0, step == 1 ? 0.9 : 0, 0]).material(.shader("curve"))
+    }
+    if step < 2 {
+        Mesh(.box).size([2, step == 0 ? 2 : 1.25, 0.2]).material(.shader("curve"))
+    }
+}.frame(width: 64, height: 64)
+"##,
+    );
+    let mut session = Session::open(
+        decode(&document, DecodeProfile::Bundled).unwrap(),
+        loom_runtime::model::Trust::App,
+    )
+    .unwrap();
+    let root = session
+        .instances()
+        .iter()
+        .position(|e| e.kind == 24)
+        .unwrap();
+    let mut scene = DocumentScene::new(Trust::App);
+    let mut renderer = loom_raster_3d::Renderer::default();
+    let blocks = [0, 1, 2].map(|step| {
+        session
+            .step(&[Event::Set(SlotId(0), Input::Int(step))])
+            .unwrap();
+        let frame = scene
+            .frame_session(&session, 1, root, 0., [64.; 2], &mut NoPhysics, &mut Rest)
+            .unwrap();
+        let pixels = renderer
+            .draw_progressive(frame.picture, 64, 64)
+            .unwrap()
+            .pixels;
+        [1, 2, 4, 8, 16].into_iter().find(|&side| {
+            (0..64).all(|x| {
+                let center = ((x / side * side + side / 2) as f32 + 0.5) / 64.;
+                pixels[(32 * 64 + x) * 4].abs_diff((center * center * 255. + 0.5) as u8) <= 1
+            })
+        })
+    });
+    assert_eq!(blocks, [Some(4), Some(4), Some(2)]);
+}
+
+#[test]
 fn scene_picture_is_inside_the_authored_rounded_clip() {
     use loom_runtime::{
         display::{Effect, Grid, Scene, Step},

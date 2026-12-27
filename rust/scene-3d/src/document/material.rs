@@ -9,6 +9,18 @@ pub(super) struct Executor {
     single: Machines<1>,
     wide: Machines<LANES>,
     cost: f64,
+    is_flat: bool,
+}
+
+fn is_flat<const N: usize>(machine: &Machine<N>) -> bool {
+    let places = [
+        Input::SurfaceWorld,
+        Input::SurfaceView,
+        Input::SurfaceScreen,
+        Input::SurfaceLocal,
+        Input::SurfaceLocalView,
+    ];
+    !places.into_iter().any(|place| machine.uses(place))
 }
 
 struct Machines<const N: usize> {
@@ -48,6 +60,7 @@ impl MaterialProgram {
             let machine = Machine::<1>::new(&program).ok()?;
             let executor = Arc::new(Executor {
                 cost: machine.cost() + 30.,
+                is_flat: is_flat(&machine),
                 single: Machines::new(machine),
                 wide: Machines::new(Machine::new(&program).ok()?),
             });
@@ -180,6 +193,9 @@ impl MaterialShader for BoundMaterial {
     fn cost(&self) -> f64 {
         self.executor.cost
     }
+    fn is_flat(&self) -> bool {
+        self.executor.is_flat
+    }
     fn shade(&self, p: MaterialPoint) -> V4 {
         self.executor.single.lend(|machine| {
             self.set_up(machine);
@@ -224,6 +240,7 @@ fn bound(source: &str, name: &str) -> BoundMaterial {
     BoundMaterial {
         executor: Arc::new(Executor {
             cost: machine.cost(),
+            is_flat: is_flat(&machine),
             single: Machines::new(machine),
             wide: Machines::new(Machine::new(&program).unwrap()),
         }),
@@ -252,6 +269,24 @@ fn threads_shade_one_material_at_the_same_time() {
     assert_eq!(machines.idle().len(), 3);
     machines.lend(|_| assert_eq!(machines.idle().len(), 2));
     assert_eq!(machines.idle().len(), 3);
+}
+
+#[test]
+fn only_a_material_that_reads_no_place_is_flat() {
+    let colors = [
+        ("surface.normal", true),
+        ("surface.localNormal", true),
+        ("surface.color.rgb * u.time", true),
+        ("surface.world", false),
+        ("surface.view", false),
+        ("float3(surface.screen, 0)", false),
+        ("surface.local", false),
+        ("surface.localView", false),
+    ];
+    for (color, is_flat) in colors {
+        let source = format!("LOOM_MATERIAL(flat) {{ return half4(half3({color}), 1); }}");
+        assert_eq!(bound(&source, "flat").is_flat(), is_flat, "{color}");
+    }
 }
 
 #[test]

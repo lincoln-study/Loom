@@ -299,6 +299,9 @@ pub(crate) struct Frame {
     discarded: usize,
     pub surfaces: Vec<Surface>,
     pub samples: Vec<Option<crate::shader::Samples>>,
+    pub spans: Vec<std::ops::Range<usize>>,
+    pub settled: std::collections::HashMap<u64, usize>,
+    pub halvings: u32,
     pub bands: Vec<Vec<u32>>,
     references: usize,
     cache: GeometryCache,
@@ -331,6 +334,8 @@ impl Frame {
             + self.faces.capacity() * size_of::<Face>()
             + self.triangles.capacity() * size_of::<Triangle>()
             + self.shader_ids.capacity() * size_of::<u32>()
+            + self.spans.capacity() * size_of::<std::ops::Range<usize>>()
+            + self.settled.capacity() * size_of::<(u64, usize)>()
             + self.surfaces.capacity() * size_of::<Surface>()
             + self.bands.capacity() * size_of::<Vec<u32>>()
             + self.bands.iter().map(|b| b.capacity() * 4).sum::<usize>()
@@ -516,6 +521,7 @@ impl Frame {
         self.vertices.clear();
         self.triangles.clear();
         self.shader_ids.clear();
+        self.spans.clear();
         self.surfaces.clear();
         self.bands.resize_with(height.div_ceil(BAND), Vec::new);
         for band in &mut self.bands {

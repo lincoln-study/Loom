@@ -286,6 +286,7 @@ impl Driver {
                     continue;
                 };
                 if let Some(program) = self.materials.get(&key) {
+                    item.surface.node = key;
                     item.surface.shader =
                         program.prepare(item.transform, &picture.view, viewport, size, self.time);
                 }

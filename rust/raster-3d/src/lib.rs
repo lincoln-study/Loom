@@ -124,6 +124,7 @@ pub enum Coverage {
 #[derive(Clone, Debug)]
 pub struct Surface {
     pub shader: Option<Arc<dyn MaterialShader>>,
+    pub node: u64,
     pub kind: u8,
     pub metalness: f32,
     pub gloss: f32,
@@ -156,6 +157,7 @@ impl Surface {
         let shininess = (10. * gloss + 1.).exp2();
         Self {
             shader: None,
+            node: 0,
             kind: kind & 3,
             metalness: metalness as f32 / 255.,
             gloss,

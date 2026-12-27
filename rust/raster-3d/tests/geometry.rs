@@ -555,6 +555,119 @@ fn still_materials_sharpen_one_band_at_a_time_and_restart_after_a_new_draw() {
     assert!(!renderer.refining());
 }
 
+#[derive(Debug)]
+struct Curve(f64);
+impl loom_raster_3d::MaterialShader for Curve {
+    fn cost(&self) -> f64 {
+        self.0
+    }
+    fn shade(&self, p: loom_raster_3d::MaterialPoint) -> [f32; 4] {
+        [p.screen[0] * p.screen[0], p.screen[1], 0., 1.]
+    }
+}
+
+fn curves(cost: f64, places: &[(f32, f32)]) -> Scene {
+    let shader = std::sync::Arc::new(Curve(cost));
+    let instances = places.iter().map(|&(x, width)| {
+        let mut object = square(0.5, 0xffc0_8040);
+        object.transform[0][0] = width;
+        object.transform[3][0] = x;
+        object.surface.shader = Some(shader.clone());
+        object
+    });
+    Scene { instances: instances.collect(), ..Default::default() }
+}
+
+fn curve_blocks(pixels: &[u8], columns: std::ops::Range<usize>) -> Option<usize> {
+    [1, 2, 4, 8, 16].into_iter().find(|&side| {
+        columns.clone().all(|x| {
+            let center = (x / side * side + side / 2) as f32 + 0.5;
+            pixels[(32 * 64 + x) * 4] == ((center / 64.) * (center / 64.) * 255. + 0.5) as u8
+        })
+    })
+}
+
+#[test]
+fn a_material_too_heavy_for_blocks_shows_the_colors_of_its_corners_until_it_sharpens() {
+    let mut renderer = Renderer::default();
+    let scene = curves(1e7, &[(0., 1.)]);
+    for _ in 0..2 {
+        let image = renderer.draw_progressive(&scene, 64, 64).unwrap();
+        for (i, color) in image.pixels.as_chunks::<4>().0.iter().enumerate() {
+            let level = |v: usize| ((v as f32 + 0.5) / 64. * 255. + 0.5) as u8;
+            assert_eq!(*color, [level(i % 64), level(i / 64), 0, 255], "pixel {i}");
+        }
+        let mut frames = 0;
+        while renderer.refining() {
+            renderer.refine().unwrap();
+            frames += 1;
+        }
+        assert_eq!(frames, 4);
+        assert_eq!(curve_blocks(renderer.refine().unwrap().pixels, 0..64), Some(4));
+    }
+    let scene = curves(3e7, &[(0., 1.)]);
+    let image = renderer.draw(&scene, 64, 64).unwrap();
+    assert!(image.pixels.as_chunks::<4>().0.iter().all(|&color| color == 0xffc0_8040u32.to_le_bytes()));
+}
+
+#[test]
+fn equal_materials_get_equal_blocks_however_many_there_are() {
+    let mut renderer = Renderer::default();
+    let pixels = renderer.draw(&curves(1e5, &[(-0.5, 0.5), (0.5, 0.5)]), 64, 64).unwrap().pixels;
+    assert_eq!([0..32, 32..64].map(|side| curve_blocks(pixels, side)), [Some(4); 2]);
+    let pixels = renderer.draw(&curves(1e5, &[(0., 1.)]), 64, 64).unwrap().pixels;
+    assert_eq!(curve_blocks(pixels, 0..64), Some(4));
+    let pixels = renderer.draw(&curves(1e5, &[(-0.5, 0.5)]), 64, 64).unwrap().pixels;
+    assert_eq!(curve_blocks(pixels, 0..32), Some(2));
+}
+
+#[derive(Debug, Default)]
+struct Facing(std::sync::atomic::AtomicUsize);
+impl loom_raster_3d::MaterialShader for Facing {
+    fn cost(&self) -> f64 {
+        1e5
+    }
+    fn is_flat(&self) -> bool {
+        true
+    }
+    fn shade(&self, p: loom_raster_3d::MaterialPoint) -> [f32; 4] {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        [p.color[0], p.normal[2], 0., 1.]
+    }
+}
+
+#[test]
+fn a_flat_triangle_of_a_flat_material_is_shaded_once_and_leaves_the_work_to_others() {
+    let facing = std::sync::Arc::new(Facing::default());
+    let runs = || facing.0.swap(0, std::sync::atomic::Ordering::Relaxed);
+    let mut scene = curves(1e5, &[(-0.5, 0.5), (0.5, 0.5)]);
+    scene.instances[1].surface.shader = Some(facing.clone());
+    let mut renderer = Renderer::default();
+    let pixels = renderer.draw(&scene, 64, 64).unwrap().pixels;
+    assert_eq!(curve_blocks(pixels, 0..32), Some(2));
+    assert!((32..64).all(|x| pixels[(32 * 64 + x) * 4..][..4] == [0x40, 255, 0, 255]));
+    assert_eq!(runs(), 2);
+    let corners = [([-1., -1.], 0), ([1., -1.], u32::MAX), ([1., 1.], u32::MAX), ([-1., 1.], u32::MAX)];
+    let vertices =
+        corners.map(|([x, y], color)| Vertex { position: [x, y, 0.5], color, normal: [0., 0., 1.], uv: [0.; 2] });
+    for (indices, all_flat) in [(vec![1, 2, 3], true), (vec![0, 1, 2], false)] {
+        scene.instances[1].mesh = Mesh::new(vertices.into(), indices).unwrap();
+        renderer.draw(&scene, 64, 64).unwrap();
+        assert_eq!(runs() == 1, all_flat);
+    }
+}
+
+#[test]
+fn a_moving_material_gets_finer_only_with_room_to_spare() {
+    let mut renderer = Renderer::default();
+    let blocks = [64., 40., 32., 40.].map(|height| {
+        let mut scene = curves(1e5, &[(0., 1.)]);
+        scene.instances[0].transform[1][1] = height / 64.;
+        curve_blocks(renderer.draw(&scene, 64, 64).unwrap().pixels, 0..64)
+    });
+    assert_eq!(blocks, [Some(4), Some(4), Some(2), Some(2)]);
+}
+
 #[test]
 fn refining_another_band_does_not_blend_the_sprites_twice() {
     let mut object = square(0.5, u32::MAX);

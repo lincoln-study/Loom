@@ -42,6 +42,10 @@ The returned image borrows the renderer. It contains premultiplied RGBA bytes. I
 
 Shaded pixels wait until the row of the picture is known. Pieces of up to 64 pixels with the same surface are then shaded together, one step of the light at a time, so the compiler can take four pixels in one instruction. Each number of a pixel is a row of its own, and all rows are a multiple of 16 bytes apart. A pixel on an edge shares the piece of the run beside it. `plain.rs` keeps the calculation of one pixel at a time for the tests. Custom materials and glyphs are still shaded one pixel at a time.
 
+## Custom materials
+
+A frame spends at most 1e8 units of work on the programs of its surfaces. When that isn't enough, all of them get the same share and are shaded in blocks of 2 to 16 pixels, the dearest only at the corners of the mesh. `refine` sharpens them band by band once nothing moves. Give each surface with a `shader` the number of its object in `node`. It then keeps its blocks from one frame to the next, also while other objects come and go. If a program reads neither the place nor the view, `is_flat` returns true. A triangle with one normal and one colour is then shaded once.
+
 ## Opaque mesh layers
 
 Small flat scenes use the span renderer. Dense meshes with a single unlit colour and back-face culling can use a second path. It projects the same vertices on the same 1/256-pixel grid. It tries to put whole meshes in a strict back-to-front order. If the boxes cannot be separated, the entire draw uses ordinary triangle depth tests in submission order. This also handles equal depths, clipping and uncertain bounds.
