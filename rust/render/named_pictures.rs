@@ -8,6 +8,7 @@ use loom_render::{
     list::{Error, Revision},
     page_images::{ImageAsset, PageImages},
     page_paint::ImageRequest,
+    placement::Placement,
     runtime::{Size, Snapshot},
 };
 use safer_ffi::prelude::*;
@@ -23,6 +24,7 @@ pub struct HostPicture {
     pub ticket: u64,
     pub template: bool,
     pub has_tint: bool,
+    pub is_hosted: bool,
     pub fallback_tint: u32,
 }
 
@@ -461,13 +463,16 @@ impl NamedPictures {
         let tint = request.tint_rgba.or_else(|| {
             (image.template && !request.original_colors).then_some(request.accent_rgba)
         }).or(image.has_tint.then_some(image.fallback_tint));
+        if (hosted || image.is_hosted) && matches!(request.placement, Placement::Viewport(_)) {
+            request.placement = Placement::Fill;
+        }
         let mut id = image.id;
         if !hosted {
             if request.grayscale && tint.is_none() {
                 id = self.samples.gray(id).unwrap_or(id);
             }
             if request.sampling != loom_render::sampling::Sampling::Linear
-                && !matches!(request.placement, loom_render::placement::Placement::Slice(_))
+                && !matches!(request.placement, Placement::Slice(_))
             {
                 let source = Size { width: image.width, height: image.height };
                 request.placement.parts(source, request.shape.frame, Affine::IDENTITY, scale, None, |_, placed| {
@@ -498,7 +503,7 @@ impl Drop for NamedPictures {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use loom_render::{Frame, list::BoxShape, text::Value};
+    use loom_render::{Frame, list::BoxShape, placement::Placement, text::Value};
 
     #[test]
     fn hosted_slots_only_take_matching_sized_variants_and_borrow_the_catalog_ticket() {
@@ -611,6 +616,21 @@ mod tests {
         assert_eq!(pictures.resolve(&mut image, 1., None).unwrap().unwrap().handle, id);
         image.shape.frame.width = 23.;
         assert_ne!(pictures.resolve(&mut image, 1., None).unwrap().unwrap().handle, id);
+    }
+
+    #[test]
+    fn only_a_picture_of_the_page_itself_is_attached_to_its_scroll_view() {
+        let mut pictures = NamedPictures::default();
+        pictures.proof_appearance = Some(false);
+        for (name, id) in [("own", 1), ("\x1f4038000000000000x4038000000000000\x1flive", 2)] {
+            pictures.catalog.insert((false, name.into()), HostPicture { id, width: 48., height: 24., ..Default::default() });
+        }
+        let attached = Placement::parse("viewport 0 0 48 96").unwrap();
+        for (name, placement) in [("own", attached), ("live", Placement::Fill)] {
+            let mut image = ImageRequest { name: name.into(), placement: attached, ..request() };
+            assert!(pictures.resolve(&mut image, 1., None).unwrap().is_some());
+            assert_eq!(image.placement, placement, "{name}");
+        }
     }
 
     #[test]

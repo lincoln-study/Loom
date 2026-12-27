@@ -1,9 +1,10 @@
 use super::super as host;
 use super::{
-    Batch, BoxShape, Command, DisplayList, Error, MAX_COMMANDS, Quad, layer, placement, stage,
+    Batch, BoxShape, Command, DisplayList, Error, MAX_COMMANDS, Picture, Quad, layer, placement, stage,
 };
 use loom_render::geometry::Affine;
-use loom_render::runtime::{DisplayLayer, Op, Pose, RuntimeFrame, packed, rectangle, transform};
+use loom_render::placement::Placement;
+use loom_render::runtime::{DisplayLayer, Op, Pose, RuntimeFrame, Size, packed, rectangle, transform};
 
 #[path = "desktop_field.rs"]
 pub(super) mod desktop_field;
@@ -222,6 +223,20 @@ fn scaled_labels_use_the_font_rasterizer_only_for_uniform_zoom() {
     assert!(direct_transform(Affine::IDENTITY, &[label, image]));
 }
 
+pub(super) fn attached(batch: &Batch<'_>, list: DisplayList<'_>, place: Affine) -> Option<Vec<Picture>> {
+    let viewport = batch.viewport.filter(|_| !list.attached.is_empty())?;
+    let mut pictures = list.pictures.to_vec();
+    for &(at, area) in list.attached {
+        let picture = &mut pictures[at];
+        let frame = picture.shape.frame;
+        let placed = Placement::Viewport(area).parts(Size::default(), frame, place, 1., Some(viewport), |_, image| picture.image = image);
+        if placed.is_err() {
+            picture.opacity = 0.;
+        }
+    }
+    Some(pictures)
+}
+
 pub(super) fn draw(
     batch: &mut Batch<'_>,
     input: RuntimeFrame<'_>,
@@ -268,7 +283,9 @@ pub(super) fn draw(
             }
             Op::Picture { frame, radius } => {
                 if let Some(list) = resources.placed_picture(layer)? {
-                    drawing(batch, list, opacity, exact)?;
+                    let attached = attached(batch, list, exact.unwrap_or(Affine::IDENTITY));
+                    let pictures = attached.as_deref().unwrap_or(list.pictures);
+                    drawing(batch, DisplayList { pictures, ..list }, opacity, exact)?;
                     continue;
                 }
                 let mut image = resources.picture(layer, frame)?;

@@ -440,13 +440,13 @@ public final class Images {
     }
 
     func pageImage(_ name: String, mode: String, size: CGSize, scale: Double, current: Ink, painter: Painter) -> LoomPageImage {
-        func borrowed(_ picture: HostPicture, template: Bool) -> LoomPageImage {
+        func borrowed(_ picture: HostPicture, template: Bool, isHosted: Bool = false) -> LoomPageImage {
             let size = picture.size
             guard size.width > 0, size.height > 0 else { return LoomPageImage() }
-            return LoomPageImage(id: picture.id, width: size.width, height: size.height, ticket: 0, is_template: template, has_tint: false, fallback_tint: 0)
+            return LoomPageImage(id: picture.id, width: size.width, height: size.height, ticket: 0, is_template: template, has_tint: false, is_hosted: isHosted, fallback_tint: 0)
         }
         if name == "\u{1f}wallpaper" { return painter.themeWallpaperPicture().map { borrowed(HostPicture(id: $0), template: false) } ?? LoomPageImage() }
-        if let picture = hosted(name, size, mode: mode) { return borrowed(picture, template: false) }
+        if let picture = hosted(name, size, mode: mode) { return borrowed(picture, template: false, isHosted: true) }
         switch art(name) {
         case let .bitmap(id, scale)?:
             return borrowed(HostPicture(id: id, scale: scale), template: takesInk(name))
@@ -461,7 +461,7 @@ public final class Images {
             guard icon.base == nil, icon.mirror != true, icon.flip != true else { return LoomPageImage() }
             let tint = icon.tint.map { painter.palette.ink($0, "text").packed }
             let made = loom_image_derived_made(pixels, pixels.count, UInt32(width))
-            return LoomPageImage(id: made.id, width: natural.width, height: natural.height, ticket: made.ticket, is_template: takesInk(name), has_tint: tint != nil, fallback_tint: tint ?? 0)
+            return LoomPageImage(id: made.id, width: natural.width, height: natural.height, ticket: made.ticket, is_template: takesInk(name), has_tint: tint != nil, is_hosted: false, fallback_tint: tint ?? 0)
         case nil: return LoomPageImage()
         }
     }

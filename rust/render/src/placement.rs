@@ -206,6 +206,7 @@ impl Placement {
 #[derive(Default)]
 pub struct ImageDrawing {
     pictures: Vec<Picture>,
+    attached: Vec<(usize, Frame)>,
     commands: Vec<Command>,
     layers: Vec<Layer>,
 }
@@ -220,14 +221,13 @@ impl ImageDrawing {
         scale: f64,
         viewport: Option<Affine>,
     ) -> Result<(), Error> {
-        self.pictures.clear();
-        self.commands.clear();
-        self.layers.clear();
+        self.clear();
         self.append(bitmap, mode, source, place, scale, viewport)
     }
 
     pub(crate) fn clear(&mut self) {
         self.pictures.clear();
+        self.attached.clear();
         self.commands.clear();
         self.layers.clear();
     }
@@ -269,6 +269,9 @@ impl ImageDrawing {
     ) -> Result<(), Error> {
         let start = self.commands.len();
         let shape = bitmap.shape;
+        if let Placement::Viewport(area) = mode {
+            self.attached.push((self.pictures.len(), area));
+        }
         let sliced = matches!(mode, Placement::Slice(_)) && source.width > 0.;
         mode.parts(
             source,
@@ -314,6 +317,7 @@ impl ImageDrawing {
         DisplayList {
             commands: &self.commands,
             pictures: &self.pictures,
+            attached: &self.attached,
             layers: &self.layers,
             ..Default::default()
         }
