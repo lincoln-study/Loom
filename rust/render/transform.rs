@@ -1,5 +1,9 @@
 use super::super::{self as host, Step};
-use super::{Batch, Command, Error, Layer, PathStyle, Quad, faded, stage};
+use super::{
+    Batch, Command, Error, Layer, PathStyle, Quad,
+    exit_spins::Trace,
+    faded, stage,
+};
 use loom_render::geometry::Affine;
 
 pub(super) fn contour(q: Quad, inset: f64, transform: Affine) {
@@ -76,6 +80,14 @@ pub(super) fn contour(q: Quad, inset: f64, transform: Affine) {
     });
 }
 
+pub(super) fn straightened(mut q: Quad, transform: Affine) -> Quad {
+    let scale = transform.magnitude();
+    q.shape.frame = transform.bounds(q.shape.frame);
+    q.shape.radii = q.shape.radii.map(|value| (f64::from(value) * scale) as f32);
+    q.border = (f64::from(q.border) * scale) as f32;
+    q
+}
+
 impl Batch<'_> {
     pub(super) fn gradient_picture(
         &mut self,
@@ -133,33 +145,37 @@ impl Batch<'_> {
 
     pub(super) fn exact_quad(
         &mut self,
-        mut q: Quad,
+        q: Quad,
         transform: Affine,
         opacity: f64,
     ) -> Result<(), Error> {
         let scale = transform.magnitude();
         if transform.straight() && !q.shape.needs_contour() {
-            q.shape.frame = transform.bounds(q.shape.frame);
-            q.shape.radii = q.shape.radii.map(|value| (f64::from(value) * scale) as f32);
-            q.border = (f64::from(q.border) * scale) as f32;
-            stage(|s| self.quad(s, q, opacity))?;
+            let from = self.spins_from();
+            stage(|s| self.quad(s, straightened(q, transform), opacity))?;
+            self.spins(from, transform, || Trace::Boxed(q));
             return Ok(());
         }
         if q.color & 255 != 0 || q.gradient.is_some() {
+            let from = self.spins_from();
             contour(q, 0., transform);
             if let Some(gradient) = q.gradient {
                 self.brush(gradient, opacity)?;
             }
             host::loom_path_fill(faded(q.color, opacity), false);
+            self.spins(from, transform, || Trace::Contour(q, 0.));
         }
         if q.border > 0. {
-            contour(q, f64::from(q.border) / 2., transform);
+            let from = self.spins_from();
+            let inset = f64::from(q.border) / 2.;
+            contour(q, inset, transform);
             host::loom_path_stroke(
                 faded(q.border_color, opacity),
                 (f64::from(q.border) * scale) as f32,
                 0,
                 0,
             );
+            self.spins(from, transform, || Trace::Contour(q, inset));
         }
         Ok(())
     }

@@ -2202,11 +2202,11 @@ fn turn_layer(s: &mut super::Stage, start: usize, turn: Placement, clips: Vec<fl
         return false;
     }
     if (turn.is_flat() || loom_glass_supported())
-        && let Some(sprite::Placed { id, picture, place, alpha }) = sprite::zooming_emoji(s, &group, turn)
+        && let Some(sprite::Placed { id, picture, grid, alpha }) = sprite::zooming_emoji(s, &group)
     {
         s.frame.items.truncate(start);
         let clip = s.clips.last().copied().unwrap_or_else(boundless);
-        let turned = Turned::new(id, place, picture, clips, opacity * alpha, clip);
+        let turned = Turned::new(id, turn, grid, picture, clips, opacity * alpha, clip);
         s.push(Some(turned.bounds()), Shape::Turned(Rc::new(turned)));
         return loom_glass_supported() || flat::flatten(s, start, None, &[], 1.);
     }
@@ -2252,7 +2252,7 @@ fn turn_layer(s: &mut super::Stage, start: usize, turn: Placement, clips: Vec<fl
     s.layers.put_scratch_key(key);
     s.frame.items.truncate(start);
     let clip = s.clips.last().copied().unwrap_or_else(boundless);
-    let turned = Turned::new(id, turn.on_grid(left, top, scale), picture, clips, opacity, clip);
+    let turned = Turned::new(id, turn, [left, top, scale], picture, clips, opacity, clip);
     s.push(Some(turned.bounds()), Shape::Turned(Rc::new(turned)));
     true
 }

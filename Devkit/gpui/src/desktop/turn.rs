@@ -77,6 +77,7 @@ impl Placement {
 pub struct Turned {
     pub id: u64,
     pub place: Placement,
+    grid: [f32; 3],
     pub reach: Bounds<Pixels>,
     pub picture: Rc<EffectImage>,
     pub clips: Vec<(Bounds<Pixels>, [f32; 4])>,
@@ -90,9 +91,16 @@ impl PartialEq for Turned {
 }
 
 impl Turned {
-    pub fn new(id: u64, place: Placement, picture: Rc<EffectImage>, clips: Vec<(Bounds<Pixels>, [f32; 4])>, opacity: f32, clip: Bounds<Pixels>) -> Self {
+    pub fn new(id: u64, turn: Placement, grid: [f32; 3], picture: Rc<EffectImage>, clips: Vec<(Bounds<Pixels>, [f32; 4])>, opacity: f32, clip: Bounds<Pixels>) -> Self {
         let [w, h] = picture.texture.size.map(|side| side as f32);
-        Self { id, place, reach: place.area([0., 0., w, h]).unwrap_or(clip), picture, clips, opacity }
+        let [left, top, scale] = grid;
+        let place = turn.on_grid(left, top, scale);
+        Self { id, place, grid, reach: place.area([0., 0., w, h]).unwrap_or(clip), picture, clips, opacity }
+    }
+
+    pub fn turned(&self, flat: Transform) -> Self {
+        let turn = Placement { flat, depth: [0., 0., 1.] };
+        Self::new(self.id, turn, self.grid, Rc::clone(&self.picture), self.clips.clone(), self.opacity, self.reach)
     }
 
     pub fn bounds(&self) -> Bounds<Pixels> {

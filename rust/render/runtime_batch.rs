@@ -570,10 +570,17 @@ pub(super) fn drawing(
     nested.remaining = batch.remaining;
     nested.depth = batch.depth;
     nested.clips[..batch.depth].copy_from_slice(&batch.clips[..batch.depth]);
+    nested.spinning = batch.spinning;
+    if batch.spinning.is_some() {
+        std::mem::swap(&mut nested.journal, &mut batch.journal);
+    }
     if let Some(t) = exact {
         nested.exact(t, list.commands, opacity)?;
     } else {
         nested.draw(list.commands, opacity)?;
+    }
+    if batch.spinning.is_some() {
+        batch.journal = nested.journal;
     }
     batch.remaining = nested.remaining;
     Ok(())

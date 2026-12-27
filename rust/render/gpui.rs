@@ -71,6 +71,8 @@ pub use desktop_page::{DesktopMeasurer, NativePage};
 mod cut;
 #[path = "exit_groups.rs"]
 mod exit_groups;
+#[path = "exit_spins.rs"]
+mod exit_spins;
 #[path = "swap_groups.rs"]
 mod swap_groups;
 
@@ -183,6 +185,7 @@ impl Presenter {
         super::expect_single_frame();
         super::begin(rect(0., 0., surface.width, surface.height), surface.scale);
         let mut batch = Batch::new(DisplayList::default(), surface.effects);
+        batch.journal = self.exits.blank();
         batch.previous = Some(&self.exits);
         batch.former = Some(&self.swaps);
         AWAITS_PICTURE.set(false);
@@ -204,10 +207,10 @@ impl Presenter {
             self.retried_media = batch.retried_media;
             self.swapped_media = batch.swapped_media;
         }
-        let (sources, swapped) = (batch.sources, batch.swapped);
+        let (sources, journal, swapped) = (batch.sources, batch.journal, batch.swapped);
         let committed = compiled.map(|()| {
             let next = super::end();
-            self.exits.commit(list, &next, sources);
+            self.exits.commit(list, &next, sources, journal);
             self.swaps.commit(next.frame.clone(), swapped);
             let same_environment = self.last.is_some_and(|(previous, stamp)| {
                 previous == surface
@@ -341,6 +344,8 @@ struct Batch<'a> {
     lenses: Vec<(usize, std::rc::Rc<exit_groups::Lens>)>,
     joined: Vec<(usize, std::rc::Rc<exit_groups::Lens>)>,
     waves: Vec<(usize, exit_groups::Wave)>,
+    spinning: Option<u32>,
+    journal: exit_spins::Journal,
     former: Option<&'a swap_groups::Groups>,
     swapped: Vec<swap_groups::Drawn>,
     bending: Option<scene_batch::Bending>,
@@ -386,6 +391,8 @@ impl<'a> Batch<'a> {
             lenses: Vec::new(),
             joined: Vec::new(),
             waves: Vec::new(),
+            spinning: None,
+            journal: Default::default(),
             former: None,
             swapped: Vec::new(),
             bending: None,
@@ -725,7 +732,7 @@ impl<'a> Batch<'a> {
         Ok(())
     }
 
-    fn path(&self, path: Path, opacity: f64, scale: f32) -> Result<(), Error> {
+    fn path(&mut self, path: Path, opacity: f64, scale: f32) -> Result<(), Error> {
         let t = path.transform;
         let verbs = path.verbs.slice(self.list.verbs).ok_or(Error::Index)?;
         let points = path
@@ -737,19 +744,8 @@ impl<'a> Batch<'a> {
             PathStyle::Stroke { dash, .. } => dash.slice(self.list.dashes).ok_or(Error::Index)?,
         };
         if let Some(gradient) = path.gradient {
-            super::loom_path_begin();
-            super::loom_path_trace(
-                verbs.into(),
-                points.into(),
-                super::LoomPathPlace {
-                    a: t.a,
-                    b: t.b,
-                    c: t.c,
-                    d: t.d,
-                    tx: t.tx,
-                    ty: t.ty,
-                },
-            );
+            let from = self.spins_from();
+            exit_spins::trace(verbs, points, t);
             self.brush(gradient, opacity)?;
             let color = faded(path.color, opacity);
             match path.style {
@@ -768,9 +764,12 @@ impl<'a> Batch<'a> {
                     super::loom_path_stroke(color, width, cap, join);
                 }
             }
+            self.spins(from, t, || exit_spins::Trace::Points(verbs.into(), points.into()));
             return Ok(());
         }
+        let from = self.spins_from();
         self.path_direct(verbs, points, dashes, t, path.style, path.color, opacity, scale);
+        self.spins(from, t, || exit_spins::Trace::Points(verbs.into(), points.into()));
         Ok(())
     }
 
@@ -786,19 +785,7 @@ impl<'a> Batch<'a> {
         opacity: f64,
         scale: f32,
     ) {
-        super::loom_path_begin();
-        super::loom_path_trace(
-            verbs.into(),
-            points.into(),
-            super::LoomPathPlace {
-                a: t.a,
-                b: t.b,
-                c: t.c,
-                d: t.d,
-                tx: t.tx,
-                ty: t.ty,
-            },
-        );
+        exit_spins::trace(verbs, points, t);
         let color = faded(color, opacity);
         match style {
             PathStyle::Fill { even_odd } => super::loom_path_fill(color, even_odd),

@@ -15,6 +15,7 @@ mod baked_glass;
 #[path = "segment_titles.rs"]
 mod segment_titles;
 use super::super as host;
+use super::exit_spins::{Pen, Trace as Redraw};
 use super::{
     Batch, BoxShape, Command as Draw, DisplayList, Error, Frame, Gradient, GradientPicture, Path,
     PathStyle, Picture, Quad, RoundedRect, Shadow, TableRange, layer, placement, runtime_batch,
@@ -99,6 +100,7 @@ struct Look {
     blur: f64,
     fades: bool,
     deep: Option<Projection>,
+    keyed: Option<usize>,
 }
 
 #[path = "desktop_lens.rs"]
@@ -182,7 +184,7 @@ fn moved(x: f64, y: f64) -> Affine {
     }
 }
 
-fn placed(t: drawing::Affine) -> Affine {
+pub(super) fn placed(t: drawing::Affine) -> Affine {
     Affine {
         a: t.a,
         b: t.b,
@@ -234,6 +236,48 @@ struct ParsedCache {
 
 thread_local! {
     static PARSED: std::cell::RefCell<ParsedCache> = std::cell::RefCell::default();
+}
+
+fn cut(outlines: &mut StrokeOutlines, trace: &Trace, stroke: Stroke, dash: &[f64], inner: f64) -> Result<Outline, Error> {
+    let [start, end] = stroke.trim.unwrap_or([0., 1.]);
+    let trim = Trim {
+        start,
+        end,
+        dash: &dash[..dash.len().min(32)],
+        phase: stroke.phase,
+        scale: if inner > 0. { 1. / inner } else { 1. },
+    };
+    let mut traced = Outline::default();
+    outlines.trace(&trace.verbs, &trace.points, trim, &mut traced)?;
+    for dash in &mut traced.dashes {
+        *dash = (f64::from(*dash) * inner) as f32;
+    }
+    Ok(traced)
+}
+
+#[derive(Clone)]
+pub(super) struct Line {
+    trace: std::rc::Rc<Trace>,
+    stroke: Stroke,
+    dash: Vec<f64>,
+    inner: f64,
+    scale: f64,
+    at: usize,
+}
+
+impl Line {
+    pub(super) fn pen(&self, slides: &drawing::ExitSlides, t: Affine, moment: drawing::ExitMoment) -> Pen {
+        let line = slides.line(self.at, moment);
+        let width = line.width.unwrap_or(self.stroke.width);
+        let stroke = Stroke { width, phase: line.phase.unwrap_or(self.stroke.phase), trim: line.trim.or(self.stroke.trim), ..self.stroke };
+        let traced = StrokeOutlines::with_cached(|outlines| cut(outlines, &self.trace, stroke, &self.dash, self.inner));
+        let Some(traced) = traced.ok().filter(|traced| width > 0. && !traced.verbs.is_empty()) else { return Pen::Up };
+        super::exit_spins::trace(&traced.verbs, &traced.points, t);
+        Pen::Down {
+            width: (f64::from(width as f32) * self.scale) as f32,
+            dash: traced.dashes.iter().map(|v| (v * self.scale as f32).max(0.01)).collect(),
+        }
+    }
 }
 
 fn parsed_key(text: &str, offset: [u64; 2]) -> u64 {
@@ -418,7 +462,7 @@ fn clipped(
         host::loom_clip_push(x, y, w, h);
         let before = batch.sources.len();
         let result = body(batch);
-        super::exit_groups::preserve(&mut batch.sources[before..]);
+        super::exit_groups::preserve(&mut batch.sources[before..], &batch.journal);
         host::loom_clip_pop();
         host::loom_group_next();
         let quad = Quad {
@@ -453,7 +497,7 @@ fn clipped(
     layer::loom_round_begin();
     let before = batch.sources.len();
     let result = body(batch);
-    super::exit_groups::preserve(&mut batch.sources[before..]);
+    super::exit_groups::preserve(&mut batch.sources[before..], &batch.journal);
     layer::loom_round_end(x, y, w, h, a, b, c, d, shape.smooth);
     host::loom_clip_pop();
     if let Some(clips) = saved {
@@ -518,6 +562,7 @@ fn turned(
     };
     let size = turned_scale(t);
     let turn = scaled(1. / size).then(moved(x, y)).then(t);
+    let from = batch.spins_from();
     if !turn.is_finite() || !host::soft::loom_turn_begin() {
         return Ok(false);
     }
@@ -536,11 +581,15 @@ fn turned(
         let (tx, ty) = back.then(inner.t).apply(space.tx, space.ty);
         batch.exit_space = Affine { tx, ty, ..inner.t };
     }
+    let (spinning, notes) = (batch.spinning.take(), batch.journal.len());
     let result = unclipped(batch, |batch| body(batch, inner));
+    batch.spinning = spinning;
     if !even(space) {
         batch.exit_space = space;
         batch.sources.truncate(sources);
     }
+    super::exit_groups::settle(&mut batch.sources[sources..], &batch.journal);
+    batch.journal.truncate(notes);
     let scale = stage(|s| f64::from(s.scale));
     for clip in &clips[..depth] {
         let shape = clip.points(scale);
@@ -563,6 +612,9 @@ fn turned(
         canvas.alpha as f32,
     );
     result?;
+    if done {
+        batch.spins(from, turn, || Redraw::Still);
+    }
     Ok(done)
 }
 
@@ -845,6 +897,19 @@ impl Painter<'_> {
         end: usize,
         outer: Canvas,
     ) -> Result<(), Error> {
+        let spinning = batch.spinning;
+        let result = self.element_steps(batch, first, end, outer);
+        batch.spinning = spinning;
+        result
+    }
+
+    fn element_steps(
+        &mut self,
+        batch: &mut Batch<'_>,
+        first: usize,
+        end: usize,
+        outer: Canvas,
+    ) -> Result<(), Error> {
         let scene = self.scene;
         let own = scene.commands[first].element;
         let mut canvas = outer;
@@ -883,6 +948,9 @@ impl Painter<'_> {
                     look.origin = scene.turn_origin(at);
                     turns = placed(t);
                     canvas = self.placed(own, look.origin, outer, turns);
+                    if batch.hosted_depth == 0 && !even(turns) && scene.exits.slides.turns(at) {
+                        batch.turn(at, look.origin, self.anchored(own, look.origin, outer).t, canvas.t);
+                    }
                 }
                 Effect::Project { matrix, anchor } => {
                     let Some(&matrix) = scene.matrices.get(matrix as usize) else { return Err(Error::Index) };
@@ -906,6 +974,7 @@ impl Painter<'_> {
                 Effect::Opacity(by) => canvas.alpha *= by,
                 Effect::Blur(by) => {
                     look.blur = by;
+                    look.keyed = (batch.hosted_depth == 0 && scene.exits.slides.is_redrawn(at)).then_some(at);
                     blurred = scene.turn_origin(at);
                 }
                 _ => {}
@@ -1176,10 +1245,18 @@ impl Painter<'_> {
             host::soft::loom_blur_begin();
         }
         let before = batch.sources.len();
+        let start = stage(|s| s.frame.items.len());
         let result = self.posed(batch, range, canvas, look);
         if look.blur > 0. {
-            super::exit_groups::preserve(&mut batch.sources[before..]);
+            super::exit_groups::preserve(&mut batch.sources[before..], &batch.journal);
+            let end = stage(|s| s.frame.items.len());
+            let sharp = look.keyed.and_then(|at| Some((at, super::swap_groups::copied(start..end)?)));
             host::soft::loom_blur_end((look.blur * canvas.t.magnitude()) as f32);
+            if let Some((at, record)) = sharp {
+                let (slides, scale) = (self.scene.exits.slides.clone(), canvas.t.magnitude());
+                let span = stage(|s| s.frame.items.len()) - start;
+                batch.soft(start, super::exit_spins::Soft { record, slides, at, blur: look.blur, scale, span });
+            }
             self.blurs -= 1;
         }
         result
@@ -1204,7 +1281,7 @@ impl Painter<'_> {
             let before = batch.sources.len();
             let mut body = |batch: &mut Batch<'_>, inner: Canvas| {
                 self.dressed(batch, look.own, range.clone(), inner)?;
-                super::exit_groups::preserve(&mut batch.sources[before..]);
+                super::exit_groups::preserve(&mut batch.sources[before..], &batch.journal);
                 Ok(())
             };
             if (look.mix.is_none() || !t.straight()) && turned(look.origin, None, batch, canvas, &mut body)? {
@@ -1220,7 +1297,7 @@ impl Painter<'_> {
             };
             let before = batch.sources.len();
             self.dressed(batch, look.own, range.clone(), inner)?;
-            super::exit_groups::preserve(&mut batch.sources[before..]);
+            super::exit_groups::preserve(&mut batch.sources[before..], &batch.journal);
             if layer::loom_fade_end(canvas.alpha as f32) {
                 return Ok(());
             }
@@ -2157,7 +2234,15 @@ impl Painter<'_> {
                     return Ok(());
                 };
                 let item = stage(|s| s.frame.items.len());
-                self.path(batch, canvas, frame, fits, fill, even_odd, stroke, &trace)?;
+                let is_leaving = batch.hosted_depth == 0 && !scene.exits.sources.is_empty();
+                let keyed = (is_leaving && scene.exits.slides.is_redrawn(at)).then_some(at);
+                self.path(batch, canvas, frame, fits, fill, even_odd, stroke, &trace, keyed)?;
+                if is_leaving && kind == Some(Kind::Spinner) && let Some(stroke) = stroke {
+                    let index = scene.commands[..at].iter().rev().take_while(|c| c.element == command.element).count();
+                    let fin = super::exit_spins::Fin { index, since: scene.exits.time };
+                    batch.fin(item, fin);
+                    batch.exit_shadows.insert(item, stroke.color[3] * canvas.alpha);
+                }
                 if kind == Some(Kind::VoiceBlob) {
                     batch.waves.extend(self.leaving_wave(batch, at, item, offset, canvas.t));
                 }
@@ -2612,14 +2697,15 @@ impl Painter<'_> {
         fill: Option<Rgba>,
         even_odd: bool,
         stroke: Option<Stroke>,
-        trace: &Trace,
+        trace: &std::rc::Rc<Trace>,
+        keyed: Option<usize>,
     ) -> Result<(), Error> {
         let place = if fits {
             fitted(trace.bounds, frame)
         } else {
             moved(frame.x, frame.y)
         };
-        let mut paint = |verbs: &[u8], points: &[f32], dashes: &[f32], mut style: PathStyle, color| {
+        let mut paint = |verbs: &[u8], points: &[f32], dashes: &[f32], mut style: PathStyle, color, keyed: bool, redraw: &dyn Fn() -> Redraw| {
             if verbs.len() > 1 << 20 || dashes.len() > 32 {
                 return Err(Error::Limit);
             }
@@ -2646,7 +2732,11 @@ impl Painter<'_> {
             } else {
                 (place, 1.)
             };
+            let start = (keyed || batch.spinning.is_some()).then(|| stage(|s| s.frame.items.len()));
             batch.path_direct(verbs, points, dashes, t, style, color, 1., scale);
+            if let Some(start) = start {
+                batch.note(start, t, keyed, redraw);
+            }
             Ok(())
         };
         if let Some(color) = fill {
@@ -2658,6 +2748,8 @@ impl Painter<'_> {
                     &[],
                     PathStyle::Fill { even_odd },
                     color,
+                    false,
+                    &|| Redraw::Shape(trace.clone()),
                 )?;
             }
         }
@@ -2667,7 +2759,8 @@ impl Painter<'_> {
         let dash = stroke.dash.slice(&self.scene.dashes).ok_or(Error::Index)?;
         let [start, end] = stroke.trim.unwrap_or([0., 1.]);
         let inner = place.magnitude();
-        if dash.is_empty()
+        if keyed.is_none()
+            && dash.is_empty()
             && start <= 0.
             && end >= 1.
             && stroke.phase.is_finite()
@@ -2689,27 +2782,21 @@ impl Painter<'_> {
                     dash: TableRange::default(),
                 },
                 packed(stroke.color, canvas.alpha),
+                false,
+                &|| Redraw::Shape(trace.clone()),
             );
         }
-        let mut traced = Outline::default();
-        self.outlines.trace(
-            &trace.verbs,
-            &trace.points,
-            Trim {
-                start,
-                end,
-                dash: &dash[..dash.len().min(32)],
-                phase: stroke.phase,
-                scale: if inner > 0. { 1. / inner } else { 1. },
-            },
-            &mut traced,
-        )?;
+        let traced = cut(&mut self.outlines, trace, stroke, dash, inner)?;
         if traced.verbs.is_empty() {
             return Ok(());
         }
-        for dash in &mut traced.dashes {
-            *dash = (f64::from(*dash) * inner) as f32;
-        }
+        let redraw = || match keyed {
+            Some(at) => {
+                let scale = if canvas.t == Affine::IDENTITY { 1. } else { canvas.t.magnitude() };
+                Redraw::Line(Line { trace: trace.clone(), stroke, dash: dash.to_vec(), inner, scale, at })
+            }
+            None => Redraw::Points(traced.verbs.as_slice().into(), traced.points.as_slice().into()),
+        };
         let range = TableRange {
             start: 0,
             count: traced.dashes.len() as u32,
@@ -2726,6 +2813,8 @@ impl Painter<'_> {
                 dash: range,
             },
             packed(stroke.color, canvas.alpha),
+            keyed.is_some(),
+            &redraw,
         )
     }
 

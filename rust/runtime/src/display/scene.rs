@@ -559,7 +559,7 @@ impl Scope<'_> {
     }
 }
 
-fn is_even_affine(t: Affine) -> bool {
+pub(super) fn is_even_affine(t: Affine) -> bool {
     t.b.abs() < 1e-9 && t.c.abs() < 1e-9 && t.a > 0. && (t.a - t.d).abs() <= t.a * 1e-4
 }
 
@@ -1058,10 +1058,7 @@ impl PageLayout {
     }
 
     pub(super) fn turned(&self, e: u32, turn: Turn, frame: Frame) -> Affine {
-        let center = self.pivot(e, frame);
-        let turned = Affine::moved(-center[0], -center[1]).then(Affine::turned(turn.angle.to_radians()));
-        let scaled = turned.then(Affine::scaled(turn.scale[0], turn.scale[1]));
-        scaled.then(Affine::moved(center[0] + turn.offset[0], center[1] + turn.offset[1]))
+        turn.around(self.pivot(e, frame))
     }
 
     pub(super) fn fill_ink(&self, kind: Kind, paint: &Paint) -> (Ink, Option<Rgba>) {

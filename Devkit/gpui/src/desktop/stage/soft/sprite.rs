@@ -1,7 +1,7 @@
 use super::{Group, Part, boundless, channels, emoji, overlay};
 use crate::desktop::{
     stage::Stage,
-    turn::{self, Placement},
+    turn,
 };
 use gpui::{EffectContents, EffectFormat, EffectImage, EffectTexture, RenderGlyphParams, px};
 use std::{collections::HashMap, rc::Rc};
@@ -27,7 +27,7 @@ pub(super) struct Sprites {
 pub(super) struct Placed {
     pub id: u64,
     pub picture: Rc<EffectImage>,
-    pub place: Placement,
+    pub grid: [f32; 3],
     pub alpha: f32,
 }
 
@@ -68,7 +68,7 @@ impl Sprites {
     }
 }
 
-pub(super) fn zooming_emoji(s: &mut Stage, group: &Group, turn: Placement) -> Option<Placed> {
+pub(super) fn zooming_emoji(s: &mut Stage, group: &Group) -> Option<Placed> {
     let [(clip, Part::Glyph { origin, params, color, zooms })] = &group.parts[..] else { return None };
     let device = s.scale;
     let side = f32::from(params.font_size) * device;
@@ -80,8 +80,7 @@ pub(super) fn zooming_emoji(s: &mut Stage, group: &Group, turn: Placement) -> Op
     let sprite = s.layers.sprites.keep(&drawn)?;
     let ratio = side / step;
     let [x, y] = [0, 1].map(|axis| origin[axis] + (sprite.origin[axis] - 1) as f32 * ratio / device);
-    let place = turn.on_grid(x, y, device / ratio);
-    Some(Placed { id: sprite.id, picture: Rc::clone(&sprite.picture), place, alpha: channels(*color)[3] })
+    Some(Placed { id: sprite.id, picture: Rc::clone(&sprite.picture), grid: [x, y, device / ratio], alpha: channels(*color)[3] })
 }
 
 #[cfg(all(test, feature = "capture"))]

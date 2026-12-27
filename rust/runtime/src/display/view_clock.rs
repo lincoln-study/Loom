@@ -60,6 +60,22 @@ fn up(tree: &Tree, e: u32) -> impl Iterator<Item = u32> + '_ {
     std::iter::successors(Some(e), |&at| Some(tree.n(at).parent).filter(|&parent| parent != NIL))
 }
 
+#[derive(Clone, Default)]
+pub(super) struct LeavingClock {
+    clocks: Vec<ViewClock>,
+    around: usize,
+}
+
+impl LeavingClock {
+    pub fn before(&self, time: f64) -> f64 {
+        self.clocks.iter().fold(time, |time, clock| clock.time(time))
+    }
+
+    pub fn after(&self, time: f64) -> f64 {
+        self.clocks[self.around..].iter().fold(time, |time, clock| clock.time(time))
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct ViewClocks(Map<u32, ViewClock>);
 
@@ -152,12 +168,27 @@ impl PageLayout {
         let (tree, limits) = (&self.layout.tree, &self.limits);
         let (now, paint) = (self.movers.clocks.local(tree, tree.n(e).parent, time), self.movers.paint);
         let timing = timing.limited(limits);
+        let is_new = !self.movers.clocks.holds(e);
         let clock = self.movers.clocks.0.entry(e).or_insert_with(|| ViewClock::new(timing, now, paint));
         clock.paint = paint;
-        if clock.follow(timing, now) {
+        let has_turned = clock.follow(timing, now);
+        self.movers.is_turned |= is_new || has_turned;
+        if has_turned {
             self.text_paths.stir(&self.movers.clocks, tree);
             self.text_rolls.stir(&self.movers.clocks, tree);
         }
+    }
+
+    pub(super) fn leaving_clock(&self, e: u32, owner: u32) -> LeavingClock {
+        let known = &self.movers.clocks.0;
+        if known.is_empty() {
+            return LeavingClock::default();
+        }
+        let tree = &self.layout.tree;
+        let mut clocks: Vec<_> = up(tree, e).filter_map(|at| known.get(&at).copied()).collect();
+        clocks.reverse();
+        let around = up(tree, owner).skip(1).filter(|at| known.contains_key(at)).count();
+        LeavingClock { clocks, around }
     }
 
     pub(super) fn clocked(&self, e: u32) -> Option<f64> {

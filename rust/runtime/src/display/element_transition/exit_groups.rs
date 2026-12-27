@@ -61,7 +61,7 @@ pub struct Source {
     pub id: u64,
     pub start: usize,
     pub end: usize,
-    element: u32,
+    pub(in crate::display) element: u32,
     frame: Frame,
     anchor: [f64; 2],
     departure: Arc<Departure>,
@@ -239,11 +239,12 @@ pub struct ExitGroups {
     pub time: f64,
     known: [usize; 2],
     pub slides: Arc<ExitSlides>,
+    spare: Arc<ExitSlides>,
     memory: memory::Memory,
 }
 
 impl Source {
-    fn is_carried(&self) -> bool {
+    pub(in crate::display) fn is_carried(&self) -> bool {
         matches!(self.motion, Some(ExitMotion::Translation(_)))
     }
 }
@@ -277,7 +278,7 @@ impl PageLayout {
         {
             return None;
         }
-        let track = self.movers.channel_track(&self.layout.tree, element, Channel::Scale)?;
+        let track = self.movers.leaving_track(element, Channel::Scale)?;
         if self
             .effects
             .get(&element)?
@@ -305,7 +306,10 @@ impl PageLayout {
             }
             center = center.then(t);
         }
-        ExitScale::capture(track, time, [center.tx, center.ty])
+        let is_mirrored = self.layout.tree.n(element).has(crate::layout::tree::bit::MIRRORED);
+        let clock = self.leaving_clock(element, element);
+        let time = clock.before(time);
+        ExitScale::capture(track, time, [center.tx, center.ty]).map(|scale| scale.moving(time, is_mirrored, clock))
     }
 
     fn exit_geometry(&self, element: u32, frame: Frame, commands: &[Command], departure: &Departure) -> Option<Box<ExitPlacement>> {
@@ -817,7 +821,7 @@ impl ExitGroups {
                         };
                         self.samples.push(Sample {
                             host: active.host.map(|(e, _)| e),
-                            zoom: active.scale.as_ref().and_then(|scale| scale.sample(now)),
+                            zoom: active.scale.as_ref().and_then(|scale| scale.zoom(now)),
                             geometry,
                             time: now,
                             id,
@@ -929,9 +933,13 @@ impl ExitGroups {
                 let shown = start + usize::from(is_unseen);
                 let command = commands.get(shown).unwrap_or(command);
                 let scaling = commands.get(shown..at).and_then(|steps| {
-                    let ([fill] | [_, fill]) = steps else { return None };
-                    let Step::Fill { shell, .. } = fill.step else { return None };
-                    page.exit_scale(command, (&commands[..start], &self.turned), fill.element, now, Some(shell.frame))
+                    let ([leaf] | [_, leaf]) = steps else { return None };
+                    let frame = match leaf.step {
+                        Step::Fill { shell, .. } => Some(shell.frame),
+                        Step::Content(_) => None,
+                        _ => return None,
+                    };
+                    Some((leaf.element, page.exit_scale(command, (&commands[..start], &self.turned), leaf.element, now, frame)?))
                 });
                 let color = commands.get(start..at).and_then(|steps| page.exit_color(steps, now)).map(|color| (start..at, color));
                 let kept = open.iter().zip(chain.iter().rev()).take_while(|((element, _), owner)| element == *owner).count();
@@ -939,8 +947,8 @@ impl ExitGroups {
                 for (_, source) in &open {
                     if let Some(source) = source.and_then(|index| self.sources.get_mut(index)) {
                         source.end = at;
-                        if command.element != source.element && let Some(scale) = &scaling {
-                            source.scales.push((start..at, scale.clone()));
+                        if command.element != source.element && let Some((leaf, scale)) = &scaling {
+                            source.scales.push((start..at, scale.clone().leaving(page.leaving_clock(*leaf, source.element))));
                         }
                         source.fades.extend(fade.clone());
                         source.colors.extend(color.clone());
@@ -953,8 +961,8 @@ impl ExitGroups {
                     let index = self.source(page, element, commands, (first, keeper), start..at, now);
                     if let Some(source) = index.and_then(|index| self.sources.get_mut(index)) {
                         source.is_unseen = hidden == Some(element);
-                        if command.element != source.element && let Some(scale) = &scaling {
-                            source.scales.push((start..at, scale.clone()));
+                        if command.element != source.element && let Some((leaf, scale)) = &scaling {
+                            source.scales.push((start..at, scale.clone().leaving(page.leaving_clock(*leaf, source.element))));
                         }
                         source.fades.extend(fade.clone());
                         source.colors.extend(color.clone());
@@ -1027,7 +1035,7 @@ impl ExitGroups {
         let movers = &page.movers;
         let was = std::mem::replace(&mut self.known, [movers.runs, commands.len()]);
         let turned = was != self.known || changed || movers.is_turned || !movers.glides;
-        if (!movers.glides || !turned) && self.slides.is_empty() {
+        if (!movers.glides || !turned) && self.slides.is_empty() && !self.slides.spins() {
             return;
         }
         let keeps = !turned && self.sources.len() == self.memory.former.len()
@@ -1039,17 +1047,22 @@ impl ExitGroups {
         if keeps {
             return;
         }
-        let mut slides = Arc::try_unwrap(std::mem::take(&mut self.slides)).unwrap_or_default();
+        std::mem::swap(&mut self.slides, &mut self.spare);
+        if Arc::get_mut(&mut self.slides).is_none() {
+            self.slides = Arc::default();
+        }
+        let Some(slides) = Arc::get_mut(&mut self.slides) else { return };
         slides.clear();
         self.memory.stir(page);
+        let memory = &self.memory;
         for source in &mut self.sources {
-            source.slides = if movers.glides && self.memory.is_stirred(source.element) {
-                slides.capture(page, commands, source.start..source.end, source.element, source.is_carried())
+            source.slides = if movers.glides && memory.is_stirred(source.element) {
+                slides.capture(page, commands, source, |e| memory.is_stirred(e))
             } else {
                 0..0
             };
         }
-        self.slides = Arc::new(slides);
+        slides.order();
     }
 
     fn place_samples(&mut self, page: &PageLayout) {

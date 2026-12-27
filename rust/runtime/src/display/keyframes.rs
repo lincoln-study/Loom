@@ -2,6 +2,7 @@ use super::effects::{Shades, in_order};
 use super::letters::{self, Fall, Letters, Moment, ShownLetters, Timeline};
 use super::theme::{Ink, Rgba, Theme};
 use super::timing::{MOST_FRAMES, MotionLimits, field, fields, text, timing, truthy};
+use super::view_clock::LeavingClock;
 use crate::layout::page::fingerprint;
 use crate::model::Value;
 use crate::values::Values;
@@ -792,6 +793,9 @@ pub struct ExitScale {
     track: Playing,
     initial: f64,
     center: [f64; 2],
+    from: [f64; 2],
+    is_mirrored: bool,
+    clock: LeavingClock,
 }
 
 impl ExitScale {
@@ -800,13 +804,34 @@ impl ExitScale {
             return None;
         }
         let initial = track.value(Channel::Scale, track.progress(time)?)?;
-        (initial > 0.).then_some(Self { track, initial, center })
+        (initial > 0.).then_some(Self { track, initial, center, from: [0.; 2], is_mirrored: false, clock: LeavingClock::default() })
     }
 
     pub fn sample(&self, time: f64) -> Option<(f64, [f64; 2])> {
+        let time = self.clock.after(time);
         let scale = self.track.value(Channel::Scale, self.track.progress(time)?)?;
         let factor = scale / self.initial;
         (factor.is_finite() && factor >= 0.).then_some((factor, self.center))
+    }
+
+    pub(super) fn moving(self, time: f64, is_mirrored: bool, clock: LeavingClock) -> Self {
+        let from = self.offset(time);
+        Self { from, is_mirrored, clock, ..self }
+    }
+
+    pub(super) fn leaving(self, clock: LeavingClock) -> Self {
+        Self { clock, ..self }
+    }
+
+    fn offset(&self, time: f64) -> [f64; 2] {
+        let value = |channel| self.track.value(channel, self.track.progress(time)?);
+        [Channel::X, Channel::Y].map(|channel| value(channel).unwrap_or(0.))
+    }
+
+    pub(super) fn zoom(&self, time: f64) -> Option<(f64, [f64; 2])> {
+        let (factor, [x, y]) = self.sample(time)?;
+        let ([across, down], [left, top]) = (self.offset(self.clock.after(time)), self.from);
+        Some((factor, [if self.is_mirrored { x - across + left } else { x + across - left }, y + down - top]))
     }
 }
 

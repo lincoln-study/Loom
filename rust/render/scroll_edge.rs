@@ -56,7 +56,7 @@ impl Painter<'_> {
             host::loom_clip_pop();
         }
         batch.has_edge = had_edge;
-        super::super::exit_groups::join(&mut batch.sources, first, second);
+        super::super::exit_groups::join(&mut batch.sources, &batch.journal, first, second);
         result
     }
 
@@ -69,6 +69,7 @@ impl Painter<'_> {
         let (sources, marks, swaps) = (batch.sources.len(), batch.marks.found.len(), batch.swapped.len());
         let (lenses, joined) = (batch.lenses.len(), batch.joined.len());
         let (arrivals, waves, wholes) = (batch.arrivals.len(), batch.waves.len(), batch.wholes.len());
+        let notes = batch.journal.len();
         let start = stage(|s| s.frame.items.len());
         let departing = self.departing.clone();
         push(bend.edge);
@@ -78,7 +79,7 @@ impl Painter<'_> {
         let result = unclipped(batch, |batch| draw(self, batch));
         host::loom_clip_pop();
         let flat = batch.bending.take().is_none_or(|bending| bending.refused) || result.is_err();
-        super::super::exit_groups::preserve(&mut batch.sources[sources..]);
+        super::super::exit_groups::preserve(&mut batch.sources[sources..], &batch.journal);
         let depth = if flat { 0. } else { bend.edge.height as f32 };
         let above = bend.head.height as f32;
         let done = host::soft::loom_bend_end(depth, bend.fade, above, bend.geometry.as_slice().into(), ALPHAS.as_slice().into());
@@ -91,6 +92,7 @@ impl Painter<'_> {
         batch.arrivals.truncate(arrivals);
         batch.waves.truncate(waves);
         batch.wholes.truncate(wholes);
+        batch.journal.truncate(notes);
         batch.exit_drops.retain(|&at, _| at < start);
         batch.exit_shadows.retain(|&at, _| at < start);
         if !done {
