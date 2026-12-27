@@ -294,6 +294,7 @@ pub struct Stage {
     oversized_cap: usize,
     low_frames: u8,
     clips: Vec<Bounds<Pixels>>,
+    crops: Vec<Crop>,
     stops: Vec<Stop>,
     angle: f32,
     steps: Vec<Step>,
@@ -316,6 +317,13 @@ pub struct Stage {
     is_painting: bool,
     replay: replay::Replay,
     lingering: Vec<Arc<RenderImage>>,
+}
+
+#[derive(Clone, Copy)]
+pub struct Crop {
+    whole: Bounds<Pixels>,
+    seen: Bounds<Pixels>,
+    around: Bounds<Pixels>,
 }
 
 #[derive(Clone, Default)]
@@ -376,6 +384,7 @@ impl Stage {
     fn start(&mut self, clip: Bounds<Pixels>) {
         self.clips.clear();
         self.clips.push(clip);
+        self.crops.clear();
         self.stops.clear();
         self.angle = 0.;
         self.steps.clear();
@@ -540,6 +549,16 @@ impl Stage {
             self.replay.cull(clip);
         }
         visible.copied()
+    }
+
+    fn crop(&mut self, whole: Bounds<Pixels>) -> Bounds<Pixels> {
+        let Some(&around) = self.clips.last() else { return whole };
+        self.replay.cut(&whole, &around);
+        let seen = around.intersect(&whole);
+        if seen != whole {
+            self.crops.push(Crop { whole, seen, around });
+        }
+        seen
     }
 
     fn blend(&mut self, blend: Blend, bounds: Bounds<Pixels>, radii: Corners<Pixels>, fill: Fill, clip: Bounds<Pixels>, curve: CornerCurve) -> bool {
@@ -1198,11 +1217,7 @@ pub fn glass(glass: Glass) {
 #[ffi_export]
 pub fn loom_clip_push(x: f32, y: f32, w: f32, h: f32) {
     stage(|s| {
-        let clip = rect(x, y, w, h);
-        if let Some(outer) = s.clips.last() {
-            s.replay.cut(&clip, outer);
-        }
-        let clip = s.clips.last().map_or(clip, |c| c.intersect(&clip));
+        let clip = s.crop(rect(x, y, w, h));
         s.clips.push(clip);
     });
 }
@@ -1247,9 +1262,10 @@ pub fn loom_smooth_corners(on: bool) {
 pub fn loom_group_begin(x: f32, y: f32, w: f32, h: f32, clears: bool) -> bool {
     stage(|s| {
         let bounds = rect(x, y, w, h);
-        let Some(clip) = s.visible_clip(Some(bounds)).filter(|_| s.groups.len() < group::MAX_DEPTH) else { return false };
-        s.replay.cut(&bounds, &clip);
-        let bounds = bounds.intersect(&clip);
+        if s.visible_clip(Some(bounds)).is_none() || s.groups.len() >= group::MAX_DEPTH {
+            return false;
+        }
+        let bounds = s.crop(bounds);
         s.clips.push(bounds);
         s.groups.push(OpenGroup { bounds, kept: 1, start: s.frame.items.len() });
         s.frame.items.push(Item { clip: bounds, shape: Shape::Group(Group::Keep { clears }, bounds), curve: CornerCurve::Circular });

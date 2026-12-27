@@ -218,6 +218,16 @@ fn bands(clip: Bounds<Pixels>, radii: &Corners<Pixels>, curve: CornerCurve, scal
     [band(clip.top(), top), band(clip.bottom() - bottom, bottom)].into_iter().filter(|band| !band.is_empty()).collect()
 }
 
+fn beyond(drawn: &Bounds<Pixels>, clip: &Bounds<Pixels>) -> Bounds<Pixels> {
+    let far = soft::boundless();
+    let start = |drawn: Pixels, clip: Pixels, far: Pixels| if drawn < clip { far } else { drawn };
+    let end = |drawn: Pixels, clip: Pixels, far: Pixels| if drawn > clip { far } else { drawn };
+    Bounds::from_corners(
+        point(start(drawn.left(), clip.left(), far.left()), start(drawn.top(), clip.top(), far.top())),
+        point(end(drawn.right(), clip.right(), far.right()), end(drawn.bottom(), clip.bottom(), far.bottom())),
+    )
+}
+
 fn placed(group: Group, bounds: Bounds<Pixels>) -> Item {
     Item { clip: bounds, shape: Shape::Group(group, bounds), curve: CornerCurve::Circular }
 }
@@ -299,9 +309,11 @@ impl Stage {
 
     fn region(&mut self, bounds: Bounds<Pixels>) -> Option<Bounds<Pixels>> {
         let margin = px(1. / self.scale.max(1.));
-        let (clip, whole) = (self.clips.last()?, on_pixels(bounds.dilate(margin), self.scale.max(1.)));
-        self.replay.cut(&whole, clip);
-        let region = whole.intersect(clip);
+        let (clip, whole) = (*self.clips.last()?, on_pixels(bounds.dilate(margin), self.scale.max(1.)));
+        let region = self.crop(whole);
+        if let Some(crop) = self.crops.last_mut().filter(|_| region != whole) {
+            crop.whole = beyond(&whole, &clip);
+        }
         (!region.is_empty()).then_some(region)
     }
 }

@@ -45,7 +45,6 @@ impl Painter<'_> {
             return Ok(());
         }
         let first = batch.sources.len();
-        let had_edge = std::mem::replace(&mut batch.has_edge, true);
         let bends = batch.bending.is_some() || self.curve(batch, &bend, &mut draw)?;
         let second = batch.sources.len();
         if bends {
@@ -55,7 +54,6 @@ impl Painter<'_> {
         if bends {
             host::loom_clip_pop();
         }
-        batch.has_edge = had_edge;
         super::super::exit_groups::join(&mut batch.sources, first, second);
         result
     }
