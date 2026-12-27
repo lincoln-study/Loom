@@ -1258,6 +1258,53 @@ fn an_svg_is_drawn_with_the_stroke_of_its_element() {
 }
 
 #[test]
+fn a_picture_attached_to_its_scroll_view_stays_in_place_while_its_row_moves() {
+    use loom_render::{
+        geometry::Affine,
+        page_images::ImageAsset,
+        runtime::{PageEvent, SlotId, StateInput},
+    };
+
+    let hex = concat!(
+        "4c4f4f4d04000900047475726e04736f6674047370696e01611276696577706f727420302030203630203630127669657770",
+        "6f7274203020302036302032301776696577706f727420336533382030203165333820363008696e66696e69747900030104",
+        "000000000000e03f0204000000000000e03f0304000000000000e03f000301010101010201010000081100020a0003780b00",
+        "0328000400051d0005047e0005050a0003780b0003284d0100000400051d0005047e0005050a0003780b0003284d01000004",
+        "00051d0005047e0005050a0003780b0003284d0100000400051d0005047e0005060a0003780b0003282f0101000400041d00",
+        "05047e0005070a0003780b0003280000000101000300060001020304050c00030d0005080f0005082f010201060700000700",
+    );
+    let bytes: Vec<_> = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect();
+    let [red, green, blue] = [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]];
+    let bands: Vec<u8> = [red, green, blue].iter().flat_map(|band| band.repeat(60 * 20)).collect();
+    let _guard = media::tests::exclusive();
+    let picture = resources::DecodedPicture::rgba(60, 60, &bands).unwrap();
+    let size = Size { width: 60., height: 60. };
+    let surface = PageSurface { viewport: size, ..Default::default() };
+    let mut host = NativeHost::default();
+    let mut page = Page::open_bytes(&bytes, Trust::App, &[], &[], surface, &mut host).unwrap();
+    let mut capture = Capture::open(60., 60., 1.).unwrap();
+    let mut shown = |turn: f64, soft: f64, spin: f64, distance: f64| {
+        let state = [turn, soft, spin].map(StateInput::Double);
+        let events: Vec<_> = state.into_iter().enumerate().map(|(slot, value)| PageEvent::Set(SlotId(slot as u32), value)).collect();
+        let snapshot = page.step(&events, &[Scroll { instance: 0, distance }], surface, &mut host).unwrap();
+        let mut resources = PageResources::default();
+        let asset = || ImageAsset { handle: picture.handle().unwrap(), size, tint: None, time: 0., grows: 1., viewport: None };
+        resources.images.prepare(&snapshot, Affine::IDENTITY, |_| Ok(Some(asset()))).unwrap();
+        let scene = resources.scene(&snapshot, Prepared::default());
+        capture.render(scene.revision(), scene.frame()).unwrap();
+        let shot = capture.expose().unwrap();
+        [10, 30, 50].map(|y| if turn == 0. { shot.get_pixel(30, y).0 } else { shot.get_pixel(59 - y, 30).0 })
+    };
+    for (turn, soft) in [(0., 0.), (0., 1.), (90., 0.), (90., 1.)] {
+        assert_eq!(shown(turn, soft, 0., 0.)[1..], [green, blue], "{turn} {soft}");
+        assert_eq!(shown(turn, soft, 0., 20.), [red, green, blue], "{turn} {soft}");
+        shown(turn, soft, 0., -20.);
+    }
+    assert_eq!(shown(0., 0., 20., 40.)[0], red);
+    assert_eq!(shown(0., 0., 0., 20.)[2], [0, 0, 0, 255]);
+}
+
+#[test]
 fn a_roll_turns_the_digits_in_and_ends_as_the_plain_text() {
     use loom_render::runtime::{PageEvent, SlotId, StateInput};
 
@@ -1351,6 +1398,53 @@ fn keyframed_letters_and_their_copies_are_drawn_like_plain_texts() {
             assert_eq!(colored(&shown), [shade > 0., true], "{scale} {now}");
             assert!(shown == expected, "{scale} {now}");
         }
+    }
+}
+
+#[test]
+fn a_blurred_picture_keeps_its_round_corners_and_the_background_of_its_view() {
+    use loom_render::runtime::{PageEvent, SlotId, StateInput};
+    use media::named_pictures::{HostPicture, loom_host_page_image_source};
+    use safer_ffi::prelude::char_p;
+    use std::cell::Cell;
+
+    const VECTOR: f64 = 24.;
+    thread_local! { static PICTURES: Cell<[u32; 2]> = const { Cell::new([0; 2]) }; }
+    extern "C" fn supply(_: char_p::Raw, _: char_p::Raw, width: f64, _: f64, _: f64, _: u32) -> HostPicture {
+        let is_vector = width == VECTOR;
+        HostPicture { id: PICTURES.get()[usize::from(is_vector)], width: 20., height: 20., ticket: u64::from(is_vector), ..Default::default() }
+    }
+
+    let hex = concat!(
+        "4c4f4f4d04000800026f6e016201610466696c6c072330306666303001760723666666666666000101010001050100080400",
+        "0502070500050300040400071d01007e0005040a0003280b0003281300030c4d0003047f00049a9999999999c93f00040005",
+        "1d0005030a0003480b000328110005054d000304000400061d0005067e0005040a0003300b0003281300030c4d0003040001",
+        "0004010003140a0003f0010b00035011000507030001020300000700",
+    );
+    let bytes: Vec<_> = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect();
+    let _guard = media::tests::exclusive();
+    let pictures = [[255, 0, 0, 255], [0, 0, 255, 255]].map(|color| resources::DecodedPicture::rgba(20, 20, &color.repeat(400)).unwrap());
+    PICTURES.set([0, 1].map(|at: usize| pictures[at].handle().unwrap()));
+    loom_host_page_image_source(Some(supply));
+    let mut measure = DesktopMeasurer::new(1.);
+    let mut surface = PageSurface { viewport: Size { width: 120., height: 40. }, ..Default::default() };
+    let mut page = Page::open_bytes(&bytes, Trust::App, &[], &[], surface, &mut measure).unwrap();
+    let mut native = NativePage::default();
+    let mut capture = Capture::open(120., 40., 1.).unwrap();
+    let shots = [(false, 1.), (true, 2.), (true, 2.1)].map(|(is_changed, now)| {
+        surface.now = now;
+        let snapshot = page.step(&[PageEvent::Set(SlotId(0), StateInput::Bool(is_changed))], &[], surface, &mut measure).unwrap();
+        let scene = native.proof_scene(&snapshot).unwrap();
+        capture.render(scene.revision(), Input::Runtime(scene.frame())).unwrap();
+        let shot = capture.expose().unwrap();
+        [(9, 20), (10, 10), (20, 20), (39, 20), (40, 20), (58, 20), (85, 20)].map(|(x, y)| shot.get_pixel(x, y).0)
+    });
+    loom_host_page_image_source(None);
+    let [white, green, red] = [[255; 4], [0, 255, 0, 255], [255, 0, 0, 255]];
+    for [side, corner, middle, beside, background, picture, vector] in shots {
+        assert_eq!([side, corner, middle], [white, white, red]);
+        assert_eq!([beside, background, picture], [white, green, red]);
+        assert_ne!(vector, white);
     }
 }
 

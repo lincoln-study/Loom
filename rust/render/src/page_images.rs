@@ -56,6 +56,8 @@ pub struct PageImages {
     pub(crate) arts: Vec<Option<ImageAsset>>,
     pub(crate) patterns: Vec<Option<ImageAsset>>,
     pub(crate) segment_icons: std::collections::BTreeMap<(u32, usize), ImageAsset>,
+    pub(crate) uncut: std::collections::BTreeSet<u32>,
+    pub grouped: Vec<u32>,
 }
 
 impl PageImages {
@@ -126,6 +128,7 @@ impl PageImages {
         self.masks.clear();
         self.arts.clear();
         self.patterns.clear();
+        self.uncut.clear();
         if self.session != Some(snapshot.session_id) {
             self.session = Some(snapshot.session_id);
             self.has_segments = snapshot
@@ -321,6 +324,9 @@ impl PageImages {
             if !is_scrubber && (frame.width <= 0. || frame.height <= 0.) {
                 self.instances.push((layer.instance, None));
                 return Ok(());
+            }
+            if request.shape.radii != [0.; 4] && !request.placement.clips() {
+                self.uncut.insert(layer.instance);
             }
             if let Some((old, tint, progress)) = snapshot.layout.image_fade(layer.element) {
                 let place = transform(layer.frame, layer_pose(snapshot.layout, layer))?.then(parent);
