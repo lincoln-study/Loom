@@ -3,7 +3,10 @@ use crate::{
     list::{Error, Picture},
     runtime::Snapshot,
 };
-use loom_runtime::{display::Departure, page::hosted::HostedExit};
+use loom_runtime::{
+    display::{Departure, FormerPlace},
+    page::hosted::HostedExit,
+};
 use std::collections::HashSet;
 
 const MAX_EXITS: usize = 512;
@@ -19,7 +22,7 @@ pub struct MediaFrame {
     pub picture: Option<Picture>,
     pub sinks: bool,
     pub followers: Vec<u64>,
-    pub owner_parent: Option<u64>,
+    pub owner_parent: Option<FormerPlace>,
 }
 
 #[derive(Default)]
@@ -29,7 +32,13 @@ pub struct Exits {
     previous: Vec<(Departure, MediaFrame)>,
     grouped: Vec<(u64, MediaFrame)>,
     sampled: usize,
-    active: Vec<(HostedExit<MediaFrame>, Option<u64>)>,
+    active: Vec<Leaving>,
+}
+
+struct Leaving {
+    exit: HostedExit<MediaFrame>,
+    place: Option<FormerPlace>,
+    is_drawn: bool,
 }
 
 impl Exits {
@@ -52,7 +61,7 @@ impl Exits {
         self.time = now;
         if !self.grouped.is_empty() {
             let drawing = snapshot.display.drawing();
-            self.grouped.retain(|(owner, _)| drawing.is_some_and(|scene| scene.exits.samples.iter().any(|s| s.id == *owner)));
+            self.grouped.retain(|(owner, _)| drawing.is_some_and(|scene| scene.exits.holds(*owner)));
         }
         self.sampled = self.grouped.len();
         if self.previous.is_empty() && self.active.is_empty() {
@@ -64,15 +73,15 @@ impl Exits {
             .iter()
             .map(|i| i.identity.0)
             .collect();
-        self.active.retain(|(exit, owner_parent)| {
-            !current.contains(&exit.id())
-                && owner_parent.is_none_or(|parent| current.contains(&parent))
+        self.active.retain(|leaving| {
+            !current.contains(&leaving.exit.id())
+                && leaving.place.is_none_or(|place| current.contains(&place.host.1))
         });
         for (departure, frame) in self.previous.drain(..) {
-            let owner_parent = frame.owner_parent;
+            let place = frame.owner_parent;
             if current.contains(&departure.element.0)
                 || current.contains(&departure.owner.0)
-                || owner_parent.is_some_and(|parent| !current.contains(&parent))
+                || place.is_some_and(|place| !current.contains(&place.host.1) || snapshot.layout.hides(place))
             {
                 continue;
             }
@@ -80,8 +89,11 @@ impl Exits {
                 if self.active.len() >= MAX_EXITS {
                     return Err(Error::Limit);
                 }
-                self.active.push((exit, owner_parent));
+                self.active.push(Leaving { exit, place, is_drawn: true });
             }
+        }
+        for leaving in &mut self.active {
+            leaving.is_drawn = leaving.place.is_none_or(|place| snapshot.layout.draws(place.host.0));
         }
         Ok(())
     }
@@ -116,9 +128,9 @@ impl Exits {
         mut draw: impl FnMut(&MediaFrame, Option<Picture>) -> Result<(), E>,
     ) -> Result<(), E> {
         let mut result = Ok(());
-        self.active.retain_mut(|(exit, _)| {
+        self.active.retain_mut(|Leaving { exit, is_drawn, .. }| {
             exit.sample(self.time, |frame, pose| {
-                if result.is_err() || pose.opacity <= 0. || pose.scale <= 0. {
+                if result.is_err() || !*is_drawn || pose.opacity <= 0. || pose.scale <= 0. {
                     return;
                 }
                 let picture = frame.picture.map(|mut picture| {

@@ -612,7 +612,7 @@ impl Groups {
             && let Some(scene) = frame.display.drawing()
         {
             self.previous
-                .retain(|(src, _)| scene.exits.samples.iter().any(|s| s.id == src.id));
+                .retain(|(src, _)| scene.exits.holds(src.id));
             self.previous.extend(sources.into_iter().filter_map(|mut src| {
                 let frame = src.saved.take().or_else(|| next.frame.clone())?;
                 Some((src, frame))

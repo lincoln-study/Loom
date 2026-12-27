@@ -1,4 +1,4 @@
-use super::{Departure, ExitStyle, FRAME, Grid, InstanceId, Kind, NIL, PageLayout, Side, Size, Stage, sides};
+use super::{Departure, ExitStyle, FRAME, FormerPlace, Grid, InstanceId, Kind, NIL, PageLayout, Side, Size, Stage, sides};
 use crate::display::{
     ExitColor, ExitOpacity, ExitSlides, Op, Rgba, Turn,
     affine::Affine,
@@ -49,6 +49,7 @@ pub struct Source {
     scale: Option<ExitScale>,
     motion: Option<ExitMotion>,
     host: Host,
+    place: Option<FormerPlace>,
     parent: Host,
     parent_origin: [f64; 2],
     pub scales: Vec<(Range<usize>, ExitScale)>,
@@ -644,6 +645,10 @@ impl ExitGroups {
         !self.active.is_empty()
     }
 
+    pub fn holds(&self, id: u64) -> bool {
+        self.active.iter().any(|entry| entry.exit.id() == id)
+    }
+
     pub(crate) fn leaves_from(&self, element: u32) -> bool {
         self.sources.iter().any(|source| source.host.is_some_and(|(host, _)| host == element))
             || self.samples.iter().any(|sample| sample.host == Some(element))
@@ -717,6 +722,7 @@ impl ExitGroups {
         for source in self.memory.former.iter_mut().filter(|_| changed) {
             if self.active.len() >= LIMIT
                 || page.present(source.element, source.id)
+                || source.place.is_some_and(|place| page.hides(place))
                 || source.row.is_some_and(|row| page.only_out_of_sight(&row))
                 || self.active.iter().any(|entry| entry.exit.id() == source.id)
             {
@@ -796,10 +802,11 @@ impl ExitGroups {
                     gone = !page.present(active.element, id)
                         && active.parent.is_none_or(|(parent, key)| page.present(parent, key))
                         && active.host.is_none_or(|(parent, key)| page.present(parent, key));
-                    if gone {
+                    let is_drawn = gone && active.parent.is_none_or(|(parent, _)| page.draws(parent));
+                    if is_drawn {
                         self.waves.extend_from_slice(&active.waves);
                     }
-                    if gone && pose.opacity > 0. && pose.scale > 0. {
+                    if is_drawn && pose.opacity > 0. && pose.scale > 0. {
                         if let Some((parent, _)) = active.parent {
                             let current = page.content_origin(parent, true);
                             pose.offset.x += current[0] - active.origin[0];
@@ -1137,7 +1144,8 @@ impl ExitGroups {
         let instance = page.instance(element)? as usize;
         let index = self.sources.len();
         let departure = self.memory.departure(page, element, instance, index)?;
-        let parent = page.layout.tree.host(element).map(|e| (e, page.identity(e).0));
+        let place = page.former_place(element);
+        let parent = place.map(|place| place.host);
         let parent_origin = parent.map_or([0.; 2], |(parent, _)| page.content_origin(parent, true));
         let frame = page.shown_frame_at(element, parent_origin);
         let is_unseen = self.unseen.binary_search(&range.start).is_ok();
@@ -1159,6 +1167,7 @@ impl ExitGroups {
             scope,
             is_unseen: false,
             host,
+            place,
             parent,
             parent_origin,
             scales: Vec::new(),

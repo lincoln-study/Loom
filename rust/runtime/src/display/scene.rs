@@ -1045,6 +1045,19 @@ impl PageLayout {
         Turn { scale: [all * across, all * down], angle: pose.rotation, offset }
     }
 
+    pub fn draws(&self, e: u32) -> bool {
+        let tree = &self.layout.tree;
+        let shows = |at: u32| {
+            let shown = self.movers.shown(at);
+            let opacity = shown.map_or(self.paints[at as usize].opacity, |shown| shown.opacity);
+            let turn = shown.map_or_else(|| self.turn(at), |shown| shown.turn);
+            let enters = self.entrances.pose(at).is_none_or(|pose| opacity * pose.opacity > UNSEEN && pose.scale > 0.);
+            opacity > UNSEEN && enters && !turn.scale.contains(&0.) && !self.effects.get(&at).is_some_and(|fx| self.shows_back(at, fx))
+        };
+        std::iter::successors(Some(e), |&at| Some(tree.n(at).parent).filter(|&at| at != NIL))
+            .all(|at| !tree.style(at).has(flag::HIDDEN) && (tree.n(at).kind.transparent() || shows(at)))
+    }
+
     #[inline(always)]
     fn shows_back(&self, e: u32, effects: &Effects) -> bool {
         effects.one_sided && self.movers.matrix(e, Some(effects)).is_some_and(|matrix| matrix.faces_away())

@@ -304,29 +304,36 @@ impl Departure {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct FormerPlace {
+    pub host: (u32, u64),
+    pub parent: (u32, u64),
+}
+
 impl PageLayout {
-    pub fn media_departure(&self, instance: usize) -> Option<(Departure, Option<u64>)> {
+    pub fn hides(&self, place: FormerPlace) -> bool {
+        let present = [place.parent, place.host].into_iter().find(|&(e, id)| self.present(e, id));
+        present.is_some_and(|(e, _)| self.is_hidden(e))
+    }
+
+    pub fn media_departure(&self, instance: usize) -> Option<(Departure, Option<FormerPlace>)> {
         let mut at = self.element(instance)?;
         while at != NIL {
             if self.entrances.has_style(at) || self.leaves_alone(at) {
                 let root = self.instance(at)? as usize;
                 let departure = self.departure(instance, root, 0.)?;
-                let mut parent = self.layout.tree.n(at).parent;
-                let owner_parent = loop {
-                    if parent == NIL {
-                        break None;
-                    }
-                    if !self.layout.tree.n(parent).kind.transparent() {
-                        break Some(self.identity(parent).0);
-                    }
-                    parent = self.layout.tree.n(parent).parent;
-                };
-                return Some((departure, owner_parent));
+                return Some((departure, self.former_place(at)));
             }
             at = self.layout.tree.n(at).parent;
         }
         self.departure(instance, instance, 0.)
             .map(|departure| (departure, None))
+    }
+
+    fn former_place(&self, e: u32) -> Option<FormerPlace> {
+        let host = self.layout.tree.host(e)?;
+        let parent = self.layout.tree.n(e).parent;
+        Some(FormerPlace { host: (host, self.identity(host).0), parent: (parent, self.identity(parent).0) })
     }
 
     pub fn departure(&self, instance: usize, removed_root: usize, animation: f64) -> Option<Departure> {
