@@ -2072,7 +2072,7 @@ fn projected(place: &Placement, picture: PixmapRef, area: &Bounds<Pixels>, [left
     Some((sheet, [x0 as i32, y0 as i32]))
 }
 
-fn boundless() -> Bounds<Pixels> {
+pub(super) fn boundless() -> Bounds<Pixels> {
     rect(-BOUNDLESS, -BOUNDLESS, 2. * BOUNDLESS, 2. * BOUNDLESS)
 }
 

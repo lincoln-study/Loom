@@ -1667,6 +1667,51 @@ fn the_only_view_of_a_see_through_stack_leaves_with_the_opacity_the_stack_has_no
     near(leave(1., 1.), [128, 0]);
 }
 
+#[test]
+fn a_row_that_leaves_at_the_edge_of_its_list_is_scrolled_into_view_as_a_whole() {
+    use loom_render::runtime::{PageEvent, SlotId, StateInput};
+
+    let clipped = concat!(
+        "4c4f4f4d060005000573686f776e07236666303030300468696465137374727563747572616c416e696d6174696f6e0101040001",
+        "010200020101000100010101000001070500020a0003500b00037800110004110005020a0003500b00033c2a0002001300000101",
+        "0f000126010001020500020a0003500b0003500000000101000300030003040c00020a0003500b0003a001010506010300000008",
+        "00049a9999999999d93f00",
+    );
+    let faded = concat!(
+        "4c4f4f4d060005000573686f776e07236666303030300468696465137374727563747572616c416e696d6174696f6e0101040001",
+        "010200020101000100010101000001090500020a0003500b00037800110003110005020a0003500b00033c00110003110005020a",
+        "0003280b00033c00020001160004000000000000e03f02010213000001030f000126010001040500020a0003500b000350000000",
+        "0101000300030005060c00020a0003500b0003a00101070801030000000800049a9999999999d93f00",
+    );
+    let _guard = media::tests::exclusive();
+    for (hex, shown, leaving) in [(clipped, 255, 127), (faded, 128, 64)] {
+        let bytes: Vec<_> = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect();
+        let mut capture = Capture::open(40., 80., 1.).unwrap();
+        let mut surface = PageSurface { viewport: Size { width: 40., height: 80. }, ..Default::default() };
+        let mut host = NativeHost::default();
+        let mut page = Page::open_bytes(&bytes, Trust::App, &[], &[], surface, &mut host).unwrap();
+        let mut native = NativePage::default();
+        let list = {
+            let shown = page.snapshot().unwrap();
+            let scrolls = |&i: &usize| shown.layout.element(i).is_some_and(|e| shown.layout.layout.tree.n(e).kind == loom_render::Kind::Scroll);
+            (0..shown.session.instances().len()).find(scrolls).unwrap() as u32
+        };
+        let mut column = |is_shown, distance, now| {
+            surface.now = now;
+            let events = [PageEvent::Set(SlotId(0), StateInput::Bool(is_shown))];
+            let snapshot = page.step(&events, &[Scroll { instance: list, distance }], surface, &mut host).unwrap();
+            let scene = native.proof_scene(&snapshot).unwrap();
+            capture.render(scene.revision(), Input::Runtime(scene.frame())).unwrap();
+            let picture = capture.expose().unwrap();
+            (0..80).map(|y| picture.get_pixel(20, y).0[0]).collect::<Vec<_>>()
+        };
+        let covered = |span: std::ops::Range<usize>, level| (0..80).map(|y| if span.contains(&y) { level } else { 0 }).collect::<Vec<_>>();
+        assert_eq!(column(true, 0., 1.), covered(60..80, shown));
+        column(false, 0., 2.);
+        assert_eq!(column(false, 10., 2.2), covered(50..80, leaving));
+    }
+}
+
 fn clicked_link(page: &mut Page<'_>, surface: PageSurface, measure: &mut DesktopMeasurer, x: f64, y: f64) -> Option<String> {
     use loom_render::runtime::{PageInput, Point, Tap, TimedInput};
     let point = Point { x, y };

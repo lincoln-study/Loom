@@ -33,8 +33,17 @@ pub(super) fn drawn(item: &Item) -> Option<Bounds<Pixels>> {
 }
 
 fn reach(item: &Item) -> Option<Reach> {
+    let Reach { drawn, ink } = extent(&item.shape)?;
+    Some(Reach { drawn: drawn.intersect(&item.clip), ink: ink.intersect(&item.clip) })
+}
+
+pub(super) fn whole(shape: &Shape) -> Option<Bounds<Pixels>> {
+    extent(shape).map(|extent| extent.drawn)
+}
+
+fn extent(shape: &Shape) -> Option<Reach> {
     let same = |bounds: Bounds<Pixels>| Some(Reach { drawn: bounds, ink: bounds });
-    let Reach { drawn, ink } = match &item.shape {
+    Some(match shape {
         Shape::Quad(bounds, ..) | Shape::Blend(_, bounds, ..) => same(*bounds)?,
         Shape::Specks(specks) => same(specks.iter().map(LoomSpeck::bounds).reduce(|whole, speck| whole.union(&speck))?)?,
         Shape::Shadow(bounds, _, shadow) if shadow.inset => same(*bounds)?,
@@ -47,8 +56,7 @@ fn reach(item: &Item) -> Option<Reach> {
         Shape::Image(draw) => same(draw.bounds.intersect(&draw.image))?,
         Shape::Turned(turned) => same(turned.bounds())?,
         Shape::Masked(..) | Shape::Pattern(_) | Shape::Glass(_) | Shape::Backdrop(_) | Shape::Group(..) => return None,
-    };
-    Some(Reach { drawn: drawn.intersect(&item.clip), ink: ink.intersect(&item.clip) })
+    })
 }
 
 fn is_bordered(shape: &Shape) -> bool {
@@ -218,6 +226,16 @@ fn bands(clip: Bounds<Pixels>, radii: &Corners<Pixels>, curve: CornerCurve, scal
     [band(clip.top(), top), band(clip.bottom() - bottom, bottom)].into_iter().filter(|band| !band.is_empty()).collect()
 }
 
+fn beyond(drawn: &Bounds<Pixels>, clip: &Bounds<Pixels>) -> Bounds<Pixels> {
+    let far = soft::boundless();
+    let start = |drawn: Pixels, clip: Pixels, far: Pixels| if drawn < clip { far } else { drawn };
+    let end = |drawn: Pixels, clip: Pixels, far: Pixels| if drawn > clip { far } else { drawn };
+    Bounds::from_corners(
+        point(start(drawn.left(), clip.left(), far.left()), start(drawn.top(), clip.top(), far.top())),
+        point(end(drawn.right(), clip.right(), far.right()), end(drawn.bottom(), clip.bottom(), far.bottom())),
+    )
+}
+
 fn placed(group: Group, bounds: Bounds<Pixels>) -> Item {
     Item { clip: bounds, shape: Shape::Group(group, bounds), curve: CornerCurve::Circular }
 }
@@ -299,9 +317,11 @@ impl Stage {
 
     fn region(&mut self, bounds: Bounds<Pixels>) -> Option<Bounds<Pixels>> {
         let margin = px(1. / self.scale.max(1.));
-        let (clip, whole) = (self.clips.last()?, on_pixels(bounds.dilate(margin), self.scale.max(1.)));
-        self.replay.cut(&whole, clip);
-        let region = whole.intersect(clip);
+        let (clip, whole) = (*self.clips.last()?, on_pixels(bounds.dilate(margin), self.scale.max(1.)));
+        let region = self.crop(whole);
+        if let Some(crop) = self.crops.last_mut().filter(|_| region != whole) {
+            crop.whole = beyond(&whole, &clip);
+        }
         (!region.is_empty()).then_some(region)
     }
 }

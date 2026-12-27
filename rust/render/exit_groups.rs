@@ -7,6 +7,8 @@ use super::{
 use loom_render::{drawing, geometry::Affine, motion::element_transition::Pose, turns::even};
 use std::{ops::Range, rc::Rc};
 
+type Area = gpui::Bounds<gpui::Pixels>;
+
 pub(super) struct Lens {
     pub style: drawing::GlassStyle,
     pub tint: Option<drawing::Rgba>,
@@ -79,7 +81,15 @@ pub(super) struct Arrival {
 }
 
 impl Arrival {
-    fn replay(&self, frame: &mut Recorded, time: f64, opacity: f64, scale: f64, by: [f64; 2]) -> Result<(), Error> {
+    fn replay(
+        &self,
+        frame: &mut Recorded,
+        time: f64,
+        opacity: f64,
+        scale: f64,
+        by: [f64; 2],
+        clipped: impl Fn(&[Item], &Item) -> Area,
+    ) -> Result<(), Error> {
         use crate::desktop::group::Group;
         let alpha = self.motion.pose(time).opacity * self.alpha * opacity;
         if alpha <= 0.001 {
@@ -96,7 +106,11 @@ impl Arrival {
                 *a = alpha as f32;
             }
             stretch(&mut shape, scale, place);
-            frame.items.push(Item { shape, clip: stretched(&item.clip, scale, place), curve: item.curve });
+            let clip = clipped(items, item);
+            if let Shape::Group(_, bounds) = &mut shape {
+                *bounds = clip;
+            }
+            frame.items.push(Item { shape, clip, curve: item.curve });
         }
         Ok(())
     }
@@ -147,11 +161,45 @@ pub(super) struct Source {
     colors: Vec<(Range<usize>, drawing::ExitColor)>,
     matched: Vec<(Range<usize>, u32)>,
     slides: Vec<(Range<usize>, Slide)>,
+    edge: Area,
+    crops: Vec<super::super::Crop>,
     saved: Option<Rc<Recorded>>,
     entered: Option<Pose>,
 }
 
 impl Source {
+    fn whole(&self, mut seen: Area) -> Option<Area> {
+        let mut whole: Option<Area> = None;
+        let mut cut = |by: Area| whole = Some(whole.map_or(by, |whole| whole.intersect(&by)));
+        while seen != self.edge {
+            let mut crops = self.crops.iter().filter(|crop| crop.seen == seen && crop.around != seen).peekable();
+            let Some(around) = crops.peek().map(|crop| crop.around) else {
+                cut(seen);
+                break;
+            };
+            crops.for_each(|crop| cut(crop.whole));
+            seen = around;
+        }
+        whole
+    }
+
+    fn area(&self, items: &[Item], item: &Item) -> Option<Area> {
+        use crate::desktop::{blur, group::Group};
+        let Shape::Group(_, cropped) = item.shape else { return self.whole(item.clip) };
+        let all = super::soft::boundless();
+        let whole = self.whole(cropped).unwrap_or(all);
+        if whole.is_contained_within(&all.dilate(gpui::px(-1.))) {
+            return Some(whole);
+        }
+        let blurs = items.iter().map(|item| if let Shape::Group(Group::Blur(sigma), _) = item.shape { sigma } else { 0. });
+        let margin = gpui::px(1. + blur::REACH * blurs.fold(0., f32::max));
+        let drawn = items.iter().filter_map(|item| {
+            let shape = super::layer::whole(&item.shape)?;
+            Some(self.whole(item.clip).map_or(shape, |clip| shape.intersect(&clip)).dilate(margin))
+        });
+        Some(drawn.fold(cropped, |area, shape| area.union(&shape)).intersect(&whole))
+    }
+
     fn place(&mut self, start: usize) {
         let delta = start as isize - self.items.start as isize;
         let shift = |at: usize| (at as isize + delta) as usize;
@@ -196,6 +244,8 @@ impl Source {
         self.place(0);
         below.place(count);
         self.items = 0..below.items.end;
+        self.edge = Area::default();
+        self.crops.clear();
         self.saved = Some(Rc::new(whole));
         self.wholes.extend(below.wholes);
         self.waves.extend(below.waves);
@@ -299,7 +349,7 @@ pub(super) fn walk(
         } else {
             before
         };
-        boundaries.push(before..after);
+        boundaries.push((before..after, stage(|s| s.crops.len())));
         if let Some(&next) = cuts.get(index + 1) {
             draw(batch, cut..next)?;
         }
@@ -309,7 +359,7 @@ pub(super) fn walk(
         return Ok(());
     }
     let boundary = |cut: usize| cuts.binary_search(&cut).ok().and_then(|at| boundaries.get(at)).ok_or(Error::Group);
-    let items = |range: &Range<usize>| Ok::<_, Error>(boundary(range.start)?.end..boundary(range.end)?.start);
+    let items = |range: &Range<usize>| Ok::<_, Error>(boundary(range.start)?.0.end..boundary(range.end)?.0.start);
     for source in sources() {
         let Range { start, end } = items(&(source.start..source.end))?;
         let joined: Vec<_> = batch.joined.iter().filter(|(at, _)| (source.start..source.end).contains(at)).map(|(_, lens)| lens.clone()).collect();
@@ -339,7 +389,9 @@ pub(super) fn walk(
             matched.push((items(range)?, *element));
         }
         let slides = if source.slides.is_empty() { Vec::new() } else { slides(batch, 0, scene, source, start..end) };
-        batch.sources.push(captured(batch, source.id, start..end, [base, first_whole], alpha, Marked { joined, arrivals, scales, fades, colors, matched, slides, entered: source.entered }));
+        let cropped = boundary(source.start)?.1..boundary(source.end)?.1;
+        let crops = stage(|s| s.crops[cropped].to_vec());
+        batch.sources.push(captured(batch, source.id, start..end, [base, first_whole], alpha, Marked { joined, arrivals, scales, fades, colors, matched, slides, crops, entered: source.entered }));
     }
     for source in sources().filter(|source| source.is_unseen) {
         hold_unseen(batch, scene, source, alpha, &mut draw)?;
@@ -356,6 +408,7 @@ fn hold_unseen(
 ) -> Result<(), Error> {
     let marks = || stage(|s| (s.frame.items.len(), s.frame.stops.len()));
     let ((start, colors), held) = (marks(), batch.sources.len());
+    let cropped = stage(|s| s.crops.len());
     let (lenses, joined, stops) = (batch.lenses.len(), batch.joined.len(), batch.stops.len());
     let (wholes, depth, clip) = (batch.wholes.len(), batch.depth, stage(|s| s.clips.last().copied()));
     let keeps_wholes = std::mem::replace(&mut batch.keeps_wholes, true);
@@ -386,6 +439,8 @@ fn hold_unseen(
         matched: source.matched.iter().take(1).map(|&(_, element)| (items.clone(), element)).collect(),
         slides,
         items,
+        edge: clip.unwrap_or_default(),
+        crops: stage(|s| s.crops.split_off(cropped)),
         saved: None,
         entered: None,
     });
@@ -430,12 +485,13 @@ struct Marked {
     colors: Vec<(Range<usize>, drawing::ExitColor)>,
     matched: Vec<(Range<usize>, u32)>,
     slides: Vec<(Range<usize>, Slide)>,
+    crops: Vec<super::super::Crop>,
     entered: Option<Pose>,
 }
 
 fn captured(batch: &Batch<'_>, id: u64, items: Range<usize>, [base, first_whole]: [usize; 2], alpha: f64, marked: Marked) -> Source {
     let Range { start, end } = items;
-    let Marked { joined, arrivals, scales, fades, colors, matched, slides, entered } = marked;
+    let Marked { joined, arrivals, scales, fades, colors, matched, slides, crops, entered } = marked;
     let is_drawn = |(at, wave): &&(usize, Wave)| {
         (start..end).contains(at) && stage(|s| s.frame.items.get(*at).and_then(|item| outline_key(&item.shape))) == Some(wave.key)
     };
@@ -463,6 +519,8 @@ fn captured(batch: &Batch<'_>, id: u64, items: Range<usize>, [base, first_whole]
         colors,
         matched,
         slides,
+        edge: clip.unwrap_or_default(),
+        crops,
         saved: None,
         entered,
     }
@@ -486,7 +544,7 @@ pub(super) fn keep_settled(
     let (start, base, before) = (count(), batch.lenses.len(), batch.sources.len());
     let (waves, joined, swaps, stops) = (batch.waves.len(), batch.joined.len(), batch.swapped.len(), batch.stops.len());
     let (arrivals, marks) = (batch.arrivals.len(), batch.marks.found.len());
-    let wholes = batch.wholes.len();
+    let (wholes, cropped) = (batch.wholes.len(), stage(|s| s.crops.len()));
     let bending = batch.bending.take();
     let keeps_wholes = std::mem::replace(&mut batch.keeps_wholes, true);
     let drawn = draw(batch);
@@ -496,7 +554,7 @@ pub(super) fn keep_settled(
     let end = count();
     if start < end {
         let nested: Vec<_> = batch.arrivals[arrivals..].iter().map(|(_, slot, child)| (*slot - start, child.clone())).collect();
-        let marked = |source| Marked { arrivals: nested.clone(), slides: slides(batch, marks, scene, source, start..end), ..Marked::default() };
+        let marked = |source| Marked { arrivals: nested.clone(), slides: slides(batch, marks, scene, source, start..end), crops: stage(|s| s.crops[cropped..].to_vec()), ..Marked::default() };
         let mut kept: Vec<_> = leaving.iter().map(|source| captured(batch, source.id, start..end, [base, wholes], alpha, marked(source))).collect();
         preserve(&mut kept);
         batch.sources.truncate(before);
@@ -504,6 +562,7 @@ pub(super) fn keep_settled(
     }
     batch.lenses.truncate(base);
     batch.wholes.truncate(wholes);
+    stage(|s| s.crops.truncate(cropped));
     batch.waves.truncate(waves);
     batch.stops.truncate(stops);
     batch.arrivals.truncate(arrivals);
@@ -800,11 +859,11 @@ impl Groups {
                         let bytes = lens.program_at(opacity, scale, by).ok_or(Error::Effect)?;
                         crate::desktop::glass::loom_glass(bytes.as_slice().into());
                     }
-                    let repositions = scales || geometry.is_some();
-                    let seen = stage(|s| s.visible_clip(None)).filter(|_| repositions || batch.has_edge);
-                    if repositions && seen.is_none() {
-                        return Ok(());
-                    }
+                    let Some(seen) = stage(|s| s.visible_clip(None)) else { return Ok(()) };
+                    let place = |value: f32, axis: usize| (f64::from(value) * scale + by[axis]) as f32;
+                    let clipped = |items: &[Item], item: &Item| {
+                        source.area(items, item).map_or(seen, |own| stretched(&own, scale, place).intersect(&seen))
+                    };
                     let has_skipped = !scene.exits.skipped.is_empty()
                         && !source.matched.is_empty()
                         && scene.exits.skipped.iter().any(|&(id, _)| id == sample.id);
@@ -816,7 +875,7 @@ impl Groups {
                     while let Some((drop, factor, clip, curve)) = stage(|s| {
                         for local in remaining.by_ref() {
                             while let Some((_, child)) = arrivals.next_if(|(at, _)| *at == local) {
-                                child.replay(&mut s.frame, sample.time, opacity, scale, by)?;
+                                child.replay(&mut s.frame, sample.time, opacity, scale, by, clipped)?;
                             }
                             let Some(item) = items.get(local) else { break };
                             let index = source.items.start + local;
@@ -851,11 +910,9 @@ impl Groups {
                             }
                             if scale != 1. && matches!(item.shape, Shape::Backdrop(_))
                                 && let Some(drop) = source.drops.get(&local)
-                                && let Some(seen) = &seen
                                 && s.fades_part_by_part()
                             {
-                                let place = |v: f32, axis: usize| (f64::from(v) * scale + by[axis]) as f32;
-                                let clip = stretched(&item.clip, scale, place).intersect(seen);
+                                let clip = clipped(items, item);
                                 let factor = if masks_only { 1. } else { fade * opacity };
                                 let mut drop = *drop;
                                 if let Some(slid) = slid {
@@ -864,6 +921,11 @@ impl Groups {
                                 return Ok(Some((drop, factor, clip, item.curve)));
                             }
                             let mut shape = copy_shape(&item.shape, record, &mut s.frame, 0, Default::default())?;
+                            if let Shape::Group(_, bounds) = &mut shape
+                                && let Some(whole) = source.area(items, item)
+                            {
+                                *bounds = whole;
+                            }
                             if let Shape::Image(image) = &mut shape
                                 && let Some(id) = source.media.get(&local)
                                 && let Some(picture) = batch.runtime.and_then(|f| f.resources.grouped_media().iter()
@@ -924,20 +986,19 @@ impl Groups {
                                     source.fade(local, &mut shape, &mut s.frame.stops, factor);
                                 }
                             }
-                            let mut clip = item.clip;
-                            if let Some(seen) = &seen && scales {
-                                let place = |value: f32, axis: usize| (f64::from(value) * size + [x, y][axis]) as f32;
-                                stretch(&mut shape, size, place);
+                            let mut clip = if geometry.is_some() || scales && covers(&item.clip, &item.shape) { seen } else { clipped(items, item) };
+                            if scales {
+                                stretch(&mut shape, scale, place);
                                 if let Shape::Text(_, _, _, _, scale, zooms, ..) = &mut shape {
                                     *zooms = s.zooms(*scale);
                                 }
-                                clip = if geometry.is_some() || covers(&item.clip, &item.shape) { *seen } else { stretched(&clip, size, place).intersect(seen) };
-                            } else if let Some(seen) = &seen {
-                                clip = if geometry.is_some() { *seen } else { clip.intersect(seen) };
                             }
-                            if scales && let Shape::Group(_, bounds) = &mut shape {
-                                *bounds = super::layer::whole_pixels(*bounds, s.scale).intersect(seen.as_ref().unwrap_or(bounds));
-                                clip = *bounds;
+                            if let Shape::Group(_, bounds) = &mut shape {
+                                *bounds = bounds.union(&clip).intersect(&seen);
+                                if scales {
+                                    *bounds = super::layer::whole_pixels(*bounds, s.scale).intersect(&seen);
+                                    clip = *bounds;
+                                }
                             }
                             if let Shape::Path(outline, _) = &shape {
                                 s.layers.record(s.keeps_steps(&outline.area), s.frame.items.len(), &outline.contours);
@@ -1629,6 +1690,8 @@ mod tests {
             colors: Vec::new(),
             matched: vec![(1..2, 42)],
             slides: vec![(1..2, Default::default())],
+            edge: Default::default(),
+            crops: Vec::new(),
             saved: None,
             entered: None,
         }];
@@ -1664,6 +1727,8 @@ mod tests {
             fades: Vec::new(),
             matched: Vec::new(),
             slides: Vec::new(),
+            edge: Default::default(),
+            crops: Vec::new(),
             saved: None,
             entered: None,
         };
@@ -1901,6 +1966,8 @@ mod tests {
             colors: Vec::new(),
             matched: Vec::new(),
             slides: Vec::new(),
+            edge: Default::default(),
+            crops: Vec::new(),
             saved: None,
             entered: None,
         };
@@ -2102,6 +2169,8 @@ mod tests {
             colors: Vec::new(),
             matched: Vec::new(),
             slides: Vec::new(),
+            edge: Default::default(),
+            crops: Vec::new(),
             saved: None,
             entered: None,
         };
