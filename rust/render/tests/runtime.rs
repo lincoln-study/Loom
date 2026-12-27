@@ -5065,6 +5065,89 @@ VStack(spacing: 0, align: .leading) {
 }
 
 #[test]
+fn a_box_grows_from_nothing_in_the_corner_of_its_parent() {
+    use loom_runtime::{
+        display::Step,
+        page::{Page, Surface},
+        session::Event,
+    };
+    let bytes = compiled(r##"
+state open = false
+on toggle() { withAnimation(0.3) { open = !open } }
+VStack(spacing: 0, align: .leading) {
+    ZStack(align: .topLeading) { Rect().fill("#ff0000").frame(width: open ? 60 : 0, height: open ? 40 : 0) }.frame(width: 100, height: 40, align: .topLeading)
+    ZStack { Rect().fill("#00ff00").frame(width: open ? 60 : 0, height: open ? 40 : 0) }.frame(width: 100, height: 40)
+    ZStack { Rect().fill("#ffff00").fillWidth().fillHeight() }.frame(width: open ? 60 : 0, height: open ? 40 : 0)
+    if open { Rect().fill("#0000ff").frame(width: 60, height: 40) }
+}
+"##);
+    let mut surface = Surface {
+        viewport: Size { width: 160., height: 200. },
+        ..Surface::default()
+    };
+    let mut page = Page::open_bytes(&bytes, Trust::App, &[], &[], surface, &mut Room).unwrap();
+    let _ = page.snapshot().unwrap();
+    surface.now = 1.;
+    page.step(&[Event::Handler("toggle", &[])], &[], surface, &mut Room).unwrap();
+    surface.now = 1.1;
+    let half = page.step(&[], &[], surface, &mut Room).unwrap();
+    let commands = &half.display.drawing().unwrap().commands;
+    let fills = commands.iter().filter_map(|command| match command.step {
+        Step::Fill { shell, .. } => Some(shell.frame.width),
+        _ => None,
+    });
+    let [corner, center, filled, new] = fills.collect::<Vec<_>>()[..] else { panic!("four boxes are drawn") };
+    assert!(center > 0. && center < 60.);
+    assert_eq!([corner, filled, new], [center, 60., 60.]);
+}
+
+#[test]
+fn a_box_that_was_never_painted_opens_at_once() {
+    use loom_runtime::{
+        display::Step,
+        page::{Page, Surface},
+        session::Event,
+    };
+    let source = r##"
+state shown = false
+state open = false
+state page = 0
+on appear() { shown = true }
+on turn() { withAnimation(0.3) { page = 1; open = true } }
+VStack(spacing: 0, align: .leading) {
+    ZStack(align: .topLeading) {
+        if shown { Rect().fill("#ff0000").frame(width: open ? 60 : FIRST, height: open ? 40 : FIRST).onAppear { withAnimation(0.3) { open = true } } }
+    }.frame(width: 100, height: 40, align: .topLeading)
+    Pager(selection: page) {
+        Rect().fill("#0000ff").frame(width: 100, height: 40)
+        ZStack(align: .topLeading) { Rect().fill("#ff0000").frame(width: open ? 60 : FIRST, height: open ? 40 : FIRST) }.frame(width: 100, height: 40, align: .topLeading)
+    }.frame(width: 100, height: 40)
+}
+"##;
+    for first in ["0", "10"] {
+        let bytes = compiled(&source.replace("FIRST", first));
+        for handler in ["appear", "turn"] {
+            let mut surface = Surface {
+                viewport: Size { width: 160., height: 200. },
+                ..Surface::default()
+            };
+            let mut page = Page::open_bytes(&bytes, Trust::App, &[], &[], surface, &mut Room).unwrap();
+            let _ = page.snapshot().unwrap();
+            surface.now = 1.;
+            page.step(&[Event::Handler(handler, &[])], &[], surface, &mut Room).unwrap();
+            surface.now = 1.1;
+            let half = page.step(&[], &[], surface, &mut Room).unwrap();
+            let commands = &half.display.drawing().unwrap().commands;
+            let widths = commands.iter().filter_map(|command| match command.step {
+                Step::Fill { shell, .. } if shell.frame.width != 100. => Some(shell.frame.width),
+                _ => None,
+            });
+            assert_eq!(widths.collect::<Vec<_>>(), [60.], "{handler} from {first}");
+        }
+    }
+}
+
+#[test]
 fn a_search_field_draws_its_own_icons_when_the_theme_has_no_pictures() {
     use loom_render::{
         bindings::{PageScene, Prepared},

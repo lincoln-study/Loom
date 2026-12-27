@@ -2141,6 +2141,9 @@ impl Traversal<'_> {
                 self.move_inside(e, &inner, into.depth + 1, into);
             }
             self.leave_shader(e);
+            if let Self::Layout(page) = self {
+                page.leave_out(e);
+            }
             return;
         }
         let rests = keep_exit && !self.movers.lending
@@ -3203,6 +3206,9 @@ impl Traversal<'_> {
                 0..self.layout.tree.children(e).len()
             }
         };
+        if let Self::Layout(page) = self {
+            page.mark_children_shown(e, copied.then_some(&into.order[first..]));
+        }
         for at in seen {
             let child =
                 if copied { into.order[first + at] } else { self.layout.tree.children(e)[at] };
