@@ -8,6 +8,7 @@ use super::{
     links::LinkPress,
     pointer::PointerPress,
     scroll::{ScrollPosition, Scroller, ScrollerPress},
+    scroll_bar::BarHits,
     tooltip::TooltipState,
     tracking::{SliderInput, Tracking},
     wheel::{Phase, ScrollOutcome, ScrollRoute},
@@ -512,6 +513,7 @@ pub struct Controls {
     hover_color: Option<u32>,
     hover_content: Option<u32>,
     press_look: Option<u32>,
+    is_dragging: bool,
     scroll: ScrollRoute,
     pub(super) wheel_router: super::chain::Router,
     wheel_chain: Vec<super::chain::Target>,
@@ -677,6 +679,14 @@ impl Controls {
                 self.begin_wheel(phase, momentum);
             }
             let rolls = matches!(input.event, Input::Wheel { .. });
+            match input.event {
+                Input::MovePress { .. } => self.is_dragging = true,
+                Input::Press { .. }
+                | Input::ClickPress { .. }
+                | Input::Release { .. }
+                | Input::CancelPress => self.is_dragging = false,
+                _ => (),
+            }
             self.links.follow(&input.event);
             if let Some(tips) = &mut self.tips
                 && input.event.closes_tooltip()
@@ -689,7 +699,7 @@ impl Controls {
             if !rolls && intercept(&mut self.walk, scene, input, &mut self.links, &mut self.changes) {
                 continue;
             }
-            if self.follow_bar(scene, input.event) {
+            if self.follow_bar(scene, input.event, input.time) {
                 continue;
             }
             match input.event {
@@ -1747,7 +1757,7 @@ impl Controls {
         self.publish_scroll(scene, instance, s);
     }
 
-    fn follow_bar(&mut self, scene: &mut Scene<'_>, event: Input<'_>) -> bool {
+    fn follow_bar(&mut self, scene: &mut Scene<'_>, event: Input<'_>, time: f64) -> bool {
         let Some(Press {
             tracking: Tracking::Bar(held, pointer),
             instance,
@@ -1759,8 +1769,13 @@ impl Controls {
         match event {
             Input::MovePress { point, .. } => *pointer = point,
             Input::ReportSteps | Input::Leave => (),
-            Input::Release { .. } => {
+            Input::Release {
+                point, cancelled, ..
+            } => {
                 self.press = None;
+                if !cancelled {
+                    self.hover(scene, point, None, true, true, time);
+                }
                 return true;
             }
             Input::DragBegin { .. }
@@ -2217,12 +2232,12 @@ impl Controls {
     }
 
     fn point_in_left_view(&mut self, scene: &Scene<'_>, p: Point) -> Option<Point> {
-        let old = self.hover.filter(|_| !self.holds_bar())?;
+        let old = self.hover?;
         let hears_point = scene
             .targets
             .get(old as usize)
             .is_some_and(|t| t.hover_point);
-        (hears_point && scene.bar_at(&mut self.walk, p).is_none())
+        hears_point
             .then(|| self.walk.point_inside(&scene.tree, scene.root, old, p))
             .flatten()
     }
@@ -2286,8 +2301,10 @@ impl Controls {
         let rests = self.press.is_none() && self.drag.as_ref().is_none_or(|drag| !drag.active);
         let asks_tips = self.tips.is_some() && rests;
         let mut targets = HoverTargets::new(if asks_tips { questions } else { questions & !64 });
+        let mut bar = BarHits::default();
         if !targets.complete() && !self.holds_bar() {
             self.walk.first(&scene.tree, scene.root, p, |hit| {
+                let has_bar = self.is_dragging || bar.take(scene.targets, hit);
                 if let Some(t) = scene.targets.get(hit.instance as usize) {
                     targets.take(HoverCandidate {
                         instance: hit.instance,
@@ -2302,8 +2319,12 @@ impl Controls {
                         ..Default::default()
                     });
                 }
-                targets.complete()
+                has_bar && targets.complete()
             });
+        }
+        let on_bar = self.holds_bar() || scene.bar(&bar).is_some();
+        if on_bar {
+            targets = HoverTargets::new(0);
         }
         targets.drop_busy();
         let hit_for = |index: usize| {
@@ -2341,7 +2362,10 @@ impl Controls {
             }
             return;
         }
-        let leave = leave.or_else(|| self.point_in_left_view(scene, p));
+        let leave = match leave {
+            None if !on_bar => self.point_in_left_view(scene, p),
+            known => known,
+        };
         if let Some(old) = self.hover
             && self.emit_hover(scene, old, false, leave)
             && content
