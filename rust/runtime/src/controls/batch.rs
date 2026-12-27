@@ -416,6 +416,7 @@ pub enum Change {
         inside: bool,
         local: Option<Point>,
     },
+    LeaveHovered,
     SearchHoverAgain,
     HoverColor(Option<u32>),
     HoverContent(Option<u32>),
@@ -469,6 +470,7 @@ pub struct Controls {
     press: Option<Press>,
     pub(super) links: LinkPress,
     hover: Option<u32>,
+    hover_is_removed: bool,
     hover_point: Point,
     hover_color: Option<u32>,
     hover_content: Option<u32>,
@@ -527,6 +529,12 @@ impl Controls {
         if self.press_look != id {
             self.press_look = id;
             self.changes.push(Change::PressLook(id));
+        }
+    }
+
+    pub(crate) fn ask_for_hover(&mut self) {
+        if self.hover_is_removed {
+            self.changes.push(Change::SearchHoverAgain);
         }
     }
 
@@ -2099,6 +2107,9 @@ impl Controls {
 
     fn hover(&mut self, scene: &Scene<'_>, p: Point, leave: Option<Point>, content: bool, relights: bool) {
         use super::pointer::{HoverCandidate, HoverTargets};
+        if std::mem::take(&mut self.hover_is_removed) {
+            self.changes.push(Change::LeaveHovered);
+        }
         let questions = scene
             .targets
             .get(scene.root as usize)
@@ -2187,7 +2198,9 @@ impl Controls {
         crate::layout::Pointed { pressed, colored, content }
     }
 
-    pub fn capture_instances(&self, instances: &[crate::session::Instance]) -> CapturedInstances {
+    pub(crate) fn capture_instances(&self, session: &mut crate::session::Session<'_>) -> CapturedInstances {
+        session.hold_hovered(self.hover, self.hover_point);
+        let instances = session.instances();
         let (scroll, momentum) = self.scroll.indices();
         let active = [
             self.press_look,
@@ -2215,15 +2228,11 @@ impl Controls {
         }
     }
 
-    pub fn rebind_instances(
-        &mut self,
-        captured: CapturedInstances,
-        instances: &[crate::session::Instance],
-    ) {
+    pub(crate) fn rebind_instances(&mut self, captured: CapturedInstances, session: &mut crate::session::Session<'_>) {
         let mut indices = [None; 16];
         let mut unresolved = captured.ids.iter().filter(|i| i.is_some()).count();
         if unresolved != 0 {
-            for (index, instance) in instances.iter().enumerate() {
+            for (index, instance) in session.instances().iter().enumerate() {
                 for (i, id) in captured.ids.iter().enumerate() {
                     if *id == Some(instance.identity) && indices[i].is_none() {
                         indices[i] = u32::try_from(index).ok();
@@ -2273,6 +2282,10 @@ impl Controls {
         self.pinches[1].instance = rotate;
         self.focus_is_removed |= self.focus.is_some() && focus.is_none();
         self.focus = focus;
+        if self.hover.is_some() && hover.is_none() {
+            self.hover_is_removed = true;
+            session.lose_hovered();
+        }
         self.hover = hover;
         if let Some((p, id)) = self.press.as_mut().zip(press) {
             p.instance = id;
@@ -2289,7 +2302,7 @@ impl Controls {
             .zip(handler)
             .map(|((_, point), id)| (id, point));
         self.scroll.rebind(scroll, momentum);
-        self.dynamics.rebind(instances);
+        self.dynamics.rebind(session.instances());
     }
 }
 

@@ -677,7 +677,7 @@ impl<'doc> Page<'doc> {
             let captured = self
                 .interaction
                 .as_ref()
-                .map(|state| state.controls.capture_instances(self.session.instances()));
+                .map(|state| state.controls.capture_instances(&mut self.session));
             update(&mut self.session)?;
             self.pager_turns.clear();
             self.present_with_field(surface, host, true, None, captured)?;
@@ -740,7 +740,7 @@ impl<'doc> Page<'doc> {
             if on_control && target.control.disabled || target.control.busy {
                 return Ok(false);
             }
-            let captured = state.controls.capture_instances(self.session.instances());
+            let captured = state.controls.capture_instances(&mut self.session);
             let mut dispatch = |change| {
                 state.actions.dispatch_accessibility(
                     &mut self.session,
@@ -818,6 +818,7 @@ impl<'doc> Page<'doc> {
         let controlled = self.control(inputs, surface, host, tap);
         self.layout.answers.is_paused = false;
         controlled?;
+        self.interaction.as_mut().ok_or(Error::PageFault)?.controls.ask_for_hover();
         let changes = self
             .interaction
             .as_ref()
@@ -1237,7 +1238,7 @@ impl<'doc> Page<'doc> {
             let captured = self
                 .interaction
                 .as_ref()
-                .map(|state| state.controls.capture_instances(self.session.instances()));
+                .map(|state| state.controls.capture_instances(&mut self.session));
             let before = self.session.revision();
             let args = [
                 Input::Double(look.dx),
@@ -1315,7 +1316,7 @@ impl<'doc> Page<'doc> {
             let captured = self
                 .interaction
                 .as_ref()
-                .map(|state| state.controls.capture_instances(self.session.instances()));
+                .map(|state| state.controls.capture_instances(&mut self.session));
             let before = self.session.revision();
             hit.payload.with_input(|payload| {
                 let args = [
@@ -1536,7 +1537,7 @@ impl<'doc> Page<'doc> {
         if !calls.is_empty() {
             let captured = state
                 .controls
-                .capture_instances(self.session.instances());
+                .capture_instances(&mut self.session);
             let session = &mut self.session;
             let ran = catch_unwind(AssertUnwindSafe(|| {
                 contents.report(&calls, session.trust(), |events| session.step(events))
@@ -1655,10 +1656,10 @@ impl<'doc> Page<'doc> {
                     }
                 }
                 if !chosen.is_empty() {
-                    let captured = interaction.controls.capture_instances(session.instances());
+                    let captured = interaction.controls.capture_instances(session);
                     let targets = interaction.view.targets();
                     interaction.actions.dispatch(session, targets, &chosen, |_, _, _| Tap::default())?;
-                    interaction.controls.rebind_instances(captured, session.instances());
+                    interaction.controls.rebind_instances(captured, session);
                 }
                 let held = interaction.controls.held_titles();
                 let held = held.map(|at| session.instances()[at as usize].identity);
@@ -1689,7 +1690,7 @@ impl<'doc> Page<'doc> {
             if changed || field.is_some() {
                 let captured = interaction
                     .controls
-                    .capture_instances(self.session.instances());
+                    .capture_instances(&mut self.session);
                 self.present_with_field(surface, host, false, field, Some(captured))?;
             }
             Ok(())
@@ -1718,7 +1719,7 @@ impl<'doc> Page<'doc> {
         let captured = self
             .interaction
             .as_ref()
-            .map(|state| state.controls.capture_instances(self.session.instances()));
+            .map(|state| state.controls.capture_instances(&mut self.session));
         let prior = self.session.revision();
         self.session.step_with_more(&mut self.layout, events)?;
         let scene_frame = surface.now > self.surface.now && self.session.scene_moving();
@@ -1789,7 +1790,7 @@ impl<'doc> Page<'doc> {
         let result = catch_unwind(AssertUnwindSafe(|| {
             let state = self.interaction.as_mut().ok_or(Error::PageFault)?;
             state.controls.set_focus(None);
-            let captured = state.controls.capture_instances(self.session.instances());
+            let captured = state.controls.capture_instances(&mut self.session);
             self.session.project(|session| {
                 state.actions.dispatch(session, state.view.targets(), &[Change::Focus(None)], |_, _, _| Tap::default())
             })?;
@@ -1920,7 +1921,7 @@ impl<'doc> Page<'doc> {
         }
         self.layout.look_for_more(&self.session)?;
         if let (Some(state), Some(captured)) = (&mut self.interaction, captured) {
-            state.controls.rebind_instances(captured, self.session.instances());
+            state.controls.rebind_instances(captured, &mut self.session);
         }
         if surface.accessibility {
             self.access = self.access_rows(host, true)?;
