@@ -787,3 +787,27 @@ fn key_frames_move_the_stroke_of_a_dashed_or_uneven_border() {
         assert_eq!(border(id), (2.0, None, false, Vec::new()), "{id}");
     }
 }
+
+#[test]
+fn a_child_between_the_pixels_is_placed_by_itself_in_a_moved_parent() {
+    let data = bytes(concat!(
+        "4c4f4f4d06000900072363633333333303626f7807736e6170706564214d302030204c33302e352030204c33302e352032302e35",
+        "204c302032302e35205a0470617468057374696c6c0a746f704c656164696e6709706978656c536e617001010800000000000911",
+        "0005110005010a00040000000000803e400b00040000000000803440fc000130000502000200040a0003500b00033c2c00043333",
+        "33333333d33f2d0004666666666666e63f0100110004110005010a00040000000000803e400b0004000000000080344030000503",
+        "000200040a0003500b00033c2c0004333333333333d33f2d0004666666666666e63f010211000650000504110005010a00040000",
+        "000000803e400b00040000000000803440fc000130000505000200040a0003500b00033c2c0004333333333333d33f2d00046666",
+        "66666666e63f0104110005110005010a00040000000000803e400b00040000000000803440fc000130000506000200020a000350",
+        "0b00033c010602000102000507040103050708000008000200",
+    ));
+    let mut session = Session::open(decode(&data, DecodeProfile::Bundled).unwrap(), Trust::App).unwrap();
+    let (mut page, mut scene, mut elements) = (PageLayout::default(), Scene::default(), BTreeMap::new());
+    page.show(&mut session, &mut Cells, VIEWPORT).unwrap();
+    page.scene_at(Stage::at(1.0), VIEWPORT, Grid::default(), &mut scene);
+    visit(&page, &session, page.root(), &mut elements);
+    let is_placed = |id| {
+        let mut steps = scene.commands.iter().filter(|command| command.element == elements[id]).map(|command| command.step);
+        steps.any(|step| matches!(step, Step::Group { effect: Effect::Transform(_), .. }))
+    };
+    assert_eq!(["box", "snapped", "path"].map(is_placed), [true, false, false]);
+}

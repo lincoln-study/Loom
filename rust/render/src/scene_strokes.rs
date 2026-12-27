@@ -299,7 +299,7 @@ impl PathAnchors {
                     if element != command.element {
                         x += t.tx;
                         y += t.ty;
-                        translated_parent |= element == parent;
+                        translated_parent |= element == parent && (t.tx, t.ty) != (0., 0.);
                     }
                 }
                 if translated_parent {

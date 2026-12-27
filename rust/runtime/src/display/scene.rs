@@ -1442,7 +1442,8 @@ impl PageLayout {
         if !self.is_fractional(element) {
             return None;
         }
-        let mut base = [origin[0] - node.frame.x, origin[1] - node.frame.y];
+        let own = self.movers.shown(element).map_or_else(|| self.layer(element, node.frame), |shown| shown.frame);
+        let mut base = [origin[0] - own.x, origin[1] - own.y];
         let mut e = node.parent;
         for _ in 0..MAX_DEPTH {
             let Some(parent) = tree.nodes.get(e as usize) else { break };
@@ -2317,6 +2318,7 @@ impl Traversal<'_> {
         });
         let has_depth = own_matrix.is_some() || leaning.iter().any(|m| !is_flat_matrix(m));
         let pose = super::scroll_path::joined(scaled.filter(|_| !has_depth), pose);
+        let pose = pose.or_else(|| self.settles(e, kind, own, frame, scope.shift, grid.density().max(1.)).then_some(Shift::NONE.t));
         if let Some(pose) = pose {
             match pose.inverse() {
                 Some(back) => clip = back.bounds(clip),
@@ -2807,6 +2809,15 @@ impl Traversal<'_> {
         {
             pen.into.moving_masks.push(group);
         }
+    }
+
+    fn settles(&self, e: u32, kind: Kind, own: Frame, frame: Frame, outer: Option<&Shift>, scale: f64) -> bool {
+        let Shift { t, is_uneven } = *outer.unwrap_or(&Shift::NONE);
+        if kind.transparent() || !(is_uneven || self.is_fractional(e)) || self.effects.get(&e).is_some_and(|fx| fx.path().is_some()) {
+            return false;
+        }
+        let inner = self.shift_within(e, kind, own, frame, None, outer, scale);
+        inner.t != t || inner.is_uneven != is_uneven && self.layout.tree.n(e).kids.count != 0
     }
 
     #[allow(clippy::too_many_arguments)]
