@@ -223,7 +223,10 @@ impl PageLayout {
         known.map_or_else(|| self.layout.tree.style(e).has(flag::HIDDEN), |known| known.1)
     }
 
-    fn was_shown(&self, e: u32) -> bool {
+    fn was_shown(&self, e: u32, frame: Frame) -> bool {
+        if !self.was_painted(e, frame) {
+            return false;
+        }
         let tree = &self.layout.tree;
         let mut at = e;
         while at != NIL {
@@ -241,7 +244,7 @@ impl PageLayout {
     pub(crate) fn record(&mut self, e: u32, owns: bool) {
         let node = self.layout.tree.n(e);
         let (kind, frame) = (node.kind, node.frame);
-        if kind.transparent() || frame == Frame::default() || !self.was_shown(e) {
+        if kind.transparent() || !self.was_shown(e, frame) {
             return;
         }
         let effects = self.effects.get(&e).cloned().unwrap_or_default();
@@ -293,7 +296,7 @@ impl PageLayout {
         self.entrances.update_duration = self.entrances.update_duration.max(update.curve.duration);
         for (e, old) in places {
             let node = self.layout.tree.n(e);
-            if !self.layout.tree.is_live(e) || node.kind.transparent() || !self.was_shown(e) {
+            if !self.layout.tree.is_live(e) || node.kind.transparent() || !self.was_shown(e, old) {
                 continue;
             }
             let layer = self.layer(e, old);

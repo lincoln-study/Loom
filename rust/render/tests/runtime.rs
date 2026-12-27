@@ -5065,6 +5065,251 @@ VStack(spacing: 0, align: .leading) {
 }
 
 #[test]
+fn a_box_grows_from_nothing_in_the_corner_of_its_parent() {
+    use loom_runtime::{
+        display::Step,
+        page::{Page, Surface},
+        session::Event,
+    };
+    let bytes = compiled(r##"
+state open = false
+on toggle() { withAnimation(0.3) { open = !open } }
+VStack(spacing: 0, align: .leading) {
+    ZStack(align: .topLeading) { Rect().fill("#ff0000").frame(width: open ? 60 : 0, height: open ? 40 : 0) }.frame(width: 100, height: 40, align: .topLeading)
+    ZStack { Rect().fill("#00ff00").frame(width: open ? 60 : 0, height: open ? 40 : 0) }.frame(width: 100, height: 40)
+    ZStack { Rect().fill("#ffff00").fillWidth().fillHeight() }.frame(width: open ? 60 : 0, height: open ? 40 : 0)
+    if open { Rect().fill("#0000ff").frame(width: 60, height: 40) }
+}
+"##);
+    let mut surface = Surface {
+        viewport: Size { width: 160., height: 200. },
+        ..Surface::default()
+    };
+    let mut page = Page::open_bytes(&bytes, Trust::App, &[], &[], surface, &mut Room).unwrap();
+    let _ = page.snapshot().unwrap();
+    surface.now = 1.;
+    page.step(&[Event::Handler("toggle", &[])], &[], surface, &mut Room).unwrap();
+    surface.now = 1.1;
+    let half = page.step(&[], &[], surface, &mut Room).unwrap();
+    let commands = &half.display.drawing().unwrap().commands;
+    let fills = commands.iter().filter_map(|command| match command.step {
+        Step::Fill { shell, .. } => Some(shell.frame.width),
+        _ => None,
+    });
+    let [corner, center, filled, new] = fills.collect::<Vec<_>>()[..] else { panic!("four boxes are drawn") };
+    assert!(center > 0. && center < 60.);
+    assert_eq!([corner, filled, new], [center, 60., 60.]);
+}
+
+#[test]
+fn a_box_that_was_never_painted_opens_at_once() {
+    use loom_runtime::{
+        display::Step,
+        page::{Page, Surface},
+        session::Event,
+    };
+    let source = r##"
+state shown = false
+state open = false
+state page = 0
+on appear() { shown = true }
+on turn() { withAnimation(0.3) { page = 1; open = true } }
+VStack(spacing: 0, align: .leading) {
+    ZStack(align: .topLeading) {
+        if shown { Rect().fill("#ff0000").frame(width: open ? 60 : FIRST, height: open ? 40 : FIRST).onAppear { withAnimation(0.3) { open = true } } }
+    }.frame(width: 100, height: 40, align: .topLeading)
+    Pager(selection: page) {
+        Rect().fill("#0000ff").frame(width: 100, height: 40)
+        ZStack(align: .topLeading) { Rect().fill("#ff0000").frame(width: open ? 60 : FIRST, height: open ? 40 : FIRST) }.frame(width: 100, height: 40, align: .topLeading)
+    }.frame(width: 100, height: 40)
+}
+"##;
+    for first in ["0", "10"] {
+        let bytes = compiled(&source.replace("FIRST", first));
+        for handler in ["appear", "turn"] {
+            let mut surface = Surface {
+                viewport: Size { width: 160., height: 200. },
+                ..Surface::default()
+            };
+            let mut page = Page::open_bytes(&bytes, Trust::App, &[], &[], surface, &mut Room).unwrap();
+            let _ = page.snapshot().unwrap();
+            surface.now = 1.;
+            page.step(&[Event::Handler(handler, &[])], &[], surface, &mut Room).unwrap();
+            surface.now = 1.1;
+            let half = page.step(&[], &[], surface, &mut Room).unwrap();
+            let commands = &half.display.drawing().unwrap().commands;
+            let widths = commands.iter().filter_map(|command| match command.step {
+                Step::Fill { shell, .. } if shell.frame.width != 100. => Some(shell.frame.width),
+                _ => None,
+            });
+            assert_eq!(widths.collect::<Vec<_>>(), [60.], "{handler} from {first}");
+        }
+    }
+}
+
+#[test]
+fn what_lies_under_a_mask_moves_only_after_it_was_shown() {
+    use loom_runtime::{
+        display::{Effect, Op, Step},
+        page::{Page, Surface},
+        session::Event,
+    };
+    let bytes = compiled(r##"
+state open = false
+on toggle() { withAnimation(0.3) { open = !open } }
+VStack(spacing: 0, align: .leading) {
+    HStack(spacing: 0) { Rect().fill("#ff0000").frame(width: open ? 60 : 10, height: 20).opacity(open ? 1 : 0.5) }.frame(width: open ? 90 : 0).mask { Rect().fill("#000000") }
+    HStack(spacing: 0) { Rect().fill("#00ff00").frame(width: open ? 60 : 10, height: 20).animation(0.3) }.frame(width: open ? 90 : 0).mask { Rect().fill("#000000") }
+    HStack(spacing: 0) { Text("Row") }.frame(width: open ? 90 : 0).mask { Rect().fill("#000000").frame(width: 20, height: 16) }
+}
+"##);
+    let mut surface = Surface {
+        viewport: Size { width: 160., height: 80. },
+        ..Surface::default()
+    };
+    let mut page = Page::open_bytes(&bytes, Trust::App, &[], &[], surface, &mut Room).unwrap();
+    let _ = page.snapshot().unwrap();
+    let mut widths = Vec::new();
+    for opens in [true, false, true] {
+        surface.now += 1.;
+        let first = page.step(&[Event::Handler("toggle", &[])], &[], surface, &mut Room).unwrap();
+        if opens {
+            let commands = &first.display.drawing().unwrap().commands;
+            let is_text = |step: &Step| matches!(step, Step::Content(Op::Text { .. }));
+            let is_faint = |step: &Step| matches!(step, Step::Group { effect: Effect::Opacity(_), .. });
+            assert_eq!(commands.iter().filter(|command| is_text(&command.step)).count(), 1);
+            assert_eq!(commands.iter().filter(|command| is_faint(&command.step)).count(), 0);
+            let fills = commands.iter().filter_map(|command| match command.step {
+                Step::Fill { shell, .. } => Some(shell.frame.width),
+                _ => None,
+            });
+            widths.push(fills.collect::<Vec<_>>());
+        }
+        surface.now += 1.;
+        let _ = page.step(&[], &[], surface, &mut Room).unwrap();
+    }
+    assert_eq!(widths, [vec![60., 90., 60., 90., 20.], vec![10., 10., 20.]]);
+}
+
+#[test]
+fn what_lies_under_a_mask_out_of_sight_does_not_move() {
+    use loom_runtime::{
+        display::Step,
+        page::{Page, Surface},
+        session::Event,
+    };
+    let bytes = compiled(r##"
+state open = false
+on toggle() { withAnimation(0.3) { open = !open } }
+VStack(spacing: 0, align: .leading) {
+    HStack(spacing: 0) { Rect().fill("#ff0000").frame(width: open ? 60 : 10, height: 20) }.frame(width: 80).mask { Rect().fill("#000000") }.offset(x: open ? 0 : -90)
+    HStack(spacing: 0) { Rect().fill("#00ff00").frame(width: open ? 60 : 10, height: 20) }.frame(width: 80).offset(x: open ? 0 : -90)
+}.frame(width: 100, height: 40).clip()
+"##);
+    let mut surface = Surface {
+        viewport: Size { width: 160., height: 80. },
+        ..Surface::default()
+    };
+    let mut page = Page::open_bytes(&bytes, Trust::App, &[], &[], surface, &mut Room).unwrap();
+    let _ = page.snapshot().unwrap();
+    for opens in [true, false, true] {
+        surface.now += 1.;
+        page.step(&[Event::Handler("toggle", &[])], &[], surface, &mut Room).unwrap();
+        surface.now += 0.15;
+        let half = page.step(&[], &[], surface, &mut Room).unwrap();
+        if opens {
+            let commands = &half.display.drawing().unwrap().commands;
+            let fills = commands.iter().filter_map(|command| match command.step {
+                Step::Fill { shell, .. } => Some(shell.frame.width),
+                _ => None,
+            });
+            let [masked, mask, bare] = fills.collect::<Vec<_>>()[..] else { panic!("both groups are in sight") };
+            assert_eq!([masked, mask], [60., 80.]);
+            assert!(bare > 10. && bare < 60.);
+        }
+        surface.now += 1.;
+        let _ = page.step(&[], &[], surface, &mut Room).unwrap();
+    }
+}
+
+#[test]
+fn the_content_of_a_mask_moves_inside_a_panel_of_a_scene() {
+    use loom_runtime::{
+        display::{Display, Grid, Step},
+        page::{Page, Surface},
+        session::Event,
+    };
+    let bytes = compiled(r##"
+state open = false
+on toggle() { withAnimation(1) { open = !open } }
+Scene3D(camera: .ortho(size: 4, position: [0,0,10]), shadows: false) {
+    Panel3D(.texture, width: 2, depth: .front) {
+        Text("Row").frame(width: 80, height: 32).mask { Rect().fill("#000000").frame(width: open ? 60 : 20, height: 32) }
+    }
+}.frame(width: 128, height: 128)
+"##);
+    let mut surface = Surface {
+        viewport: Size { width: 128., height: 128. },
+        ..Surface::default()
+    };
+    let mut page = Page::open_bytes(&bytes, Trust::App, &[], &[], surface, &mut Room).unwrap();
+    let mask = |page: &Page<'_>| {
+        let snapshot = page.snapshot().unwrap();
+        let panel = |at| Display::panel(snapshot.layout, at, Grid::default());
+        let fill = |panel: Display| {
+            panel.drawing().unwrap().commands.iter().find_map(|command| match command.step {
+                Step::Fill { shell, .. } => Some(shell.frame.width),
+                _ => None,
+            })
+        };
+        (0..snapshot.session.instances().len()).filter_map(panel).find_map(fill)
+    };
+    assert_eq!(mask(&page), Some(20.));
+    page.step(&[Event::Handler("toggle", &[])], &[], surface, &mut Room).unwrap();
+    assert_eq!(mask(&page), Some(20.));
+    surface.now = 2.;
+    page.step(&[], &[], surface, &mut Room).unwrap();
+    assert_eq!(mask(&page), Some(60.));
+}
+
+#[test]
+fn what_lies_under_a_mask_moves_when_a_closed_box_around_it_opens() {
+    use loom_runtime::{
+        display::Step,
+        page::{Page, Surface},
+        session::Event,
+    };
+    let bytes = compiled(r##"
+state open = false
+on toggle() { withAnimation(0.3) { open = !open } }
+VStack(spacing: 0, align: .leading) {
+    HStack(spacing: 0) {
+        HStack(spacing: 0) { Rect().fill("#ff0000").frame(width: open ? 60 : 10, height: 20) }.frame(width: 80).mask { Rect().fill("#000000") }
+    }.frame(width: open ? 100 : 0, height: 40).clip()
+    Rect().fill("#00ff00").frame(width: open ? 60 : 10, height: 20)
+}
+"##);
+    let mut surface = Surface {
+        viewport: Size { width: 160., height: 80. },
+        ..Surface::default()
+    };
+    let mut page = Page::open_bytes(&bytes, Trust::App, &[], &[], surface, &mut Room).unwrap();
+    let _ = page.snapshot().unwrap();
+    surface.now += 1.;
+    page.step(&[Event::Handler("toggle", &[])], &[], surface, &mut Room).unwrap();
+    surface.now += 0.15;
+    let half = page.step(&[], &[], surface, &mut Room).unwrap();
+    let commands = &half.display.drawing().unwrap().commands;
+    let fills = commands.iter().filter_map(|command| match command.step {
+        Step::Fill { shell, .. } => Some(shell.frame.width),
+        _ => None,
+    });
+    let [masked, _, bare] = fills.collect::<Vec<_>>()[..] else { panic!("both boxes are drawn") };
+    assert!(bare > 10. && bare < 60.);
+    assert_eq!(masked, bare);
+}
+
+#[test]
 fn a_search_field_draws_its_own_icons_when_the_theme_has_no_pictures() {
     use loom_render::{
         bindings::{PageScene, Prepared},

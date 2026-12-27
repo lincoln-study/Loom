@@ -63,6 +63,12 @@ fn touches_margin(a: Frame, b: Frame, margin: f64) -> bool {
         && a.y + a.height + margin >= b.y
 }
 
+fn united(a: Frame, b: Frame) -> Frame {
+    let [x, y] = [a.x.min(b.x), a.y.min(b.y)];
+    let [right, bottom] = [(a.x + a.width).max(b.x + b.width), (a.y + a.height).max(b.y + b.height)];
+    Frame { x, y, width: right - x, height: bottom - y }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shell {
     pub frame: Frame,
@@ -1281,6 +1287,18 @@ impl PageLayout {
         children.copied().find(|&child| self.paints[child as usize].masks).map(|mask| self.layout.tree.n(mask).frame)
     }
 
+    fn is_masked_out(&self, owner: u32, kind: MaskKind, frame: Frame, clip: Frame) -> bool {
+        let room = match kind {
+            MaskKind::Circle | MaskKind::Capsule => frame,
+            MaskKind::Content => match self.mask_frame(owner) {
+                Some(mask) => united(frame, Frame { x: frame.x + mask.x, y: frame.y + mask.y, ..mask }),
+                None => return false,
+            },
+            _ => return false,
+        };
+        empty(room) || !touches_margin(room, clip, 0.)
+    }
+
     pub fn is_bare_stroke_fill(&self, element: u32) -> bool {
         self.is_bare_fill(element)
             && self.movers.shown(element).is_none_or(|shown| shown.border <= 0. && shown.shadow.is_none())
@@ -1822,7 +1840,16 @@ impl Traversal<'_> {
             let node = self.layout.tree.n(child);
             let (kind, own) = (node.kind, node.frame);
             if !kind.transparent() {
-                self.moved(child, kind, self.layer(child, own), scope, wake);
+                let layer = self.layer(child, own);
+                let frame = self.moved(child, kind, layer, scope, wake).map_or(layer, |shown| shown.frame);
+                let mask = self.effects.get(&child).and_then(|effects| effects.mask()).map(MaskOperand::kind);
+                let is_masked_out = mask.is_some_and(|mask| self.is_masked_out(child, mask, frame, all_source()));
+                if let Self::Layout(page) = self {
+                    if is_masked_out { page.leave_out(child) } else { page.mark_children_shown(child, None) }
+                }
+                if is_masked_out {
+                    continue;
+                }
             }
             self.move_panels(child, scope, depth + 1, wake);
         }
@@ -1859,7 +1886,7 @@ impl Traversal<'_> {
         self.leave_shader(e);
         let opacity = shown.map_or(self.paints[e as usize].opacity, |s| s.opacity)
             * self.entrances.pose(e).map_or(1.0, |p| p.opacity);
-        if opacity <= UNSEEN || self.effects.get(&e).is_some_and(|fx| self.shows_back(e, fx)) {
+        if opacity <= UNSEEN || self.effects.get(&e).is_some_and(|fx| self.shows_back(e, fx) || !empty(scope.clip) && matches!(fx.mask(), Some(MaskOperand::Shape(_)))) {
             return;
         }
         if leaf || kind == Kind::Scene3D {
@@ -2141,6 +2168,9 @@ impl Traversal<'_> {
                 self.move_inside(e, &inner, into.depth + 1, into);
             }
             self.leave_shader(e);
+            if let Self::Layout(page) = self {
+                page.leave_out(e);
+            }
             return;
         }
         let rests = keep_exit && !self.movers.lending
@@ -2358,6 +2388,12 @@ impl Traversal<'_> {
                 }
             }
         }
+        let is_masked_out = stencil.is_some_and(|(_, kind)| {
+            self.is_masked_out(e, kind, frame, if is_flat { Frame::default() } else { clip })
+        });
+        if is_masked_out {
+            clip = Frame::default();
+        }
         if let Some(outline) = softened.and_then(|soft| soft.outline) {
             let operand = pen.into.masks.len() as u32;
             pen.into.masks.push(MaskOperand::Path {
@@ -2374,11 +2410,8 @@ impl Traversal<'_> {
         let ink = paint.foreground.or(scope.ink);
         let spread = effects.map_or(0.0, Effects::spread);
         let spread = entrance.map_or(spread, |p| spread.max(3. * p.blur(0., self.limits.blur)));
-        let is_masked = || pen.into.open.iter().any(|&group| {
-            matches!(pen.into.commands[group as usize].step, Step::Group { effect: Effect::Mask { kind: MaskKind::Content, .. }, .. })
-        });
         let room = match kind {
-            Kind::Text | Kind::TextField | Kind::SearchField | Kind::TokenField if shown.is_some() && !is_masked() => Frame {
+            Kind::Text | Kind::TextField | Kind::SearchField | Kind::TokenField if shown.is_some() => Frame {
                 width: frame.width.max(own.width),
                 height: frame.height.max(own.height),
                 ..frame
@@ -2387,7 +2420,7 @@ impl Traversal<'_> {
         };
         let wide = widened_clip(room, spread);
         let reached = if spread > 0. { touches_margin(room, clip, spread) } else { !empty(crossing(room, clip)) };
-        let seen = !transparent && !empty(wide)
+        let seen = !transparent && !is_masked_out && !empty(wide)
             && (reached || scope.presenting && self.layout.tree.ink_in_range(e, wide, clip));
         let bare = matches!(kind, Kind::SearchField | Kind::TokenField) && self.layout.tree.style(e).has(flag::BARE_SEARCH);
         let inked = widened_clip(room, spread - effects.map_or(0.0, |fx| fx.spread() - fx.ink_reach()));
@@ -2492,7 +2525,7 @@ impl Traversal<'_> {
             self.leave_shader(e);
         }
         let mut mask_scope = None;
-        if kind != Kind::Scene3D && !leaf && empty(next)
+        if kind != Kind::Scene3D && !leaf && empty(next) && !is_masked_out
             && scope.stage.is_some() && touches_margin(frame, clip, CULL_MARGIN) && self.stirs(e)
         {
             pen.into.breaks += 1;
@@ -2725,6 +2758,9 @@ impl Traversal<'_> {
         }
         if let Some((group, MaskKind::Content)) = stencil {
             self.show_stencil(group, e, mask_scope.as_ref().unwrap_or(scope), grid, pen.into);
+        }
+        if is_masked_out && let Self::Layout(page) = self {
+            page.leave_out(e);
         }
         pen.close(above);
         if rests && let Self::Layout(page) = self {
@@ -3203,6 +3239,9 @@ impl Traversal<'_> {
                 0..self.layout.tree.children(e).len()
             }
         };
+        if let Self::Layout(page) = self {
+            page.mark_children_shown(e, copied.then_some(&into.order[first..]));
+        }
         for at in seen {
             let child =
                 if copied { into.order[first + at] } else { self.layout.tree.children(e)[at] };

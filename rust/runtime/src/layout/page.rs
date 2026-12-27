@@ -12,7 +12,7 @@ use super::window::{Asked, Margins, Pin, PinnedRow};
 use crate::hashing::{Map, WordHasher};
 use crate::display::{
     Defaults, EffectTable, Effects, GradientSpace, GradientSpaces, HostWallpaper, Ink,
-    MotionLimits, Movers, Paint, Pose, Reach, Theme,
+    MaskOperand, MotionLimits, Movers, Paint, Pose, Reach, Theme,
 };
 use crate::controls::Point;
 use crate::identity::InstanceId;
@@ -139,6 +139,9 @@ pub(super) mod side {
     pub(super) const REFRESHED: u16 = 1 << 10;
     pub(super) const CHART: u16 = 1 << 11;
     pub(super) const HIDDEN_WORDS: u16 = 1 << 12;
+    pub(super) const SHOWN: u16 = 1 << 13;
+    pub(super) const NEW_CHILDREN: u16 = 1 << 14;
+    pub(super) const LEFT_OUT: u16 = 1 << 15;
 }
 
 #[derive(Clone, Copy)]
@@ -148,6 +151,7 @@ pub(super) struct Bound {
     pub(super) instance: u32,
     pub(super) content: u64,
     font: u64,
+    born: u32,
     pub(super) side: u16,
     new_for_drawing: bool,
     dynamic_layer: bool,
@@ -1645,7 +1649,8 @@ impl PageLayout {
             instance: index,
             content: 0,
             font: 0,
-            side: 0,
+            born: self.paint_count(),
+            side: side::NEW_CHILDREN,
             new_for_drawing: self.entrances.observes(),
             dynamic_layer: false,
         };
@@ -1666,8 +1671,64 @@ impl PageLayout {
         if self.layout.tree.children(e) != self.children.as_slice() {
             self.part_children(e);
             self.layout.tree.set_children(e, &self.children);
+            self.bound[e as usize].side |= side::NEW_CHILDREN;
             self.layout.tree.mark(e, true, ParentChange::None);
         }
+    }
+
+    fn paint_count(&self) -> u32 {
+        (self.turn + self.scene_turn) as u32
+    }
+
+    pub(crate) fn mark_children_shown(&mut self, e: u32, stacked: Option<&[u32]>) {
+        let side = &mut self.bound[e as usize].side;
+        if stacked.is_none() && *side & (side::NEW_CHILDREN | side::LEFT_OUT) == 0 {
+            return;
+        }
+        *side &= !(side::NEW_CHILDREN | side::LEFT_OUT);
+        for &child in stacked.unwrap_or_else(|| self.layout.tree.children(e)) {
+            self.bound[child as usize].side |= side::SHOWN;
+        }
+    }
+
+    pub(crate) fn leave_out(&mut self, e: u32) {
+        self.bound[e as usize].side |= side::LEFT_OUT;
+    }
+
+    pub(crate) fn was_painted(&self, e: u32, frame: Frame) -> bool {
+        let tree = &self.layout.tree;
+        let Bound { side, born, .. } = self.bound[e as usize];
+        if side & side::SHOWN != 0 {
+            return true;
+        }
+        if born == self.paint_count() {
+            return false;
+        }
+        let mut at = tree.n(e).parent;
+        let mut is_masked = false;
+        while at != NIL {
+            let node = tree.n(at);
+            let side = self.bound[at as usize].side;
+            let is_chosen = node.parent == NIL
+                || tree.n(node.parent).kind != Kind::Fits
+                || self.holds(at, tree.chosen(node.parent));
+            let is_open = node.frame.width > 0.0 && node.frame.height > 0.0;
+            let clips = self.clips_children(at, node.kind);
+            let mask = self.effects.get(&at).and_then(|effects| effects.mask());
+            is_masked = is_masked && (is_open || !clips) || matches!(mask, Some(MaskOperand::Shape(_)));
+            if side & side::LEFT_OUT != 0
+                || !is_chosen
+                || tree.is_pager(at)
+                || frame == Frame::default() && is_open && clips
+            {
+                return false;
+            }
+            if side & side::SHOWN != 0 {
+                break;
+            }
+            at = node.parent;
+        }
+        !is_masked
     }
 
     pub(super) fn part_children(&mut self, e: u32) {
@@ -1882,6 +1943,19 @@ impl PageLayout {
         self.apply_described(session, instance, e, kind, props, fast, owned_style)
     }
 
+    fn has_start(&self, e: u32, next: &super::templates::FastDescribed) -> bool {
+        if self.layout.tree.n(e).frame != Frame::default() {
+            return true;
+        }
+        let bound = &self.bound[e as usize];
+        let is_changed = self.layout.tree.style_id(e) != next.style_id
+            || [bound.content, bound.font] != [next.content, next.font]
+            || self.paints[e as usize] != next.paint
+            || self.poses.get(&e).copied().unwrap_or_default() != next.pose
+            || self.effects.get(&e).map(std::sync::Arc::as_ref) != next.effects.as_deref();
+        is_changed
+    }
+
     #[inline]
     #[allow(clippy::too_many_arguments)]
     fn apply_described(
@@ -2002,7 +2076,7 @@ impl PageLayout {
                 side |= side::ENTRANCE;
             }
         }
-        if self.movers.updates.records {
+        if self.movers.updates.records && self.has_start(e, &next) {
             let owns = next.effects.as_ref().is_some_and(|effects| effects.motions.is_some());
             self.record(e, owns);
         }
