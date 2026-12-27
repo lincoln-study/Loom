@@ -688,8 +688,33 @@ impl<'a> Host<'a> {
 
 type Capture<'a> = dyn FnMut(usize, Size, &Snapshot<'_, '_>) -> Result<()> + 'a;
 
+fn same_input(a: Input<'_>, b: Input<'_>) -> bool {
+    use Input::*;
+    match (a, b) {
+        (Null, Null) => true,
+        (Bool(a), Bool(b)) => a == b,
+        (Int(a), Int(b)) => a == b,
+        (Double(a), Double(b)) => a.to_bits() == b.to_bits(),
+        (Text(a), Text(b)) => a == b,
+        (List(a), List(b)) => a.len() == b.len() && a.iter().zip(b).all(|(&x, &y)| same_input(x, y)),
+        (Record(a), Record(b)) => a.len() == b.len() && a.iter().zip(b).all(|(&(k, x), &(l, y))| k == l && same_input(x, y)),
+        _ => false,
+    }
+}
+
+fn replay_calls<'a>(calls: &'a [usize], items: &[Input<'_>], sources: usize) -> impl Iterator<Item = &'a usize> {
+    let pure = |id: &&usize| matches!(items[**id], Input::List([_, Input::Text("pure"), ..]));
+    let (queries, rest) = calls.split_at(if sources == 0 { 0 } else { calls.iter().take_while(pure).count() });
+    let repeated = sources > 0 && rest.len() / 2 >= sources
+        && rest[..sources].iter().zip(&rest[sources..]).all(|(&a, &b)| {
+            matches!(items[a], Input::List([_, Input::Text("source"), ..])) && same_input(items[a], items[b])
+        });
+    queries.iter().chain(if repeated { &rest[sources..] } else { rest })
+}
+
 #[derive(Default)]
 struct Report {
+    drawing_sources: usize,
     image_size: Option<ImageSize>,
     index: usize,
     matched: [usize; 4],
@@ -769,18 +794,7 @@ impl Report {
                 clock: Default::default(),
                 physics: std::sync::atomic::AtomicU64::new(f64::NAN.to_bits()),
             };
-            let repeated = if std::env::var_os("LOOM_PROOF_DRAWING_HOSTS").is_some() {
-                let asked = |id: &usize| match items[*id] {
-                    Input::List([name, kind, args, ..]) => format!("{name:?} {kind:?} {args:?}"),
-                    _ => String::new(),
-                };
-                let source = |id: &&usize| matches!(items[**id], Input::List([_, Input::Text("source"), ..]));
-                let asked: Vec<_> = calls.iter().take_while(source).map(asked).collect();
-                (1..=asked.len() / 2).rev().find(|&n| asked[..n] == asked[n..2 * n]).unwrap_or(0)
-            } else {
-                0
-            };
-            for &id in &calls[repeated..] {
+            for &id in replay_calls(calls, items, self.drawing_sources) {
                 let Input::List(
                     [
                         Input::Text(name),
@@ -1082,7 +1096,12 @@ pub(crate) fn replay(bundle: &Path, mode: &str, hosts: &Path, scale: f64, measur
         return Err("expected project".into());
     }
     let mut stream = io::stdin().lock();
-    let mut report = Report { image_size, ..Report::default() };
+    let drawing_sources = if std::env::var_os("LOOM_PROOF_DRAWING_HOSTS").is_some() {
+        super::decode(&bytes, super::DecodeProfile::Bundled).map_err(|e| e.to_string())?.sources.len()
+    } else {
+        0
+    };
+    let mut report = Report { image_size, drawing_sources, ..Report::default() };
     while report.index < expected {
         let header = packet(&mut hosts)?;
         report.script(&bytes, &mut stream, &header, expected, &facts, scale, measure, &mut capture)?;
@@ -1200,12 +1219,35 @@ impl<'a> Resources<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::step_name;
+    use super::{Input, replay_calls, step_name};
 
     #[test]
     fn step_name_decodes_scroll_if_present_from_transcript_header() {
         let packet = b"57\t-\tstep\tsc2Nyb2xsSWZQcmVzZW50\n57\t@0\tkind\tsroot\n";
         assert_eq!(step_name(packet).as_deref(), Some("scrollIfPresent"));
         assert_eq!(step_name(b"57\t@0\tkind\tsroot\n"), None);
+    }
+
+    #[test]
+    fn drawing_rebind_preserves_queries_and_later_updates() {
+        use Input::{Bool, Int, List, Text};
+        let calls = [
+            List(&[Text("format"), Text("pure"), List(&[]), Bool(true), Int(3)]),
+            List(&[Text("items"), Text("source"), List(&[Int(1)]), Bool(true), Int(10)]),
+            List(&[Text("items"), Text("source"), List(&[Int(2)]), Bool(true), Int(20)]),
+            List(&[Text("items"), Text("source"), List(&[Int(1)]), Bool(true), Int(11)]),
+            List(&[Text("go"), Text("action"), List(&[]), Bool(false), Input::Null]),
+            List(&[Text("items"), Text("source"), List(&[Int(3)]), Bool(true), Int(20)]),
+            List(&[Text("items"), Text("source"), List(&[Int(2)]), Bool(false), Int(20)]),
+        ];
+        let replay = |order: &[usize], sources| replay_calls(order, &calls, sources).copied().collect::<Vec<_>>();
+        assert_eq!(replay(&[0, 1, 2, 1, 2, 4, 1, 2], 2), [0, 1, 2, 4, 1, 2]);
+        assert_eq!(replay(&[1, 2, 1, 2, 1], 2), [1, 2, 1]);
+        for order in [[0, 1, 2, 1, 5], [0, 1, 2, 3, 2], [0, 1, 2, 1, 6], [0, 1, 1, 2, 2], [4, 1, 2, 1, 2]] {
+            assert_eq!(replay(&order, 2), order);
+        }
+        assert_eq!(replay(&[1, 2, 1, 2], 3), [1, 2, 1, 2]);
+        assert_eq!(replay(&[0, 1, 2, 1], 2), [0, 1, 2, 1]);
+        assert_eq!(replay(&[0, 1, 2, 1, 2], 0), [0, 1, 2, 1, 2]);
     }
 }
