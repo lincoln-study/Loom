@@ -140,6 +140,14 @@ impl Projection {
         self.0.iter().all(|&v| (v as f32).is_finite())
     }
 
+    pub fn tangent(self, x: f64, y: f64) -> Affine {
+        let [a, b, p, c, d, q, tx, ty, r] = self.0;
+        let w = (x * p + y * q + r).max(NEAR);
+        let (u, v) = ((x * a + y * c + tx) / w, (x * b + y * d + ty) / w);
+        let (a, b, c, d) = ((a - u * p) / w, (b - v * p) / w, (c - u * q) / w, (d - v * q) / w);
+        Affine { a, b, c, d, tx: u - a * x - c * y, ty: v - b * x - d * y }
+    }
+
     fn stretch(self, part: Frame) -> f64 {
         let [a, b, p, c, d, q, tx, ty, r] = self.0;
         let (right, bottom) = (part.x + part.width, part.y + part.height);

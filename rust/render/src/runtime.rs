@@ -61,6 +61,10 @@ pub trait Bindings {
         &[]
     }
 
+    fn attached(&self, _instance: u32) -> Option<Frame> {
+        None
+    }
+
     fn hosted_pictures(&self) -> &[(u32, Picture)] {
         &[]
     }

@@ -74,6 +74,10 @@ impl Bindings for Prepared<'_> {
         self.image_rows?.0.segment_icons.get(&(element, index))
     }
 
+    fn attached(&self, instance: u32) -> Option<Frame> {
+        self.image_rows?.0.attached.get(&instance).copied()
+    }
+
     fn step_fills(&self, instance: u32) -> Option<DisplayList<'_>> {
         self.steps.iter().find(|p| p.0 == instance).map(|p| p.1.list())
     }

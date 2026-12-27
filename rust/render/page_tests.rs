@@ -1198,6 +1198,52 @@ fn a_blurred_symbol_softens_its_own_picture_at_its_own_place() {
 }
 
 #[test]
+fn a_picture_attached_to_its_scroll_view_stays_in_place_while_its_row_moves() {
+    use loom_render::{
+        geometry::Affine,
+        page_images::ImageAsset,
+        runtime::{PageEvent, SlotId, StateInput},
+    };
+
+    let hex = concat!(
+        "4c4f4f4d04000800047475726e04736f6674047370696e01611276696577706f727420302030203630203630127669657770",
+        "6f72742030203020363020323008696e66696e69747900030104000000000000e03f0204000000000000e03f030400000000",
+        "0000e03f000301010101010201010000071100020a0003780b000328000400051d0005047e0005050a0003780b0003284d01",
+        "00000400051d0005047e0005050a0003780b0003284d0100000400051d0005047e0005050a0003780b0003284d0100000400",
+        "051d0005047e0005060a0003780b0003282f010100000001010003000500010203040c00030d0005070f0005072f01020105",
+        "0600000700",
+    );
+    let bytes: Vec<_> = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect();
+    let [red, green, blue] = [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]];
+    let bands: Vec<u8> = [red, green, blue].iter().flat_map(|band| band.repeat(60 * 20)).collect();
+    let _guard = media::tests::exclusive();
+    let picture = resources::DecodedPicture::rgba(60, 60, &bands).unwrap();
+    let size = Size { width: 60., height: 60. };
+    let surface = PageSurface { viewport: size, ..Default::default() };
+    let mut host = NativeHost::default();
+    let mut page = Page::open_bytes(&bytes, Trust::App, &[], &[], surface, &mut host).unwrap();
+    let mut capture = Capture::open(60., 60., 1.).unwrap();
+    let mut shown = |turn: f64, soft: f64, spin: f64, distance: f64| {
+        let state = [turn, soft, spin].map(StateInput::Double);
+        let events: Vec<_> = state.into_iter().enumerate().map(|(slot, value)| PageEvent::Set(SlotId(slot as u32), value)).collect();
+        let snapshot = page.step(&events, &[Scroll { instance: 0, distance }], surface, &mut host).unwrap();
+        let mut resources = PageResources::default();
+        let asset = || ImageAsset { handle: picture.handle().unwrap(), size, tint: None, time: 0., grows: 1., viewport: None };
+        resources.images.prepare(&snapshot, Affine::IDENTITY, |_| Ok(Some(asset()))).unwrap();
+        let scene = resources.scene(&snapshot, Prepared::default());
+        capture.render(scene.revision(), scene.frame()).unwrap();
+        let shot = capture.expose().unwrap();
+        [10, 30, 50].map(|y| if turn == 0. { shot.get_pixel(30, y).0 } else { shot.get_pixel(59 - y, 30).0 })
+    };
+    for (turn, soft) in [(0., 0.), (0., 1.), (90., 0.), (90., 1.)] {
+        assert_eq!(shown(turn, soft, 0., 0.)[1..], [green, blue], "{turn} {soft}");
+        assert_eq!(shown(turn, soft, 0., 20.), [red, green, blue], "{turn} {soft}");
+        shown(turn, soft, 0., -20.);
+    }
+    assert_eq!(shown(0., 0., 20., 40.)[0], red);
+}
+
+#[test]
 fn a_roll_turns_the_digits_in_and_ends_as_the_plain_text() {
     use loom_render::runtime::{PageEvent, SlotId, StateInput};
 

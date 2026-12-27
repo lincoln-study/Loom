@@ -30,6 +30,7 @@ pub struct PageImages {
     pub(crate) masks: std::collections::BTreeMap<u32, ImageAsset>,
     pub(crate) arts: Vec<Option<ImageAsset>>,
     pub(crate) segment_icons: std::collections::BTreeMap<(u32, usize), ImageAsset>,
+    pub(crate) attached: std::collections::BTreeMap<u32, crate::Frame>,
 }
 
 impl PageImages {
@@ -95,6 +96,7 @@ impl PageImages {
         self.segment_icons.clear();
         self.masks.clear();
         self.arts.clear();
+        self.attached.clear();
         if self.session != Some(snapshot.session_id) {
             self.session = Some(snapshot.session_id);
             self.has_segments = snapshot
@@ -266,6 +268,9 @@ impl PageImages {
             if !is_scrubber && (frame.width <= 0. || frame.height <= 0.) {
                 self.instances.push((layer.instance, None));
                 return Ok(());
+            }
+            if let crate::placement::Placement::Viewport(area) = request.placement {
+                self.attached.insert(layer.instance, area);
             }
             if let Some((old, progress)) = snapshot.layout.image_fade(layer.element) {
                 let place = transform(layer.frame, layer_pose(snapshot.layout, layer))?.then(parent);

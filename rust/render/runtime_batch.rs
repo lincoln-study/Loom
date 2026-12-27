@@ -1,9 +1,10 @@
 use super::super as host;
 use super::{
-    Batch, BoxShape, Command, DisplayList, Error, MAX_COMMANDS, Quad, layer, placement, stage,
+    Batch, BoxShape, Command, DisplayList, Error, MAX_COMMANDS, Picture, Quad, layer, placement, stage,
 };
 use loom_render::geometry::Affine;
-use loom_render::runtime::{DisplayLayer, Op, Pose, RuntimeFrame, packed, rectangle, transform};
+use loom_render::placement::Placement;
+use loom_render::runtime::{DisplayLayer, Op, Pose, RuntimeFrame, Size, packed, rectangle, transform};
 
 #[path = "desktop_field.rs"]
 mod desktop_field;
@@ -222,6 +223,24 @@ fn scaled_labels_use_the_font_rasterizer_only_for_uniform_zoom() {
     assert!(direct_transform(Affine::IDENTITY, &[label, image]));
 }
 
+pub(super) fn attached(
+    batch: &Batch<'_>,
+    input: RuntimeFrame<'_>,
+    layer: &DisplayLayer,
+    place: Affine,
+    pictures: &[Picture],
+) -> Result<Option<Vec<Picture>>, Error> {
+    let Some((viewport, area)) = batch.viewport.zip(input.resources.attached(layer.instance)) else {
+        return Ok(None);
+    };
+    let mut attached = pictures.to_vec();
+    for picture in &mut attached {
+        let frame = picture.shape.frame;
+        Placement::Viewport(area).parts(Size::default(), frame, place, 1., Some(viewport), |_, image| picture.image = image)?;
+    }
+    Ok(Some(attached))
+}
+
 pub(super) fn draw(
     batch: &mut Batch<'_>,
     input: RuntimeFrame<'_>,
@@ -268,7 +287,10 @@ pub(super) fn draw(
             }
             Op::Picture { frame, radius } => {
                 if let Some(list) = resources.placed_picture(layer)? {
-                    drawing(batch, list, opacity, exact)?;
+                    let place = exact.unwrap_or(Affine::IDENTITY);
+                    let attached = attached(batch, input, layer, place, list.pictures)?;
+                    let pictures = attached.as_deref().unwrap_or(list.pictures);
+                    drawing(batch, DisplayList { pictures, ..list }, opacity, exact)?;
                     continue;
                 }
                 let mut image = resources.picture(layer, frame)?;

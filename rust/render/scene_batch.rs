@@ -489,6 +489,14 @@ fn can_wait(step: Step) -> bool {
     )
 }
 
+fn captured<T>(batch: &mut Batch<'_>, turn: Affine, body: impl FnOnce(&mut Batch<'_>) -> T) -> T {
+    let viewport = batch.viewport;
+    batch.viewport = viewport.zip(turn.inverse()).map(|(t, back)| t.then(back));
+    let result = unclipped(batch, body);
+    batch.viewport = viewport;
+    result
+}
+
 fn turned(
     [x, y]: [f64; 2],
     clip: Option<BoxShape>,
@@ -514,7 +522,7 @@ fn turned(
     };
     let clips = batch.clips;
     let depth = batch.depth;
-    let result = unclipped(batch, |batch| body(batch, inner));
+    let result = captured(batch, turn, |batch| body(batch, inner));
     let scale = stage(|s| f64::from(s.scale));
     for clip in &clips[..depth] {
         let shape = clip.points(scale);
@@ -1209,7 +1217,8 @@ impl Painter<'_> {
             ..canvas
         };
         let (clips, depth) = (batch.clips, batch.depth);
-        let result = unclipped(batch, |batch| self.inner(batch, range.start, range.end, inner));
+        let place = turn.tangent((part.x - x + part.width / 2.) * size, (part.y - y + part.height / 2.) * size);
+        let result = captured(batch, place, |batch| self.inner(batch, range.start, range.end, inner));
         for clip in &clips[..depth] {
             let shape = clip.points(scale);
             let [x, y, w, h] = placement(shape.frame);
@@ -1329,7 +1338,7 @@ impl Painter<'_> {
                     .filter(|layout| self.blurs == 0 && layout.bends_bottom(command.element))
                     .and_then(|_| ScrollBend::new(canvas.t, shape(shell), &batch.clips[..batch.depth], stage(|s| f64::from(s.scale))));
                 clipped(batch, Canvas { mixing: mixes, ..canvas }, shape(shell), |batch| {
-                    let outer = batch.scroll_snap;
+                    let (outer, viewport) = (batch.scroll_snap, batch.viewport);
                     let mut canvas = Canvas { shifted: false, ..canvas };
                     if let Some(layout) = self.layout
                         && layout.layout.tree.nodes.get(command.element as usize)
@@ -1339,6 +1348,7 @@ impl Painter<'_> {
                         let scale = stage(|s| f64::from(s.scale));
                         let [x, y] = loom_render::clip::scroll_shift(canvas.t, [offset.x, offset.y], scale);
                         batch.scroll_snap = [outer[0] + x, outer[1] + y];
+                        batch.viewport = Some(moved(frame.x, frame.y).then(canvas.t));
                         canvas.t = moved(x, y).then(canvas.t);
                     }
                     let draw = |painter: &mut Self, batch: &mut Batch<'_>| {
@@ -1348,7 +1358,7 @@ impl Painter<'_> {
                         Some(bend) => self.bent(batch, bend, draw),
                         None => draw(self, batch),
                     };
-                    batch.scroll_snap = outer;
+                    (batch.scroll_snap, batch.viewport) = (outer, viewport);
                     result
                 })?;
             }
@@ -2315,6 +2325,8 @@ impl Painter<'_> {
             if batch.remaining == 0 {
                 return Err(Error::Limit);
             }
+            let attached = runtime_batch::attached(batch, self.frame, layer, canvas.t, &[picture])?;
+            let picture = attached.map_or(picture, |pictures| pictures[0]);
             if blurred_bitmap(batch, canvas, picture, radius) {
                 return batch.spend(1);
             }
