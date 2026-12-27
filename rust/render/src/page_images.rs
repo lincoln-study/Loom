@@ -48,7 +48,7 @@ pub struct PageImages {
     revision: Option<(Revision, Affine)>,
     session: Option<u64>,
     has_segments: bool,
-    instances: Vec<(u32, Option<usize>)>,
+    instances: Vec<(u32, crate::Frame, Option<usize>)>,
     drawings: Vec<ImageDrawing>,
     inline: Option<Vec<ImageRequest<'static>>>,
     assets: Vec<Option<ImageAsset>>,
@@ -310,7 +310,7 @@ impl PageImages {
                 if total > MAX_COMMANDS {
                     return Err(Error::Limit);
                 }
-                self.instances.push((layer.instance, Some(used)));
+                self.instances.push((layer.instance, layer.frame, Some(used)));
                 used += 1;
                 return Ok(());
             }
@@ -319,7 +319,7 @@ impl PageImages {
             let mut request = scrubber.map_or_else(|| page.image(snapshot.layout, layer, op), Ok)?;
             let frame = request.shape.frame;
             if !is_scrubber && (frame.width <= 0. || frame.height <= 0.) {
-                self.instances.push((layer.instance, None));
+                self.instances.push((layer.instance, layer.frame, None));
                 return Ok(());
             }
             if let Some((old, tint, progress)) = snapshot.layout.image_fade(layer.element) {
@@ -358,7 +358,7 @@ impl PageImages {
                 if total > MAX_COMMANDS {
                     return Err(Error::Limit);
                 }
-                self.instances.push((layer.instance, Some(used)));
+                self.instances.push((layer.instance, layer.frame, Some(used)));
                 used += 1;
                 return Ok(());
             }
@@ -372,7 +372,7 @@ impl PageImages {
                     request.shape.frame = rect;
                 }
                 if request.shape.frame.width <= 0. || request.shape.frame.height <= 0. {
-                    self.instances.push((layer.instance, None));
+                    self.instances.push((layer.instance, layer.frame, None));
                     return Ok(());
                 }
                 let place =
@@ -414,15 +414,15 @@ impl PageImages {
                 if total > MAX_COMMANDS {
                     return Err(Error::Limit);
                 }
-                self.instances.push((layer.instance, Some(slot)));
+                self.instances.push((layer.instance, layer.frame, Some(slot)));
             } else {
-                self.instances.push((layer.instance, None));
+                self.instances.push((layer.instance, layer.frame, None));
             }
             Ok(())
         })?;
         self.drawings.truncate(used);
         self.instances.sort_unstable_by_key(|i| i.0);
-        if self.instances.windows(2).any(|p| p[0].0 == p[1].0) {
+        if self.instances.windows(2).any(|p| (p[0].0, p[0].1) == (p[1].0, p[1].1)) {
             return Err(Error::Index);
         }
         self.revision = Some(stamp);
@@ -436,12 +436,12 @@ impl PageImages {
         if self.revision.map(|stamp| stamp.0) != Some(expected) {
             return Err(Error::Resource);
         }
-        let index = self
-            .instances
-            .binary_search_by_key(&layer.instance, |i| i.0)
-            .map_err(|_| Error::Resource)?;
-        Ok(self.instances[index]
-            .1
-            .map_or_else(DisplayList::default, |slot| self.drawings[slot].list()))
+        let first = self.instances.partition_point(|i| i.0 < layer.instance);
+        let (.., drawing) = self.instances[first..]
+            .iter()
+            .take_while(|i| i.0 == layer.instance)
+            .min_by_key(|i| i.1 != layer.frame)
+            .ok_or(Error::Resource)?;
+        Ok(drawing.map_or_else(DisplayList::default, |slot| self.drawings[slot].list()))
     }
 }

@@ -562,6 +562,7 @@ pub(crate) fn visible_ops(
     mut visit: impl FnMut(&DisplayLayer, crate::runtime::Op) -> Result<(), Error>,
 ) -> Result<(), Error> {
     use crate::list::MAX_COMMANDS;
+    use loom_runtime::display::{Effect, Step};
     if !display.is_complete()
         || display.layers.len() > MAX_COMMANDS
         || display.ops.len() > MAX_COMMANDS
@@ -576,9 +577,19 @@ pub(crate) fn visible_ops(
         return Err(Error::Index);
     }
     if let Some(scene) = display.drawing() {
-        for command in &scene.commands {
-            if let loom_runtime::display::Step::Content(op) = command.step {
+        let mut end_of_copy = 0;
+        let mut copied = None;
+        for (at, command) in scene.commands.iter().enumerate() {
+            if let Step::Group { effect: Effect::Replica { .. }, end } = command.step {
+                end_of_copy = end_of_copy.max(end as usize);
+            }
+            if let Step::Content(op) = command.step {
                 let frame = op.frame();
+                let place = [frame.x, frame.y, frame.width, frame.height].map(f64::to_bits);
+                let kind = std::mem::discriminant(&op);
+                if at < end_of_copy && !copied.get_or_insert_with(std::collections::HashSet::new).insert((command.instance, kind, place)) {
+                    continue;
+                }
                 let layer = DisplayLayer {
                     element: command.element,
                     instance: command.instance,

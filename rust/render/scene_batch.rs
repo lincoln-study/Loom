@@ -88,7 +88,20 @@ struct Canvas {
     mixing: bool,
     shifted: bool,
     transformed: Option<u32>,
-    refused: Option<u32>,
+    apart: Option<Apart>,
+}
+
+#[derive(Clone, Copy)]
+struct Apart {
+    parent: u32,
+    shift: [f64; 2],
+}
+
+impl Apart {
+    fn origin(self, layout: &PageLayout, child: u32) -> [f64; 2] {
+        let ([x, y], [dx, dy]) = (layout.element_origin(child), self.shift);
+        [x + dx, y + dy]
+    }
 }
 
 #[derive(Default)]
@@ -526,7 +539,7 @@ fn turned(
         alpha: 1.,
         flat: canvas.flat || !t.straight(),
         shifted: false,
-        refused: None,
+        apart: None,
         ..canvas
     };
     let clips = batch.clips;
@@ -585,7 +598,7 @@ pub(super) fn letter(
     if t.straight() {
         return batch.text(placed(t)?, alpha);
     }
-    let canvas = Canvas { t, alpha, flat: false, mixing: false, shifted: false, transformed: None, refused: None };
+    let canvas = Canvas { t, alpha, flat: false, mixing: false, shifted: false, transformed: None, apart: None };
     let mut draw = |batch: &mut Batch<'_>, inner: Canvas| batch.text(placed(inner.t)?, inner.alpha);
     if turned(origin, None, batch, canvas, &mut draw)? {
         return Ok(());
@@ -618,7 +631,7 @@ impl<'a> Painter<'a> {
             mixing: false,
             shifted: false,
             transformed: None,
-            refused: None,
+            apart: None,
         };
         Ok((painter, canvas))
     }
@@ -670,7 +683,7 @@ impl Painter<'_> {
                 }
             }
             let step = command.step;
-            if canvas.refused.is_some()
+            if canvas.apart.is_some()
                 && let Some(end) = self.child_apart(batch, at..range_end, canvas)?
             {
                 at = end;
@@ -722,7 +735,8 @@ impl Painter<'_> {
     }
 
     fn child_apart(&mut self, batch: &mut Batch<'_>, range: std::ops::Range<usize>, canvas: Canvas) -> Result<Option<usize>, Error> {
-        let (Some(own), Some(layout)) = (canvas.refused, self.layout) else { return Ok(None) };
+        let (Some(apart), Some(layout)) = (canvas.apart, self.layout) else { return Ok(None) };
+        let own = apart.parent;
         let child_of = |element: u32| {
             let (mut child, mut e) = (element, element);
             while e != own {
@@ -754,7 +768,7 @@ impl Painter<'_> {
         if end > range.end {
             return Err(Error::Group);
         }
-        let look = Look { own: child, origin: layout.element_origin(child), ..Look::default() };
+        let look = Look { own: child, origin: apart.origin(layout, child), ..Look::default() };
         self.posed(batch, range.start..end, canvas, &look)?;
         Ok(Some(end))
     }
@@ -849,8 +863,8 @@ impl Painter<'_> {
         let own = scene.commands[first].element;
         let mut canvas = outer;
         let mut look = Look { own, ..Look::default() };
-        if outer.refused.is_some() && let Some(layout) = self.layout {
-            look.origin = layout.element_origin(own);
+        if let (Some(apart), Some(layout)) = (outer.apart, self.layout) {
+            look.origin = apart.origin(layout, own);
         }
         let mut has_turn = false;
         let mut turns = moved(0., 0.);
@@ -1193,7 +1207,7 @@ impl Painter<'_> {
             };
             canvas.t = flat;
         }
-        canvas.refused = None;
+        let shift = canvas.apart.take().map_or([0.; 2], |apart| apart.shift);
         let t = canvas.t;
         if !even(t) && !(uniform(t) && self.turns_exactly(range.clone()) && !self.scene.exits.is_open(look.own)) {
             let before = batch.sources.len();
@@ -1206,7 +1220,7 @@ impl Painter<'_> {
                 return Ok(());
             }
             let mixes = !self.scene.exits.samples.is_empty() || self.layout.is_some_and(|layout| layout.contains_blend(look.own));
-            canvas.refused = mixes.then_some(look.own);
+            canvas.apart = mixes.then_some(Apart { parent: look.own, shift });
         }
         if look.fades && layer::loom_fade_begin() {
             let inner = Canvas {
@@ -1274,7 +1288,7 @@ impl Painter<'_> {
             alpha: 1.,
             flat: true,
             shifted: false,
-            refused: None,
+            apart: None,
             ..canvas
         };
         let (clips, depth) = (batch.clips, batch.depth);
@@ -1360,7 +1374,7 @@ impl Painter<'_> {
             return Ok(());
         }
         let command = self.scene.commands[first];
-        if canvas.refused.is_some_and(|own| own != command.element) {
+        if canvas.apart.is_some_and(|apart| apart.parent != command.element) {
             return self.walk(batch, first..end, canvas);
         }
         self.group_glass(batch, canvas, first);
@@ -1441,14 +1455,10 @@ impl Painter<'_> {
                 result?;
             }
             Effect::Replicate { copies, frame } => {
-                self.repeated(batch, body, canvas, copies, frame)?;
+                self.repeated(batch, first, body, canvas, copies, frame)?;
             }
             Effect::Replica { transform, opacity } => {
-                let inner = Canvas {
-                    t: placed(transform).then(canvas.t),
-                    alpha: canvas.alpha * opacity,
-                    ..canvas
-                };
+                let inner = self.copied(first, canvas, placed(transform).then(canvas.t), opacity);
                 self.walk(batch, body, inner)?;
             }
             Effect::Mask {
@@ -1633,9 +1643,19 @@ impl Painter<'_> {
         result
     }
 
+    fn copied(&self, at: usize, canvas: Canvas, t: Affine, opacity: f64) -> Canvas {
+        let parent = self.scene.commands[at].element;
+        let apart = self.layout.filter(|_| !even(t)).map(|layout| {
+            let ([x, y], [left, top]) = (self.scene.turn_origin(at), layout.element_origin(parent));
+            Apart { parent, shift: [x - left, y - top] }
+        });
+        Canvas { t, alpha: canvas.alpha * opacity, apart: apart.or(canvas.apart), ..canvas }
+    }
+
     fn repeated(
         &mut self,
         batch: &mut Batch<'_>,
+        at: usize,
         body: std::ops::Range<usize>,
         canvas: Canvas,
         copies: Replicas,
@@ -1659,12 +1679,7 @@ impl Painter<'_> {
                 break;
             }
             let t = moved(-x, -y).then(place).then(moved(x, y)).then(canvas.t);
-            let inner = Canvas {
-                t,
-                alpha: canvas.alpha * opacity,
-                ..canvas
-            };
-            self.walk(batch, body.clone(), inner)?;
+            self.walk(batch, body.clone(), self.copied(at, canvas, t, opacity))?;
             place = place.then(step);
         }
         Ok(())

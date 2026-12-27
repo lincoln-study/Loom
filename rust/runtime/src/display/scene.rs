@@ -765,6 +765,11 @@ impl Pen<'_> {
         self.put(Step::Group { effect, end: 0 });
     }
 
+    fn open_copies(&mut self, effect: Effect, origin: [f64; 2]) {
+        self.into.turn_origins.push((self.into.commands.len(), origin));
+        self.open(effect);
+    }
+
     pub(super) fn close(&mut self, above: usize) {
         while self.into.open.len() > above {
             let Some(at) = self.into.open.pop() else { return };
@@ -2574,7 +2579,8 @@ impl Traversal<'_> {
             };
             let copies = effects.and_then(|e| e.replicas()).filter(|r| r.count > 1);
             let delayed = copies.filter(|r| r.delay != 0. && scope.stage.is_some());
-            if let Some(copies) = copies.filter(|_| delayed.is_none()) {
+            let undelayed = copies.filter(|_| delayed.is_none()).map(|copies| (pen.into.commands.len(), copies));
+            if let Some((_, copies)) = undelayed {
                 pen.open(Effect::Replicate { copies, frame });
                 next = all_source();
             } else if delayed.is_some() {
@@ -2623,6 +2629,9 @@ impl Traversal<'_> {
                 transforms: scope.transforms,
                 holding_exit: scope.holding_exit || keep_exit && self.entrances.timer_pending,
             };
+            if let Some((at, _)) = undelayed {
+                pen.into.turn_origins.push((at, inner.origin));
+            }
             pen.into.depth += 1;
             let group = glass_group.map(|spacing| {
                 let index = pen.into.glass_groups.len();
@@ -2660,7 +2669,7 @@ impl Traversal<'_> {
                     let before = [pen.into.commands.len(), pen.into.paths.len()];
                     let transform = Affine::moved(-cx, -cy).then(place).then(Affine::moved(cx, cy));
                     let level = pen.level();
-                    pen.open(Effect::Replica { transform, opacity: copies.opacity(0) });
+                    pen.open_copies(Effect::Replica { transform, opacity: copies.opacity(0) }, inner.origin);
                     if let (Self::Layout(page), Some((outer_lag, outer_tail))) = (&mut *self, outer_timing) {
                         page.movers.lag = outer_lag;
                         page.movers.tail = outer_tail + span;
@@ -2702,7 +2711,7 @@ impl Traversal<'_> {
                     }
                     let transform = Affine::moved(-cx, -cy).then(place).then(Affine::moved(cx, cy));
                     let level = pen.level();
-                    pen.open(Effect::Replica { transform, opacity });
+                    pen.open_copies(Effect::Replica { transform, opacity }, inner.origin);
                     if let (Self::Layout(page), Some((outer_lag, outer_tail))) = (&mut *self, outer_timing) {
                         page.movers.lag = outer_lag + f64::from(copy) * copies.delay;
                         page.movers.tail = outer_tail + span;
@@ -3133,6 +3142,7 @@ impl Traversal<'_> {
                             pen.into.overflow = true;
                             break;
                         }
+                        pen.into.turn_origins.push((rep_idx, [ox, oy]));
                         pen.into.commands.push(Command {
                             element: e,
                             instance: e_instance,
