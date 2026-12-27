@@ -8,6 +8,7 @@ use crate::document::decode;
 use crate::layout::box_model::Size;
 use crate::layout::engine::TextAnswer;
 use crate::layout::page::{PageLayout, TextHost, TextItem};
+use crate::layout::style::flag;
 use crate::layout::tree::{Kind, bit};
 use crate::model::{Frame, Trust};
 use crate::session::{Event, Input, Session};
@@ -631,10 +632,11 @@ fn a_new_path_mask_starts_its_existing_stroke_keyframes() {
 }
 
 #[test]
-fn returning_path_mask_keeps_the_phase_of_its_repeating_stroke() {
+fn returning_path_mask_keeps_the_phase_of_its_repeating_stroke_where_layers_play_it() {
     use crate::display::{Cap, Join, MaskOperand};
 
     let mut page = repeaters(1);
+    page.native_loops = true;
     let root = page.root();
     let dot = page.layout.tree.children(root)[0];
     let end = Input::List(&[Input::Int(0), Input::Int(1)]);
@@ -655,6 +657,14 @@ fn returning_path_mask_keeps_the_phase_of_its_repeating_stroke() {
     page.scene_at(Stage::at(0.75), size, Grid::default(), &mut scene);
     let MaskOperand::Path { trim: Some([_, end]), .. } = scene.masks[0] else { panic!("missing animated mask") };
     assert!((end - 0.75).abs() < 1e-5, "phase {end}");
+    page.native_loops = false;
+    for (time, children) in [(1., &[][..]), (1.25, &[dot][..])] {
+        page.layout.tree.set_children(root, children);
+        scene = Scene::default();
+        page.scene_at(Stage::at(time), size, Grid::default(), &mut scene);
+    }
+    let MaskOperand::Path { trim: Some([_, end]), .. } = scene.masks[0] else { panic!("missing animated mask") };
+    assert!(end.abs() < 1e-5, "phase {end}");
 }
 
 #[test]
@@ -756,8 +766,8 @@ fn random_windows_match_a_scene_that_always_wakes() {
 
 #[test]
 fn invisible_repeats_rejoin_the_continuously_drawn_scene() {
-    let (mut page, mut reference) = (repeaters(20), repeaters(20));
-    let (mut scene, mut always) = (Scene::default(), Scene::default());
+    let [mut page, mut reference, mut fresh] = std::array::from_fn(|_| repeaters(20));
+    let [mut scene, mut always, mut first] = std::array::from_fn(|_| Scene::default());
     let root = page.root();
     let full = Size { width: 420., height: 800. };
     let mut skips = 0;
@@ -776,7 +786,12 @@ fn invisible_repeats_rejoin_the_continuously_drawn_scene() {
             assert_eq!(scene.wake, None);
         } else {
             assert_eq!(scene.wake, Some(FRAME));
-            assert_eq!(scene.commands, always.commands);
+            let was_hidden = i == 8;
+            if was_hidden {
+                fresh.scene_at(stage, full, Grid::default(), &mut first);
+            }
+            let expected = if was_hidden { &first } else { &always };
+            assert_eq!(scene.commands, expected.commands, "{i}");
         }
     }
     assert!(skips >= 20);
@@ -786,6 +801,164 @@ fn invisible_repeats_rejoin_the_continuously_drawn_scene() {
         page.scene_at(Stage::at(time), full, Grid::default(), &mut Scene::default());
     }
     assert!(!page.movers.motions.contains_key(&dot));
+}
+
+type Change = fn(&mut PageLayout, [u32; 4], bool);
+
+#[test]
+fn a_loop_starts_anew_after_its_view_was_hidden_and_goes_on_after_it_was_only_far_away() {
+    fn hide(page: &mut PageLayout, e: u32, is_away: bool) {
+        let mut style = page.layout.tree.style(e).clone();
+        style.set_flag(flag::HIDDEN, is_away);
+        page.layout.tree.set_style(e, style);
+        page.layout.tree.forget_reach(e);
+    }
+    fn place(page: &mut PageLayout, e: u32, clips: bool, [y, height]: [f64; 2]) {
+        page.paints[e as usize].clips = clips;
+        page.layout.tree.put(e, Frame { x: 0., y, width: 48., height });
+    }
+    fn above(page: &mut PageLayout, e: u32, distance: f64, is_away: bool) {
+        place(page, e, true, if is_away { [-48. - distance, 48.] } else { SHOWN });
+    }
+    fn pose(page: &mut PageLayout, e: u32, scale: f64, down: f64, rotation: f64) {
+        page.poses.insert(e, Pose { scale: [scale, 1., 1.], offset: [0., down], rotation, ..Pose::default() });
+        page.layout.tree.forget_reach(e);
+    }
+    const SHOWN: [f64; 2] = [0., 48.];
+    const FOLDED: [f64; 2] = [0., 0.];
+    const FAR: [f64; 2] = [2000., 48.];
+    let ways: [(&str, Change, bool); 18] = [
+        ("transparent parent", |page, [_, _, panel, _], away| page.paints[panel as usize].opacity = f64::from(u8::from(!away)), true),
+        ("hidden parent", |page, [_, _, panel, _], away| hide(page, panel, away), true),
+        ("hidden itself", |page, [.., dot], away| hide(page, dot, away), true),
+        ("transparent itself", |page, [.., dot], away| page.paints[dot as usize].opacity = f64::from(u8::from(!away)), false),
+        ("parent far away", |page, [_, _, panel, _], away| place(page, panel, false, if away { FAR } else { SHOWN }), false),
+        ("clipping parent far away", |page, [_, _, panel, _], away| place(page, panel, true, if away { FAR } else { SHOWN }), true),
+        ("folded parent", |page, [_, _, panel, _], away| place(page, panel, true, if away { FOLDED } else { SHOWN }), false),
+        ("clipping parent in a folded view", |page, [_, outer, panel, _], away| {
+            place(page, panel, true, SHOWN);
+            place(page, outer, true, if away { FOLDED } else { SHOWN });
+        }, false),
+        ("clipping parent in a view at the edge", |page, [_, outer, panel, _], away| {
+            place(page, panel, true, SHOWN);
+            above(page, outer, 0., away);
+        }, false),
+        ("clipping parent in a view beside the window", |page, [_, outer, panel, _], away| {
+            place(page, panel, true, SHOWN);
+            above(page, outer, 1., away);
+        }, true),
+        ("enlarged clipping parent", |page, [_, _, panel, _], away| {
+            above(page, panel, 64., away);
+            pose(page, panel, 2., 0., 0.);
+        }, false),
+        ("shrunken clipping parent", |page, [_, _, panel, _], away| {
+            above(page, panel, 56., away);
+            pose(page, panel, 0.5, 0., 0.);
+        }, true),
+        ("clipping parent moved down", |page, [_, _, panel, _], away| {
+            above(page, panel, 70., away);
+            pose(page, panel, 1., 20., 0.);
+        }, false),
+        ("blurred clipping parent", |page, [_, _, panel, _], away| {
+            above(page, panel, 80., away);
+            page.effects.insert(panel, Effects { blur: 10., ..Default::default() }.into());
+        }, false),
+        ("clipping parent in an enlarged view", |page, [_, outer, panel, _], away| {
+            above(page, panel, 40., away);
+            pose(page, outer, 2., 0., 0.);
+        }, true),
+        ("clipping parent in a shrunken view", |page, [_, outer, panel, _], away| {
+            above(page, panel, 100., away);
+            pose(page, outer, 0.5, 0., 0.);
+        }, false),
+        ("clipping parent in a turned view", |page, [_, outer, panel, _], away| {
+            above(page, panel, 300., away);
+            pose(page, outer, 1., 0., 45.);
+        }, false),
+        ("clipping parent in a turned view above the window", |page, [_, outer, panel, _], away| {
+            place(page, panel, true, SHOWN);
+            place(page, outer, false, if away { [-148., 48.] } else { SHOWN });
+            pose(page, outer, 1., 0., 45.);
+        }, false),
+    ];
+    for (name, change, starts_anew) in ways {
+        for is_native in [false, true] {
+            let (mut page, views) = nested_views();
+            page.native_loops = is_native;
+            assert_eq!(starts_anew && !is_native, starts_anew_after_being_away(&mut page, views, change), "{name} native={is_native}");
+        }
+    }
+}
+
+#[test]
+fn a_loop_in_a_far_row_goes_on_and_starts_anew_when_its_row_was_only_outside() {
+    fn away(page: &mut PageLayout, row: u32, y: f64, is_away: bool) {
+        page.layout.tree.put(row, Frame { x: 0., y: if is_away { y } else { 0. }, width: 48., height: 48. });
+    }
+    let ways: [(&str, Change, bool); 5] = [
+        ("outside", |page, [_, row, ..], is_away| away(page, row, 650., is_away), true),
+        ("far away", |page, [_, row, ..], is_away| away(page, row, 750., is_away), false),
+        ("far away and half transparent", |page, [_, row, ..], is_away| {
+            page.paints[row as usize].opacity = 0.5;
+            away(page, row, 750., is_away);
+        }, false),
+        ("far away in an enlarged list", |page, [list, row, ..], is_away| {
+            let root = page.root();
+            page.layout.tree.put(root, Frame { x: 0., y: 0., width: 48., height: 48. });
+            page.poses.insert(root, Pose { scale: [2., 1., 1.], ..Pose::default() });
+            page.layout.tree.forget_reach(list);
+            away(page, row, 400., is_away);
+        }, false),
+        ("far away from right to left", |page, views, is_away| {
+            for e in views {
+                page.layout.tree.m(e).bits |= bit::RTL;
+            }
+            away(page, views[1], 750., is_away);
+        }, true),
+    ];
+    for (name, change, starts_anew) in ways {
+        for is_native in [false, true] {
+            let (mut page, views) = nested_views();
+            page.native_loops = is_native;
+            page.layout.tree.m(views[0]).kind = Kind::ForEach;
+            page.paints[views[2] as usize].clips = true;
+            assert_eq!(starts_anew && !is_native, starts_anew_after_being_away(&mut page, views, change), "{name} native={is_native}");
+        }
+    }
+}
+
+fn nested_views() -> (PageLayout, [u32; 4]) {
+    let mut page = repeaters(4);
+    let root = page.root();
+    let views: [u32; 4] = page.layout.tree.children(root).try_into().unwrap();
+    for pair in views.windows(2) {
+        page.layout.tree.m(pair[0]).kind = Kind::ZStack;
+        page.effects.remove(&pair[0]);
+        page.layout.tree.put(pair[0], Frame { x: 0., y: 0., width: 48., height: 48. });
+        page.layout.tree.set_children(pair[0], &pair[1..]);
+    }
+    for e in views {
+        page.layout.tree.m(e).bits &= !bit::RTL;
+    }
+    page.layout.tree.set_children(root, &views[..1]);
+    page.layout.tree.put(views[3], Frame { x: 4., y: 4., width: 12., height: 12. });
+    (page, views)
+}
+
+fn starts_anew_after_being_away(page: &mut PageLayout, views: [u32; 4], change: Change) -> bool {
+    let turn = Input::List(&[Input::Int(0), Input::Int(360)]);
+    animate(page, views[3], &[
+        ("rotation", turn), ("duration", Input::Double(1.0)), ("repeat", Input::Bool(true)), ("curve", Input::Text("linear")),
+    ]);
+    for (time, is_away) in [(0., false), (0.125, true), (0.25, true), (0.5, false), (0.625, false)] {
+        change(page, views, is_away);
+        let mut scene = Scene::default();
+        page.scene_at(Stage::at(time), Size { width: 420., height: 300. }, Grid::default(), &mut scene);
+        assert_eq!(scene.wake.is_none(), is_away, "at {time}");
+    }
+    let angle = page.movers.shown(views[3]).unwrap().turn.angle;
+    assert!([45., 225.].iter().any(|known| (angle - known).abs() < 1e-6), "{angle}");
+    angle < 90.
 }
 
 #[test]

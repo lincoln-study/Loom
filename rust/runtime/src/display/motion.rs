@@ -378,6 +378,7 @@ pub(crate) struct Motion {
     paint: u32,
     pub lent: bool,
     unseen: bool,
+    is_far: bool,
     shown: Option<Shown>,
     center: Track<[f64; 2]>,
     size: Track<Lengths<2>>,
@@ -565,6 +566,7 @@ impl Motion {
             paint: 0,
             lent: false,
             unseen: false,
+            is_far: false,
             shown: None,
             center: Track::new([x + width / 2.0, y + height / 2.0]),
             size: Track::new(Lengths([width, height])),
@@ -874,11 +876,12 @@ impl Movers {
         self.updates.move_on(by, moves);
     }
 
-    pub fn begin(&mut self, size: [f64; 2], effects: &super::EffectTable, tree: &mut Tree) {
+    pub fn begin(&mut self, size: [f64; 2], native: Option<&super::EffectTable>, tree: &mut Tree) {
         if self.painted < self.motions.len() {
             let paint = self.paint;
             self.motions.retain(|&e, motion| {
-                let stays = !motion.unseen && (motion.paint == paint || motion.repeating().is_some_and(|keys| {
+                let is_far = std::mem::take(&mut motion.is_far);
+                let stays = !motion.unseen && (motion.paint == paint || is_far || native.zip(motion.repeating()).is_some_and(|(effects, keys)| {
                     effects.get(&e).and_then(|fx| fx.motions.as_ref()?.keyframes.as_ref()) == Some(keys)
                 }));
                 if !stays && motion.lent {
@@ -905,6 +908,29 @@ impl Movers {
         self.is_still = size != self.size;
         self.is_settled = !self.lending && self.updates.is_quiet();
         self.size = size;
+    }
+
+    pub fn waiting_loops(&self) -> Vec<u32> {
+        if self.painted == self.motions.len() {
+            return Vec::new();
+        }
+        let waits = |motion: &Motion| motion.paint != self.paint && motion.repeating().is_some();
+        self.motions.iter().filter(|(_, motion)| waits(motion)).map(|(&e, _)| e).collect()
+    }
+
+    pub fn keep_loops(&mut self, views: &[u32]) {
+        for e in views {
+            if let Some(motion) = self.motions.get_mut(e) {
+                motion.is_far = motion.paint != self.paint && motion.repeating().is_some();
+            }
+        }
+    }
+
+    pub fn only_cycles(&self, e: u32, effects: Option<&super::Effects>) -> bool {
+        let keys = effects.and_then(|fx| fx.motions.as_ref()?.keyframes.as_ref()).filter(|keys| keys.repeats());
+        self.motions.get(&e).map_or(keys.is_none(), |motion| {
+            motion.settling.is_none() && !motion.runs() && motion.repeating() == keys
+        })
     }
 
     pub fn keyed_path(&self, e: u32) -> Option<&Arc<str>> {
@@ -1628,6 +1654,7 @@ impl PageLayout {
     }
 
     pub(crate) fn begin_motion(&mut self, size: [f64; 2]) {
-        self.movers.begin(size, &self.effects, &mut self.layout.tree);
+        let native = self.native_loops.then_some(&self.effects);
+        self.movers.begin(size, native, &mut self.layout.tree);
     }
 }

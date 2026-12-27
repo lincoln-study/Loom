@@ -5,6 +5,7 @@ mod keep_tests;
 #[cfg(test)]
 mod linear_tests;
 mod body;
+mod far_rows;
 mod keep;
 pub(super) mod camera_view;
 pub(super) mod game_art;
@@ -15,7 +16,7 @@ use super::affine::Affine;
 use super::effects::{Cap, Corners, Effects, key, Join, MaskKind, Mixing, Shades, Shape};
 use super::loops::LoopPart;
 use super::motion::{FRAME, Radii, Shown, ShownShadow, Stage, Tone, Turn};
-use super::list::{Grid, MAX_DEPTH, MAX_LAYERS, Op, Reach, crossing, empty};
+use super::list::{Grid, MAX_DEPTH, MAX_LAYERS, NOWHERE, Op, Reach, crossing, empty};
 use super::defaults::Named;
 use super::paint::Paint;
 use super::update::Scrolled;
@@ -63,6 +64,19 @@ fn touches_margin(a: Frame, b: Frame, margin: f64) -> bool {
         && a.x + a.width + margin >= b.x
         && a.y - margin <= b.y + b.height
         && a.y + a.height + margin >= b.y
+}
+
+fn is_in_margin(view: Frame, pose: Option<Affine>, blur: f64, scope: &Scope<'_>) -> bool {
+    let (area, zoom) = pose.map_or((view, 1.), |pose| (pose.bounds(view), pose.magnitude()));
+    touches_margin(area, scope.clip, scope.cull_margin() + 3. * blur * zoom)
+}
+
+fn cut(clip: Frame, view: Frame) -> Frame {
+    if !touches_margin(view, clip, 0.) {
+        return Frame::default();
+    }
+    let Frame { x, y, width, height } = crossing(clip, view);
+    Frame { x, y, width: width.max(1e-6), height: height.max(1e-6) }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -558,6 +572,12 @@ struct Shift {
     is_uneven: bool,
 }
 
+struct Inside {
+    content: Frame,
+    clip: Frame,
+    shift: Option<Shift>,
+}
+
 impl Shift {
     const NONE: Self = Self { t: Affine { a: 1., b: 0., c: 0., d: 1., tx: 0., ty: 0. }, is_uneven: false };
 }
@@ -575,6 +595,10 @@ impl Scope<'_> {
 
     fn transform(&self) -> Affine {
         self.shift.unwrap_or(&Shift::NONE).t
+    }
+
+    fn cull_margin(&self) -> f64 {
+        self.shift.map_or(CULL_MARGIN, |shift| CULL_MARGIN / shift.t.detail().max(1. / 4096.))
     }
 }
 
@@ -1018,6 +1042,9 @@ impl PageLayout {
             let scope = Scope { pinned: &[], physics: None, clip, ink: Ink::NONE, chosen: None, cube: None, origin: [0.0; 2], shift: None, stage, presenting: stage.is_some(), transforms, holding_exit: false };
             let root = self.root();
             Traversal::Layout(self).compose(root, &scope, grid, into);
+            if stage.is_some() && !self.native_loops && !self.movers.is_timed {
+                self.keep_loops_of_far_rows(&scope);
+            }
             self.draw_outline(into);
         }
         if let Some(stage) = stage && !into.sample_masks(stage.time).is_empty() && !into.native_loops {
@@ -1081,6 +1108,52 @@ impl PageLayout {
     #[inline(always)]
     fn shows_back(&self, e: u32, effects: &Effects) -> bool {
         effects.one_sided && self.movers.matrix(e, Some(effects)).is_some_and(|matrix| matrix.faces_away())
+    }
+
+    fn blur(&self, e: u32, shown: Option<Shown>, effects: Option<&Effects>) -> f64 {
+        let blur = shown.and_then(|s| s.blur).unwrap_or_else(|| effects.map_or(0., |fx| fx.blur));
+        self.entrances.pose(e).map_or(blur, |pose| pose.blur(blur, self.limits.blur))
+    }
+
+    fn inside(&self, e: u32, kind: Kind, own: Frame, layer: Frame, shown: Option<Shown>, scope: &Scope<'_>) -> Option<Inside> {
+        let effects = self.effects.get(&e).map(Arc::as_ref);
+        let opacity = shown.map_or(self.paints[e as usize].opacity, |s| s.opacity)
+            * self.entrances.pose(e).map_or(1.0, |p| p.opacity);
+        if opacity <= UNSEEN || effects.is_some_and(|fx| self.shows_back(e, fx)) {
+            return None;
+        }
+        let [x, y] = scope.origin;
+        let around = |f: Frame| Frame { x: f.x + x, y: f.y + y, ..f };
+        let arrival = self.matching.arriving_frame(e);
+        let content = arrival.unwrap_or_else(|| around(match shown {
+            Some(Shown { frame, .. }) => Frame {
+                x: own.x + frame.x - layer.x,
+                y: own.y + frame.y - layer.y,
+                width: own.width + frame.width - layer.width,
+                height: own.height + frame.height - layer.height,
+            },
+            None => own,
+        }));
+        let frame = arrival.map_or_else(
+            || around(shown.map_or(layer, |shown| shown.frame)),
+            |f| Frame {
+                x: f.x + (layer.x - own.x),
+                y: f.y + (layer.y - own.y),
+                width: (f.width + (layer.width - own.width)).max(0.),
+                height: (f.height + (layer.height - own.height)).max(0.),
+            },
+        );
+        let pose = match shown {
+            Some(shown) => self.on_path(e, frame, (shown.turn != Turn::STILL).then(|| self.turned(e, shown.turn, frame))),
+            None => self.posed(e, frame),
+        };
+        let clips = self.clips_children(e, kind);
+        if clips && !is_in_margin(frame, pose, self.blur(e, shown, effects), scope) {
+            return None;
+        }
+        let shift = pose.map(|pose| Shift { t: pose.then(scope.transform()), is_uneven: scope.is_shifted() });
+        let clip = pose.and_then(Affine::inverse).map_or(scope.clip, |back| back.bounds(scope.clip));
+        Some(Inside { content, clip: if clips { cut(clip, frame) } else { clip }, shift: shift.or(scope.shift.copied()) })
     }
 
     pub(super) fn pivot(&self, e: u32, frame: Frame) -> [f64; 2] {
@@ -1833,9 +1906,7 @@ impl Traversal<'_> {
                 let frame = Frame { x: x + local.x, y: y + local.y, ..local };
                 self.await_media(child, kind, frame, scope.clip, into);
                 if self.clips_children_with(child, kind, effects) {
-                    let blur = shown.and_then(|s| s.blur).unwrap_or_else(|| effects.map_or(0., |fx| fx.blur));
-                    let blur = entry.map_or(blur, |pose| pose.blur(blur, self.limits.blur));
-                    if !touches_margin(frame, scope.clip, CULL_MARGIN + 3. * blur) {
+                    if !touches_margin(frame, scope.clip, CULL_MARGIN + 3. * self.blur(child, shown, effects)) {
                         continue;
                     }
                     inner.clip = self.seen_through(child, scope.clip, frame);
@@ -1866,9 +1937,13 @@ impl Traversal<'_> {
     #[inline(never)]
     fn move_near(&mut self, e: u32, scope: &Scope<'_>, grid: Grid, depth: usize) {
         let clip = scope.reach(grid);
-        if !empty(clip) && self.stirs(e) && self.reaches_into(e, widened_clip(clip, CULL_MARGIN), scope.origin) {
+        if !empty(clip) && self.stirs(e) && self.is_near(e, clip, scope) {
             self.move_culled(e, scope, depth);
         }
+    }
+
+    fn is_near(&mut self, e: u32, clip: Frame, scope: &Scope<'_>) -> bool {
+        self.reaches_into(e, widened_clip(clip, scope.cull_margin()), scope.origin) || self.reaches[e as usize].sides == NOWHERE
     }
 
     fn move_culled(&mut self, e: u32, scope: &Scope<'_>, depth: usize) {
@@ -1892,45 +1967,17 @@ impl Traversal<'_> {
         let mut ignored = None;
         let shown = self.moved(e, kind, layer, scope, &mut ignored);
         self.leave_shader(e);
-        let opacity = shown.map_or(self.paints[e as usize].opacity, |s| s.opacity)
-            * self.entrances.pose(e).map_or(1.0, |p| p.opacity);
-        if opacity <= UNSEEN || self.effects.get(&e).is_some_and(|fx| self.shows_back(e, fx)) {
-            return;
-        }
         if leaf || kind == Kind::Scene3D {
             return;
         }
-        let [x, y] = scope.origin;
-        let around = |f: Frame| Frame { x: f.x + x, y: f.y + y, ..f };
-        let arrival = self.matching.arriving_frame(e);
-        let content = arrival.unwrap_or_else(|| around(match shown {
-            Some(Shown { frame, .. }) => Frame {
-                x: own.x + frame.x - layer.x,
-                y: own.y + frame.y - layer.y,
-                width: own.width + frame.width - layer.width,
-                height: own.height + frame.height - layer.height,
-            },
-            None => own,
-        }));
-        let frame = arrival.map_or_else(
-            || around(shown.map_or(layer, |shown| shown.frame)),
-            |f| Frame {
-                x: f.x + (layer.x - own.x),
-                y: f.y + (layer.y - own.y),
-                width: (f.width + (layer.width - own.width)).max(0.),
-                height: (f.height + (layer.height - own.height)).max(0.),
-            },
-        );
-        let clips = self.clips_children(e, kind);
-        if clips && !touches_margin(frame, scope.clip, CULL_MARGIN) {
-            return;
-        }
+        let Some(Inside { content, clip, shift }) = self.inside(e, kind, own, layer, shown, scope) else { return };
         let scrolls = matches!(kind, Kind::Scroll | Kind::HScroll);
         let offset = if scrolls { self.layout.tree.offset(e) } else { Default::default() };
         let outer = self.scrolled();
         let slide = if scrolls { self.enter(e, scope.stage, &mut ignored) } else { [0.0; 2] };
         let inner = Scope {
-            clip: if clips { Frame::default() } else { scope.clip },
+            clip,
+            shift: shift.as_ref(),
             chosen: match kind {
                 Kind::Fits => Some(self.layout.tree.chosen(e)),
                 _ => None,
@@ -1939,12 +1986,11 @@ impl Traversal<'_> {
             origin: [content.x - offset.x - slide[0], content.y - offset.y - slide[1]],
             ..*scope
         };
-        let wide = (!empty(inner.clip)).then(|| widened_clip(inner.clip, CULL_MARGIN));
         for at in 0..self.layout.tree.children(e).len() {
             let child = self.layout.tree.children(e)[at];
             if !self.paints[child as usize].masks
                 && inner.chosen.is_none_or(|chosen| self.holds(child, chosen))
-                && wide.is_none_or(|clip| self.reaches_into(child, clip, inner.origin))
+                && (empty(inner.clip) || self.is_near(child, inner.clip, &inner))
             {
                 self.move_culled(child, &inner, depth + 1);
             }
@@ -2527,7 +2573,7 @@ impl Traversal<'_> {
         }
         let mut mask_scope = None;
         if kind != Kind::Scene3D && !leaf && empty(next)
-            && scope.stage.is_some() && touches_margin(frame, clip, CULL_MARGIN) && self.stirs(e)
+            && scope.stage.is_some() && is_in_margin(frame, pose, self.blur(e, shown, self.effects.get(&e).map(Arc::as_ref)), scope) && self.stirs(e)
         {
             pen.into.breaks += 1;
             let scrolls = matches!(kind, Kind::Scroll | Kind::HScroll);
@@ -2535,7 +2581,8 @@ impl Traversal<'_> {
             let outer = self.scrolled();
             let slide = if scrolls { self.enter(e, scope.stage, &mut pen.into.wake) } else { [0.0; 2] };
             let inner = Scope {
-                clip: Frame::default(),
+                clip: cut(clip, frame),
+                shift,
                 chosen: match kind {
                     Kind::Fits => Some(self.layout.tree.chosen(e)),
                     _ if transparent => scope.chosen,
@@ -3225,7 +3272,7 @@ impl Traversal<'_> {
             if ordered {
                 let mut clip = inner.reach(grid);
                 if scope.stage.is_some() {
-                    clip = widened_clip(clip, CULL_MARGIN);
+                    clip = widened_clip(clip, inner.cull_margin());
                 }
                 if empty(clip) {
                     0..0

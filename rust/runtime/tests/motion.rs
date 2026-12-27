@@ -206,7 +206,7 @@ fn a_clock_elsewhere_on_the_page_asks_for_no_frames_of_a_view_that_waits_or_is_n
 }
 
 #[test]
-fn a_repeat_that_was_not_seen_comes_back_where_its_clock_is() {
+fn a_repeat_that_was_not_seen_starts_anew_on_its_clock_as_in_swift() {
     let data = bytes(include_str!("fixtures/clocks-away.txt").trim_end());
     let places = |away: Option<(&'static str, [i64; 2])>| {
         let mut session = Session::open(decode(&data, DecodeProfile::Bundled).unwrap(), Trust::App).unwrap();
@@ -224,11 +224,15 @@ fn a_repeat_that_was_not_seen_comes_back_where_its_clock_is() {
         visit(&page, &session, page.root(), &mut elements);
         ["held", "half", "inside", "low", "lower"].map(|id| page.shown(elements[id], &Stage::at(9.7)).0.turn.offset[0])
     };
-    let seen = places(None);
-    for (at, place) in [85., 17.5, 32.5, 85., 17.5].into_iter().enumerate() {
-        assert!((seen[at] - place).abs() < 1e-9, "{seen:?}");
+    let cases = [
+        (None, [85., 17.5, 32.5, 85., 17.5]),
+        (Some(("see", [0, 1])), [0., 7.5, 0., 85., 17.5]),
+        (Some(("away", [3000, 0])), [85., 17.5, 32.5, 0., 7.5]),
+    ];
+    for (away, expected) in cases {
+        let found = places(away);
+        assert!(found.iter().zip(expected).all(|(found, place)| (found - place).abs() < 1e-9), "{away:?} {found:?}");
     }
-    assert_eq!([("see", [0, 1]), ("away", [3000, 0])].map(|away| places(Some(away))), [seen; 2]);
 }
 
 #[test]

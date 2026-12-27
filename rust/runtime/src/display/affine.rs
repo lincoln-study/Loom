@@ -50,6 +50,19 @@ impl Affine {
         })
     }
 
+    pub fn magnitude(self) -> f64 {
+        (self.a * self.d - self.b * self.c).abs().sqrt()
+    }
+
+    pub fn bends_boxes(self) -> bool {
+        let Self { a, b, c, d, .. } = self;
+        b.abs() > 1e-9 || c.abs() > 1e-9 || (a.abs() - d.abs()).abs() > a.abs() * 1e-4
+    }
+
+    pub fn detail(self) -> f64 {
+        self.a.hypot(self.b).max(self.c.hypot(self.d)).min(1.).max(self.magnitude())
+    }
+
     pub fn bounds(self, frame: Frame) -> Frame {
         let place = |x: f64, y: f64| [self.a * x + self.c * y + self.tx, self.b * x + self.d * y + self.ty];
         let (right, bottom) = (frame.x + frame.width, frame.y + frame.height);

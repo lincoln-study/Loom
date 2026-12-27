@@ -1,3 +1,4 @@
+use super::affine::Affine;
 use super::defaults::Named;
 use super::paint::Paint;
 use super::theme::{Ink, Rgba};
@@ -1223,6 +1224,9 @@ impl PageLayout {
             }
             ordered = count > MANY && self.is_ordered(e);
         }
+        let bends = !hidden && !transparent && !self.native_loops && !self.poses.is_empty()
+            && self.posed(e, frame).is_some_and(Affine::bends_boxes);
+        roams |= bends && self.holds_motion(e, depth);
         let effects = if hidden {
             None
         } else {
