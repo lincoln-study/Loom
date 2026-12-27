@@ -584,3 +584,30 @@ fn a_view_and_a_picture_fade_in_the_time_of_the_structure_on_a_page_without_anim
     });
     assert_eq!(opacities, [[Some(100.); 2], [Some(50.); 2], [Some(1.); 2], [None; 2]]);
 }
+
+#[test]
+fn a_leaving_row_keeps_its_place_while_its_list_gets_shorter() {
+    let bytes = bytes("4c4f4f4d04000a00046f70656e04726f7773072363633333333307233333373763630723333363633737072366663838303004666f6c64056669727374067365636f6e6400020102020604030203040306030800070101000101010102000f020000030606050806000503070f020000030406040003000605080e000504070f000505010001040003020003040003080b03020003020b01030106e807020000040001050106e807010001050106e8070100010609110003110005060a0003280b0003140013000001000f000126010001011100031101030a0003280b000314001000022701012801020103000001010003000104000001010003000202050c00020a0003280b00032801060000010100030001070803070000080001090002000700");
+    let size = Size { width: 20., height: 20. };
+    let places = |handlers: &[&str]| -> Vec<f64> {
+        let mut session = Session::open(decode(&bytes, DecodeProfile::Bundled).unwrap(), Trust::App).unwrap();
+        let (mut page, mut scene) = (PageLayout::default(), Scene::default());
+        page.show(&mut session, &mut Host, size).unwrap();
+        let list = (0..).find(|&e| page.layout.tree.n(e).kind == Kind::Scroll).unwrap();
+        page.layout.own_scroll(list).offset.y = 30.;
+        page.scene_at(Stage::at(0.), size, Grid::default(), &mut scene);
+        let mut row = None;
+        let place = |(handler, time): (&&str, f64)| {
+            session.step(&[Event::Handler(handler, &[])]).unwrap();
+            page.show(&mut session, &mut Host, size).unwrap();
+            page.scene_at(Stage::at(time), size, Grid::default(), &mut scene);
+            let samples = &scene.exits.samples;
+            let row = *row.get_or_insert(samples[0].id);
+            let sample = samples.iter().find(|sample| sample.id == row).unwrap();
+            sample.frame.y + sample.pose.offset.y
+        };
+        handlers.iter().zip([0., 0.5]).map(place).collect()
+    };
+    assert_eq!(places(&["first", "second"]), [0., 0.]);
+    assert_eq!(places(&["fold"]), [-10.]);
+}

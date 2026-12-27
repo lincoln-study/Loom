@@ -155,15 +155,21 @@ impl PageLayout {
     }
 
     pub(super) fn exit_carry(&self, mut e: u32) -> [f64; 2] {
-        let shifts = &self.movers.updates.shifts;
+        let Updates { shifts, left, .. } = &self.movers.updates;
         let tree = &self.layout.tree;
+        let mut moved = [0.; 2];
         while e != NIL && !shifts.is_empty() {
             let node = tree.n(e);
             if matches!(node.kind, Kind::Scroll | Kind::HScroll) {
-                return shifts.get(&e).map_or([0.; 2], |shift| shift.carried);
+                let carried = shifts.get(&e).map_or([0.; 2], |shift| shift.carried);
+                return if carried == [0.; 2] { carried } else { sum(carried, moved) };
             }
             if tree.is_lazy(e) || node.kind != Kind::List && self.owns_layer(e) {
                 break;
+            }
+            if let Some(old) = left.get(&e) {
+                let now = self.layer(e, node.frame);
+                moved = sum(moved, [old.x - now.x, old.y - now.y]);
             }
             e = node.parent;
         }

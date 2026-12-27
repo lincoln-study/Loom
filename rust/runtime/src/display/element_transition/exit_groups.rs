@@ -184,6 +184,7 @@ struct Active {
 
 struct OrderedExit {
     exit: HostedExit<Active>,
+    carried: [f64; 2],
     trail: Trail,
     place: (usize, bool),
     order: Order,
@@ -733,14 +734,6 @@ impl ExitGroups {
                 places.sort_by_key(|place| place.start);
                 places_sorted = true;
             }
-            let mut origin = source.parent_origin;
-            if let Some((parent, key)) = source.parent
-                && page.present(parent, key)
-            {
-                let carried = page.exit_carry(parent);
-                origin[0] -= carried[0];
-                origin[1] -= carried[1];
-            }
             let data = Active {
                 element: source.element,
                 frame: source.frame,
@@ -750,7 +743,7 @@ impl ExitGroups {
                 scale: source.scale.take(),
                 motion: source.motion.take(),
                 parent: source.parent,
-                origin,
+                origin: source.parent_origin,
                 waves: std::mem::take(&mut source.waves),
             };
             if let Some(exit) = HostedExit::start(source.departure.as_ref().clone().during(page), data, now) {
@@ -775,7 +768,7 @@ impl ExitGroups {
                     _ => (source.start, 0),
                 };
                 let order = Order { painted: self.active.len(), parent: source.parent, rank };
-                self.active.push(OrderedExit { exit, trail, place: (start, true), order });
+                self.active.push(OrderedExit { exit, carried: [0.; 2], trail, place: (start, true), order });
                 self.taken.extend(page.matching.taker(source.element).map(|new| (source.id, new)));
                 for &(_, matched) in &source.matched {
                     if let Some(new) = page.matching.taker(matched)
@@ -793,8 +786,7 @@ impl ExitGroups {
                 self.active[at].order.painted = painted;
             }
         }
-        self.active.retain_mut(|entry| {
-            let exit = &mut entry.exit;
+        self.active.retain_mut(|OrderedExit { exit, carried, .. }| {
             let id = exit.id();
             let mut gone = true;
             exit.sample(
@@ -808,9 +800,10 @@ impl ExitGroups {
                     }
                     if gone && pose.opacity > 0. && pose.scale > 0. {
                         if let Some((parent, _)) = active.parent {
-                            let current = page.content_origin(parent, true);
-                            pose.offset.x += current[0] - active.origin[0];
-                            pose.offset.y += current[1] - active.origin[1];
+                            let (current, by) = (page.content_origin(parent, true), page.exit_carry(parent));
+                            *carried = [carried[0] + by[0], carried[1] + by[1]];
+                            pose.offset.x += current[0] - active.origin[0] + carried[0];
+                            pose.offset.y += current[1] - active.origin[1] + carried[1];
                         }
                         let geometry = match &active.motion {
                             Some(ExitMotion::Geometry(placement)) => placement.sample(now),
