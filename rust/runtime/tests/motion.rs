@@ -340,6 +340,32 @@ fn animated_updates_fade_a_plain_fill_without_a_local_effect() {
 }
 
 #[test]
+fn an_animated_update_keeps_the_blur_until_it_reaches_zero() {
+    let data = bytes(concat!(
+        "4c4f4f4d04000500017306616363656e740a6261636b67726f756e6402676f0001010300000207010000030006050806",
+        "000306070700030007020000000605080600030007070200010106ac020100000102110004110005020a0003700b0003",
+        "484d0100000200030a0003c8010b00038c011100050301000101040100000700",
+    ));
+    let mut session = Session::open(decode(&data, DecodeProfile::Bundled).unwrap(), Trust::App).unwrap();
+    let mut page = PageLayout::default();
+    let mut scene = Scene::default();
+    let mut blur = |session: &mut Session<'_>, time| {
+        page.show(session, &mut Cells, VIEWPORT).unwrap();
+        page.scene_at(Stage::at(time), VIEWPORT, Grid::default(), &mut scene);
+        scene.commands.iter().find_map(|command| match command.step {
+            Step::Group { effect: Effect::Blur(radius), .. } => Some(radius),
+            _ => None,
+        }).unwrap_or(0.)
+    };
+    assert_eq!(blur(&mut session, 1.), 3.);
+    session.step(&[Event::Handler("go", &[Input::Int(1)])]).unwrap();
+    assert_eq!(blur(&mut session, 1.1), 3.);
+    let midway = blur(&mut session, 1.25);
+    assert!(midway > 0. && midway < 3., "{midway}");
+    assert_eq!(blur(&mut session, 1.5), 0.);
+}
+
+#[test]
 fn what_lies_outside_the_window_moves_too() {
     let text = include_str!("fixtures/motion-parts.txt");
     let data = bytes(text.lines().next().unwrap().strip_prefix("page ").unwrap());

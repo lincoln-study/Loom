@@ -2616,9 +2616,12 @@ impl Traversal<'_> {
             pen.open(Effect::TextReveal { frame, reveal });
         }
         let mut stencil = None;
-        if !transparent && (effects.is_some() || paint.opacity != 1.0 || entrance.is_some() || pen.into.exits.dresses(e)) {
+        let shown_blur = shown.as_ref().and_then(|s| s.blur).filter(|_| !is_alone);
+        if !transparent && (effects.is_some() || shown_blur.is_some() || paint.opacity != 1.0 || entrance.is_some() || pen.into.exits.dresses(e)) {
+            let base = shown_blur.unwrap_or_else(|| effects.map_or(0., |fx| fx.blur));
+            let blur = entrance.map_or(base, |p| p.blur(base, self.limits.blur));
             let fade = looped.as_ref().filter(|_| fades);
-            stencil = self.open_effects(&paint, effects, shell, entrance, fade, &mut pen);
+            stencil = self.open_effects(&paint, effects, shell, blur, fade, &mut pen);
             if pen.into.exits.dresses(e) && !pen.has_look() {
                 pen.into.breaks += 1;
                 pen.open(Effect::Opacity(1.0));
@@ -3705,7 +3708,7 @@ impl PageLayout {
         paint: &Paint,
         effects: Option<&Effects>,
         shell: Shell,
-        entrance: Option<loom_motion::element_transition::Pose>,
+        blur: f64,
         fade: Option<&super::Loop>,
         pen: &mut Pen<'_>,
     ) -> Option<(u32, MaskKind)> {
@@ -3713,8 +3716,6 @@ impl PageLayout {
         if let Some(mixing) = effects.and_then(|effects| effects.mixing) {
             pen.open(Effect::Mix(mixing));
         }
-        let base = effects.map_or(0., |effects| effects.blur);
-        let blur = entrance.map_or(base, |p| p.blur(base, self.limits.blur));
         if let Some(fade) = fade {
             pen.into.loops.push((pen.into.commands.len(), fade.clone(), [0.; 2]));
         }
