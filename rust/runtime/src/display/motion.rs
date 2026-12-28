@@ -758,7 +758,7 @@ impl Motion {
         shown
     }
 
-    fn aim(&mut self, model: &Shown, traits: &Traits<'_>, by: &Paces, now: f64, tail: f64) -> Shown {
+    fn aim(&mut self, model: &Shown, shown: &mut Shown, traits: &Traits<'_>, by: &Paces, now: f64, tail: f64) {
         let Paces { slide, dress: move_by, tint: color_by, fill: fill_by, keeps } = *by;
         if slide.is_none() && move_by.is_none() && color_by.is_none() && fill_by.is_none() && !self.runs() {
             let Frame { x, y, width, height } = model.frame;
@@ -780,7 +780,6 @@ impl Motion {
             if self.shadow.plan != model.shadow {
                 self.shadow = MovingShadow::new(model.shadow);
             }
-            let mut shown = *model;
             shown.opacity = model.opacity.clamp(0.0, 1.0);
             shown.border = model.border.max(0.0);
             shown.shadow = model.shadow.map(|mut s| {
@@ -789,9 +788,8 @@ impl Motion {
                 s
             });
             shown.trim = None;
-            return shown;
+            return;
         }
-        let mut shown = *model;
         let Frame { x, y, width, height } = model.frame;
         let size = self.size.aim_after(Lengths([width, height]), slide, keeps, now, tail).0;
         let center = self.center.aim_after([x + width / 2.0, y + height / 2.0], slide, keeps, now, tail);
@@ -813,7 +811,6 @@ impl Motion {
         shown.shadow = self.shadow.aim(model.shadow, move_by, color_by, keeps, now, tail);
         let trim = self.trim.aim_after(traits.trim, move_by, keeps, now, tail);
         shown.trim = self.trim.runs().then_some(trim);
-        shown
     }
 
     fn lean(
@@ -1552,8 +1549,10 @@ impl PageLayout {
         let mut is_turned = is_new;
         if lag == 0.0 && self.matching.moving() && let Some(radii) = self.matching.take_radii(e, model.corners()) {
             (motion.radii, motion.lent) = (radii, motions.moves().is_none());
-            let Radii { values, smooth } = radii.value(played);
-            (shown.radii, shown.smooth_corners) = (values, smooth);
+            if is_new {
+                let Radii { values, smooth } = radii.value(played);
+                (shown.radii, shown.smooth_corners) = (values, smooth);
+            }
         }
         if !is_new {
             if lag != 0.0 {
@@ -1606,7 +1605,7 @@ impl PageLayout {
                 };
                 is_turned = by.keeps && by.slide.is_none()
                     && (motion.center.target != center || motion.size.target.0 != [width, height] || motion.radii.target.values != model.radii);
-                shown = motion.aim(model, &traits, &by, played, trail);
+                motion.aim(model, &mut shown, &traits, &by, played, trail);
                 if let Some(data) = traits.path {
                     let path = motion.path.get_or_insert_with(|| path_motion::Outline::new(data));
                     path.aim_after(data, !effects.original_size, shown.frame, by.dress, by.keeps, played, trail);
