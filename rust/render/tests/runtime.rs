@@ -6179,6 +6179,31 @@ ZStack(alignment: .topLeading) {
 }
 
 #[test]
+fn a_path_does_not_draw_the_sides_of_its_bounding_box() {
+    use loom_runtime::{display::Step, page::{Page, Surface}};
+
+    let surface = Surface { viewport: Size { width: 60., height: 42. }, ..Surface::default() };
+    for (border, blend, width) in [
+        ("bottom: 3", "", None),
+        ("leading: 4, bottom: 3", "", None),
+        ("bottom: 3", r#".blend("multiply")"#, None),
+        ("width: 3", "", Some(3.)),
+    ] {
+        let source = format!(r##"Path("M0 0 L60 0 L0 42 Z").fill("#085c96").frame(width: 60, height: 42).border("#ff7638", {border}){blend}"##);
+        let bytes = compiled(&source);
+        let page = Page::open_bytes(&bytes, Trust::App, &[], &[], surface, &mut Room).unwrap();
+        let snapshot = page.snapshot().unwrap();
+        let scene = snapshot.display.drawing().unwrap();
+        let paths: Vec<_> = scene.commands.iter().filter_map(|command| match command.step {
+            Step::Path { fill: Some(_), stroke, .. } => Some(stroke.map(|s| s.width)),
+            _ => None,
+        }).collect();
+        assert_eq!(paths, [width], "{source}");
+        assert!(!scene.commands.iter().any(|c| matches!(c.step, Step::Fill { .. })), "{source}");
+    }
+}
+
+#[test]
 fn animated_path_border_uses_shown_edge_color() {
     use loom_render::drawing::Step;
     use loom_runtime::model::SlotId;
