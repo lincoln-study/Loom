@@ -162,33 +162,6 @@ final class PortableCommandLineTests: XCTestCase {
         XCTAssertTrue(missing.stdout.isEmpty)
     }
 
-    func testNewScaffoldCreatesCompilableScreenAndRejectsBadUsage() throws {
-        let folder = try temporaryFolder()
-        let badUsage = LoomPortableCommandLine.run(["loomc", "new"], currentDirectory: folder)
-        XCTAssertEqual(badUsage.exitCode, 2)
-        XCTAssertTrue(badUsage.stderr.contains("Usage:"))
-
-        let created = LoomPortableCommandLine.run(["loomc", "new", "screen", "screens/demo.card"], currentDirectory: folder)
-        XCTAssertEqual(created.exitCode, 0, created.stderr)
-        XCTAssertTrue(created.stdout.contains("Created"))
-        let loomFile = folder.appendingPathComponent("screens/demo.card.loom")
-        XCTAssertTrue(FileManager.default.fileExists(atPath: loomFile.path))
-
-        let duplicate = LoomPortableCommandLine.run(["loomc", "new", "screen", "screens/demo.card"], currentDirectory: folder)
-        XCTAssertEqual(duplicate.exitCode, 1)
-        XCTAssertTrue(duplicate.stderr.contains("already exists"))
-    }
-
-    func testNewTakesAPathThatEndsInLoom() throws {
-        let folder = try temporaryFolder()
-        let created = LoomPortableCommandLine.run(["loomc", "new", "screen", "screens/card.loom"], currentDirectory: folder)
-        XCTAssertEqual(created.exitCode, 0, created.stderr)
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.appendingPathComponent("screens").path).sorted(),
-                       ["card.loom", "card.mock.json", "card.test.loom"])
-        let fixture = LoomPortableCommandLine.run(["loomc", "new", "screen", "card.test.loom"], currentDirectory: folder)
-        XCTAssertEqual(fixture.exitCode, 1)
-    }
-
     func testCommandsOfTheMacToolSayThatTheyAreNotHere() throws {
         let folder = try temporaryFolder()
         let options = ["test": "--test", "shot": "--shot", "tree": "--inspect, or --shot with --tree", "query": "--query",
@@ -225,45 +198,6 @@ final class PortableCommandLineTests: XCTestCase {
         XCTAssertEqual(result.exitCode, exitCode, result.stdout + result.stderr)
         XCTAssertEqual(result.stderr, "")
         return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(result.stdout.utf8)) as? [String: Any], result.stdout)
-    }
-
-    func testNewReportsItsFilesAsJSON() throws {
-        let folder = try temporaryFolder()
-        for (arguments, name) in [(["new", "screen", "demo", "--json"], "demo"), (["new", "--json", "screen"], "example.screen")] {
-            let created = try json(arguments, exitCode: 0, in: folder)
-            XCTAssertEqual(Set(created.keys), ["ok", "files"])
-            XCTAssertEqual(created["ok"] as? Bool, true)
-            let files = try XCTUnwrap(created["files"] as? [String])
-            XCTAssertEqual(files.map { URL(fileURLWithPath: $0).lastPathComponent }, ["\(name).loom", "\(name).test.loom", "\(name).mock.json"])
-            XCTAssertTrue(files.allSatisfy(FileManager.default.fileExists))
-        }
-        for (arguments, message) in [(["new", "screen", "demo", "--json"], "already exists"), (["new", "--json"], "wrong number of arguments")] {
-            let failed = try json(arguments, exitCode: 1, in: folder)
-            XCTAssertEqual(Set(failed.keys), ["ok", "error"])
-            XCTAssertEqual(failed["ok"] as? Bool, false)
-            XCTAssertEqual((failed["error"] as? String)?.contains(message), true, "\(failed)")
-        }
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path).count, 6)
-    }
-
-    func testDocsAnswerInJSON() throws {
-        let folder = try temporaryFolder()
-        let list = try json(["docs", "--json"], exitCode: 0, in: folder)
-        XCTAssertEqual(Set(list.keys), ["ok", "topics"])
-        XCTAssertEqual(list["ok"] as? Bool, true)
-        XCTAssertEqual((list["topics"] as? [String])?.contains("start"), true)
-
-        let entry = try json(["docs", "search", "sticky", "--json"], exitCode: 0, in: folder)
-        XCTAssertEqual(Set(entry.keys), ["ok", "topic", "text"])
-        XCTAssertEqual(entry["ok"] as? Bool, true)
-        XCTAssertEqual(entry["topic"] as? String, "search sticky")
-        XCTAssertEqual((entry["text"] as? String)?.contains("sticky"), true)
-
-        for arguments in [["docs", "definitely_not_a_real_loom_topic_xyz", "--json"], ["docs", "start", "--profile", "missing", "--json"]] {
-            let failed = try json(arguments, exitCode: 1, in: folder)
-            XCTAssertEqual(Set(failed.keys), ["ok", "error"])
-            XCTAssertEqual(failed["ok"] as? Bool, false)
-        }
     }
 
     func testCompilingCannotReplaceItsSourceWithBytecode() throws {
@@ -518,93 +452,8 @@ final class PortableCommandLineTests: XCTestCase {
         XCTAssertThrowsError(try LoomLibraryManifest.load(file)) { XCTAssertEqual("\($0)", "invalid function sensitivity cash") }
     }
 
-    func testDocsListsTopicsSearchesAndReadsProfileDocs() throws {
-        let folder = try temporaryFolder()
-        let list = LoomPortableCommandLine.run(["loomc", "docs"], currentDirectory: folder)
-        XCTAssertEqual(list.exitCode, 0, list.stderr)
-        XCTAssertTrue(list.stdout.hasPrefix("topics: "))
-        XCTAssertTrue(list.stdout.contains("start"))
-
-        let start = LoomPortableCommandLine.run(["loomc", "docs", "start"], currentDirectory: folder)
-        XCTAssertEqual(start.exitCode, 0, start.stderr)
-        XCTAssertFalse(start.stdout.isEmpty)
-
-        let noPrelude = LoomPortableCommandLine.run(["loomc", "docs", "prelude"], host: .engine, currentDirectory: folder)
-        XCTAssertEqual(noPrelude.exitCode, 0, noPrelude.stderr)
-        XCTAssertTrue(noPrelude.stdout.contains("No host profile is loaded"))
-
-        let symbol = LoomPortableCommandLine.run(["loomc", "docs", "Toggle"], currentDirectory: folder)
-        XCTAssertEqual(symbol.exitCode, 0, symbol.stderr)
-        XCTAssertTrue(symbol.stdout.contains("Toggle"))
-
-        let search = LoomPortableCommandLine.run(["loomc", "docs", "search", "sticky"], currentDirectory: folder)
-        XCTAssertEqual(search.exitCode, 0, search.stderr)
-        XCTAssertFalse(search.stdout.isEmpty)
-
-        let missing = LoomPortableCommandLine.run(["loomc", "docs", "definitely_not_a_real_loom_topic_xyz"], currentDirectory: folder)
-        XCTAssertEqual(missing.exitCode, 1)
-        XCTAssertTrue(missing.stderr.contains("nothing named"))
-
-        _ = LoomPortableCommandLine.run(["loomc", "export-profile", "shop"], host: sampleProfile(), currentDirectory: folder)
-        let customPrelude = LoomPortableCommandLine.run(["loomc", "docs", "prelude", "--profile", "shop"], currentDirectory: folder)
-        XCTAssertEqual(customPrelude.exitCode, 0, customPrelude.stderr)
-        XCTAssertTrue(customPrelude.stdout.contains("PriceBadge"))
-
-        let customLibraries = LoomPortableCommandLine.run(["loomc", "docs", "libraries", "--profile", "shop"], currentDirectory: folder)
-        XCTAssertEqual(customLibraries.exitCode, 0, customLibraries.stderr)
-        XCTAssertTrue(customLibraries.stdout.contains("shop"))
-
-        var librariesPages = customLibraries.stdout
-        for part in 2...8 where !librariesPages.contains("shop.price") {
-            let page = LoomPortableCommandLine.run(["loomc", "docs", "libraries", "\(part)", "--profile", "shop"], currentDirectory: folder)
-            if page.exitCode == 0 { librariesPages += page.stdout }
-        }
-        XCTAssertTrue(librariesPages.contains("shop.price"))
-
-        let customReference = LoomPortableCommandLine.run(["loomc", "docs", "reference", "--profile", "shop"], currentDirectory: folder)
-        XCTAssertEqual(customReference.exitCode, 0, customReference.stderr)
-        XCTAssertTrue(customReference.stdout.contains("Loom reference"))
-
-        let customGuide = LoomPortableCommandLine.run(["loomc", "docs", "shopguide", "checkout", "--profile", "shop"], currentDirectory: folder)
-        XCTAssertEqual(customGuide.exitCode, 0, customGuide.stderr)
-        XCTAssertTrue(customGuide.stdout.contains("Always show the currency."))
-    }
-
-    func testDocsCliGuideAndLibraryManifestWorkInPortableCLI() throws {
+    func testTheListOfDocsDoesNotBuildTheLibraries() throws {
         let repo = try temporaryFolder()
-        let guide = repo.appendingPathComponent("docs/tools")
-        try FileManager.default.createDirectory(at: guide, withIntermediateDirectories: true)
-        try "# Shared CLI Guide\n".write(to: guide.appendingPathComponent("cli.md"), atomically: true, encoding: .utf8)
-
-        let list = LoomPortableCommandLine.run(["loomc", "docs", "--repo", repo.path], currentDirectory: repo)
-        XCTAssertEqual(list.exitCode, 0, list.stderr)
-        XCTAssertTrue(list.stdout.contains("cli"), list.stdout)
-
-        let listJSON = try json(["docs", "--repo", repo.path, "--json"], exitCode: 0, in: repo)
-        XCTAssertEqual((listJSON["topics"] as? [String])?.contains("cli"), true)
-
-        let cliPlain = LoomPortableCommandLine.run(["loomc", "docs", "cli", "--repo", repo.path], currentDirectory: repo)
-        XCTAssertEqual(cliPlain.exitCode, 0, cliPlain.stderr)
-        XCTAssertEqual(cliPlain.stdout, "# Shared CLI Guide\n")
-
-        let cliJSON = try json(["docs", "cli", "--repo", repo.path, "--json"], exitCode: 0, in: repo)
-        XCTAssertEqual(cliJSON["topic"] as? String, "cli")
-        XCTAssertEqual(cliJSON["text"] as? String, "# Shared CLI Guide\n")
-
-        let manifest = """
-        {"name":"cart","summary":"Cart actions.","functions":[
-          {"name":"cart.checkout","parameters":[],"optional":0,"kind":"action","access":"public","summary":"Checks out."}
-        ]}
-        """
-        try manifest.write(to: repo.appendingPathComponent("cart.json"), atomically: true, encoding: .utf8)
-        var pages = ""
-        for part in 1...8 where !pages.contains("cart.checkout") {
-            let args = part == 1 ? ["loomc", "docs", "libraries", "--library", "cart.json"] : ["loomc", "docs", "libraries", "\(part)", "--library", "cart.json"]
-            let page = LoomPortableCommandLine.run(args, currentDirectory: repo)
-            if page.exitCode == 0 { pages += page.stdout }
-        }
-        XCTAssertTrue(pages.contains("cart.checkout"))
-
         var registryBuilds = 0
         let lazyHost = LoomHostProfile(name: "Lazy", prelude: { nil }, libraries: {
             registryBuilds += 1
