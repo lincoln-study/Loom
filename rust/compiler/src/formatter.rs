@@ -1,3 +1,4 @@
+use crate::parser::MAX_DEPTH;
 use crate::{Lexer, TokenKind};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -163,6 +164,9 @@ pub fn format(source: &str, indent: &str, tracked_line: usize) -> (String, usize
             }
             previous = current;
         }
+        if stack.len() > MAX_DEPTH {
+            return (source.to_owned(), tracked_line);
+        }
         offset = end + ending.len();
     }
     output.truncate(keep);
@@ -250,6 +254,31 @@ mod tests {
         let source = "VStack {\n² Text(\n\"x\")\n}";
         assert_eq!(format(source, " ", 3).0, "VStack {\n ² Text(\n  \"x\")\n}");
         assert!(Lexer::new(source, 0, 1).tokens().is_err());
+    }
+
+    #[test]
+    fn a_source_nested_deeper_than_any_page_is_left_as_it_was() {
+        let source = "{\n".repeat(5_000);
+        let (text, line) = format(&source, "    ", 7);
+        assert!(text == source, "{} bytes became {}", source.len(), text.len());
+        assert_eq!(line, 7);
+    }
+
+    #[test]
+    fn the_deepest_page_the_parser_accepts_is_still_indented() {
+        for (head, open, inside, close, tail) in [
+            ("", "VStack {\n", "Text(\"a\")\n", "}\n", ""),
+            ("state on = true\n", "if on {\n", "Text(\"a\")\n", "}\n", ""),
+            ("state on = true\non go() {\n", "if on {\n", "on = false\n", "}\n", "}\nText(\"a\")\n"),
+            ("state a = 0\non go() {\n", "for i in [1] {\n", "a = i\n", "}\n", "}\nText(\"a\")\n"),
+            ("let a = ", "(\n", "1\n", ")\n", "Text(\"a\")\n"),
+            ("let a = ", "[\"a\":\n[\n", "1\n", "]\n]\n", "Text(\"a\")\n"),
+            ("let a = ", "max(1,\n(\n", "1\n", ")\n)\n", "Text(\"a\")\n"),
+        ] {
+            let page = |depth: usize| format!("{head}{}{inside}{}{tail}", open.repeat(depth), close.repeat(depth));
+            let deepest = (1..=MAX_DEPTH + 1).take_while(|&depth| crate::parse(&page(depth)).is_ok()).last().unwrap();
+            assert!(deepest > 30 && format(&page(deepest), " ", 1).0 != page(deepest), "{open:?} {deepest}");
+        }
     }
 
     #[test]
