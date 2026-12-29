@@ -338,7 +338,7 @@ final class CardTests: DocumentsCase {
                     Rect().fill(.text).frame(width: 40, height: 40).onTap { emit("open", "popover") }.id("anchor")
                 }
             }
-        }.hidden(visibility == "hidden")
+        }.hidden(visibility == "hidden").busy(false)
         """)
         try write("popover", """
         meta presentation = "popover"
