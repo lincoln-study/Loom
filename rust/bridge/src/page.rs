@@ -19,7 +19,11 @@ mod text_hit;
 #[cfg(test)]
 mod disabled_tests;
 #[cfg(test)]
+mod stage;
+#[cfg(test)]
 mod state_tests;
+#[cfg(test)]
+mod look;
 #[cfg(test)]
 mod sticky_neighbour;
 pub(crate) mod host;
@@ -3222,6 +3226,10 @@ pub(crate) mod motion_tests {
     use super::*;
 
     pub(crate) fn test_document(source: &str) -> Vec<u8> {
+        compiled(source).encoded().unwrap()
+    }
+
+    pub(crate) fn compiled(source: &str) -> loom_compiler::Document {
         use loom_compiler::{Options, libraries::Libraries};
         loom_compiler::compile(
             source,
@@ -3234,7 +3242,7 @@ pub(crate) mod motion_tests {
                 lints: false,
                 pixels: false,
             },
-        ).unwrap().document.encoded().unwrap()
+        ).unwrap().document
     }
 
     pub(crate) fn test_page(source: &str) -> u64 {
@@ -4110,6 +4118,8 @@ VStack(spacing: 0) {
 
 #[cfg(test)]
 mod pin_tests;
+#[cfg(test)]
+mod animated_updates;
 
 #[cfg(test)]
 mod first_list_change;

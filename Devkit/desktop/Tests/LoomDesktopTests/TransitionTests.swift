@@ -935,26 +935,4 @@ final class TransitionTests: ScreenTestCase {
         XCTAssertNil(stage.wake)
     }
 
-    func testAClickGoesThroughALeavingView() throws {
-        for exit in ["fade/1/linear", "slideRight/1/linear"] {
-            let screen = try Screen(document: LoomCompiler.compile("""
-            state on = true
-            ZStack {
-                Rect().frame(width: 200, height: 100).onTap { emit("under") }
-                if on { Rect().frame(width: 200, height: 100).onTap { emit("over") }.transition("|\(exit)") }
-            }
-            """), title: "", size: CGSize(width: 200, height: 100), state: [:])
-            var events: [String] = []
-            screen.hear { name, _ in events.append(name) }
-            screen.clock.uptime = { 0 }
-            func click(_ time: Double) {
-                screen.frame(CGSize(width: 200, height: 100), scale: 1, time: time)
-                screen.click(CGPoint(x: 100, y: 50))
-            }
-            click(0)
-            screen.change(0) { $0.set("on", .bool(false)) }
-            click(1)
-            XCTAssertEqual(events, ["over", "under"], exit)
-        }
-    }
 }
