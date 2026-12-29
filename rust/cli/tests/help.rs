@@ -24,6 +24,9 @@ fn help_matches_the_swift_command_line() {
             assert_eq!(output.status.code(), Some(0), "{name}, json={json}");
             assert!(output.stderr.is_empty());
             assert_eq!(output.stdout, expected.as_bytes(), "{name}, json={json}");
+            for command in ["check", "graph", "diff", "find", "ast"] {
+                assert!(expected.contains(&format!("loomc {command} ")), "{command}");
+            }
         }
     }
 }
