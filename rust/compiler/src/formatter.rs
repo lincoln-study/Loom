@@ -1,4 +1,7 @@
+use crate::parser::MAX_DEPTH;
 use crate::{Lexer, TokenKind};
+
+const MOST_BRACKETS: usize = 4 * MAX_DEPTH;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Kind {
@@ -163,6 +166,9 @@ pub fn format(source: &str, indent: &str, tracked_line: usize) -> (String, usize
             }
             previous = current;
         }
+        if stack.len() > MOST_BRACKETS {
+            return (source.to_owned(), tracked_line);
+        }
         offset = end + ending.len();
     }
     output.truncate(keep);
@@ -250,6 +256,12 @@ mod tests {
         let source = "VStack {\n² Text(\n\"x\")\n}";
         assert_eq!(format(source, " ", 3).0, "VStack {\n ² Text(\n  \"x\")\n}");
         assert!(Lexer::new(source, 0, 1).tokens().is_err());
+    }
+
+    #[test]
+    fn a_source_nested_deeper_than_any_page_is_left_as_it_was() {
+        let source = "{\n".repeat(20_000);
+        assert_eq!(format(&source, "    ", 7), (source.clone(), 7));
     }
 
     #[test]

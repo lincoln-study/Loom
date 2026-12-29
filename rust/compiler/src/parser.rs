@@ -10,7 +10,7 @@ use crate::text::is_mark;
 
 type Result<T> = std::result::Result<T, CompileError>;
 
-const MAX_DEPTH: usize = 128;
+pub(crate) const MAX_DEPTH: usize = 128;
 const GAME_ASSETS: &[&str] = &["pixels", "tilemap", "spritesheet"];
 const PRECEDENCE: &[(&str, BinaryOp, u8)] = &[
     ("??", BinaryOp::Coalesce, 1),
