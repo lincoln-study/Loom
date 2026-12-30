@@ -20,15 +20,14 @@ LoomRevealDecision loom_reveal_turn(LoomRevealInput event, bool present, bool rt
 typedef struct { double width, button_width, spacing, edge, side; size_t count; bool destructive; double scale; } LoomSwipeConfig;
 typedef struct { uint8_t state; bool armed, rest, open, expanded; size_t count; } LoomSwipeInfo;
 typedef struct { double value, velocity, target, response, damping; } LoomSwipeSpringReading;
-typedef struct { double delta; uint8_t kind; bool consumed; } LoomPagingStep;
+typedef struct { int64_t selected, count; double offset, width; bool disabled, rtl; } LoomPagingFrame;
+typedef struct { double offset; int64_t neighbor; } LoomPagingTravel;
+typedef struct { double delta; int64_t target; uint8_t kind; bool consumed, active; } LoomPagingStep;
 LoomBridgeAnswer loom_paging_open(uint64_t id);
-LoomPagingStep loom_paging_handle(uint64_t id, uint64_t phase, uint64_t momentum, double dx, double dy, double time, bool inverted, uint8_t answer);
-bool loom_paging_active(uint64_t id);
-void loom_paging_record(uint64_t id, double now, double delta);
-double loom_paging_speed(uint64_t id, double now);
-int64_t loom_paging_release(int64_t start, int64_t selected, int64_t count, bool disabled, double offset, double width, double speed);
-double loom_paging_offset(double current, double delta, int64_t selected, int64_t count, double width);
-int64_t loom_paging_neighbor(int64_t selected, double offset);
+LoomPagingStep loom_paging_handle(uint64_t id, uint64_t phase, uint64_t momentum, double dx, double dy, double time, bool inverted, uint8_t answer, LoomPagingFrame frame);
+int64_t loom_paging_record(uint64_t id, double now, int64_t selected, double previous, double offset);
+int64_t loom_paging_release(uint64_t id, double now, LoomPagingFrame frame);
+LoomPagingTravel loom_paging_offset(double current, double delta, int64_t selected, int64_t count, double width);
 int64_t loom_paging_target(int64_t selected, double offset, double width, double speed);
 
 LoomBridgeAnswer loom_swipe_open(uint64_t id);
