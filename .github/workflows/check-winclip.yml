@@ -1,0 +1,102 @@
+name: Check the Windows clipboard
+
+on:
+  push:
+    branches: [check-winclip]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  tests:
+    name: Clipboard tests with the clipboard of Windows (${{ matrix.app }})
+    runs-on: windows-2022
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [the app before 8364, the app now]
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      LOOM_CLIPBOARD_SMOKE: 1
+    steps:
+      - run: git config --global core.autocrlf false && git config --global core.longpaths true
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Swift 6.2.3 from swift.org
+        shell: pwsh
+        run: |
+          $file = Join-Path $env:RUNNER_TEMP "swift.exe"
+          curl.exe -fsSL --retry 3 -o $file "https://download.swift.org/swift-6.2.3-release/windows10/swift-6.2.3-RELEASE/swift-6.2.3-RELEASE-windows10.exe"
+          $install = Start-Process -FilePath $file -ArgumentList "-q" -Wait -PassThru
+          "installer exit $($install.ExitCode)"
+          foreach ($level in "Machine", "User") {
+            [Environment]::GetEnvironmentVariable("Path", $level) -split ";" | Where-Object { $_ -match "Swift" } | ForEach-Object { $_; $_ | Out-File $env:GITHUB_PATH -Append }
+            $sdk = [Environment]::GetEnvironmentVariable("SDKROOT", $level)
+            if ($sdk) { "SDKROOT=$sdk"; "SDKROOT=$sdk" | Out-File $env:GITHUB_ENV -Append }
+          }
+      - name: Services of the app
+        run: |
+          swift --version
+          rustup toolchain install 1.100.0 --profile minimal
+          rustup default 1.100.0
+          test -f /c/Windows/System32/winbio.dll || powershell -NoProfile -Command 'Install-WindowsFeature Biometric-Framework | Format-List'
+          at=refs/heads/loom
+          test "${{ matrix.app }}" = "the app now" || at=264de9973c70310f7d21d38c141c2485e5ad188e
+          git init -q ../telegram
+          cd ../telegram
+          git remote add origin https://github.com/TelegramMessenger/telegram-macos
+          git sparse-checkout set packages/PlatformServices packages/PlatformIsolation packages/TelegramRust packages/BoundedInflate packages/ChatExportUI rust
+          git fetch -q --depth 1 --filter=blob:none origin $at
+          git checkout -q FETCH_HEAD
+          git log --oneline -1 | cat
+          echo "LOOM_PLATFORM_SERVICES=$(cygpath -m "$PWD/packages/PlatformServices")" | tee -a "$GITHUB_ENV"
+      - name: One Rust library with the window and the crates of the app, like in its own build
+        run: |
+          mkdir -p ../library ../app/packages
+          cp -r ../telegram/rust ../app/
+          cp -r ../telegram/packages/ChatExportUI ../app/packages/
+          powershell -NoProfile -Command "New-Item -ItemType Junction -Path '$(cygpath -w "$PWD/../app/packages/Loom")' -Target '$(cygpath -w "$PWD")' | Out-Null"
+          cp Devkit/gpui/Cargo.lock ../app/rust/window/Cargo.lock
+          window=$(cd ../app/rust/window && pwd -W)
+          (cd Devkit/gpui && cargo rustc --lib --manifest-path "$window/Cargo.toml" --target-dir "$window/target" 2>&1 | grep -vE "^ *(Compiling|Downloaded|Adding) " | tail -20)
+          find ../app/rust/window/target/debug -maxdepth 1 -type f
+          cp ../app/rust/window/target/debug/loom_gpui.dll ../library/
+          cp ../app/rust/window/target/debug/loom_gpui.dll.lib ../library/loom_gpui.lib
+          cp ../library/loom_gpui.lib ../library/loom_bridge.lib
+          ls -la ../library
+          echo "LOOM_HOST_LIBRARY=$(cygpath -m "$PWD/../library")" | tee -a "$GITHUB_ENV"
+          echo "LOOM_RUST_LIBRARY=$(cygpath -m "$PWD/../library")" | tee -a "$GITHUB_ENV"
+      - name: Only the clipboard stays in the package, for the time it takes
+        run: |
+          if test "${{ matrix.app }}" = "the app now"; then
+            sed -i 's/^        func communicationsEndpoint(_ flow: WindowsAudioFlow) -> String? { nil }$/        func endpointsForCalls(_ flow: WindowsAudioFlow) -> (endpoints: [WindowsAudioEndpoint], preferredID: String?) { (audioEndpoints(flow), nil) }/' Devkit/desktop/Tests/WindowsClipboardTests/MovieWriterTests.swift
+            git diff | cat
+          fi
+          printf '%s\n' 'package.products = []' 'package.targets.removeAll { !["WindowsClipboard", "WindowsClipboardTests", "HostInput"].contains($0.name) }' >> Devkit/desktop/Package.swift
+          git diff --stat
+      - name: Tests of the clipboard, with the one of Windows too
+        run: |
+          Devkit/desktop/windows/test.sh --filter 'WindowsClipboardTests\.(InteropTests|PlatformTests)' > tests.txt 2>&1 || failed=1
+          grep -E "error:|Test Case.*(passed|failed|skipped)|cycles" tests.txt | tr -d '\r' | cut -c1-240 | sort -u | head -80 || true
+          grep -E "Executed [0-9]+ tests" tests.txt | tail -1
+          test -z "$failed" || grep -vE "warning|note:|^ *[0-9]* *\\|" tests.txt | tail -60 | cut -c1-400
+          test -z "$failed"
+      - name: Tests of the movie writer, which has the changed camera source
+        run: |
+          timeout 300 Devkit/desktop/windows/test.sh --skip-build --filter 'WindowsClipboardTests\.MovieWriterTests' > movie.txt 2>&1 || echo "exit $?"
+          grep -E "error:|Test Case.*(passed|failed|skipped)" movie.txt | tr -d '\r' | cut -c1-240 | sort -u | head -40 || true
+          grep -E "Executed [0-9]+ tests" movie.txt | tail -1 || true
+          tail -3 movie.txt
+      - name: Everything else in the same target
+        run: |
+          timeout 600 Devkit/desktop/windows/test.sh --skip-build --filter WindowsClipboardTests > all.txt 2>&1 || echo "exit $?"
+          grep -E "error:|failed|skipped" all.txt | tr -d '\r' | cut -c1-240 | sort -u | head -60 || true
+          grep -E "Executed [0-9]+ tests" all.txt | tail -1 || true
+          tail -3 all.txt
