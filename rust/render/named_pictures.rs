@@ -862,7 +862,8 @@ impl NamedPictures {
     }
 
     pub(crate) fn texture(&mut self, name: &str, [width, height]: [f64; 2], scale: f64, accent: u32) -> Option<(u32, u32)> {
-        let hosted = Some(self.slot(name, "fill", width, height, scale, 0., 0)).filter(|image| image.id != 0);
+        let is_whole = [width, height] == loom_render::scene_pictures::NamedTexture::WHOLE;
+        let hosted = (!is_whole).then(|| self.slot(name, "fill", width, height, scale, 0., 0)).filter(|image| image.id != 0);
         let mut image = hosted.or_else(|| self.plain(name));
         if image.is_none() {
             if self.stands_in.is_some() {

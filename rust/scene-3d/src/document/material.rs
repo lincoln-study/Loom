@@ -1,11 +1,42 @@
 use super::*;
 use loom_raster_3d::{MaterialPoint, MaterialShader};
-use loom_shader_program::{Input, Kind, Machine};
+use loom_runtime::display::{ShaderTexture, TextureFilter, TextureSource, shader_textures};
+use loom_shader_program::{Detail, Image, Input, Kind, Machine};
+use shaders::pictures::{FillPicture, sample};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 impl DocumentScene {
     pub fn packed_color(values: Values<'_>, value: Value, fallback: u32) -> u32 {
         Record::new(values, Value::Null).packed(Some(value), fallback, fallback)
+    }
+
+    pub fn load_pictures(&mut self, mut load: impl FnMut(&ShaderTexture) -> Option<FillPicture>) -> bool {
+        let Driver { scene, materials, picture, .. } = &mut self.driver;
+        let is_drawn = !picture.scene.view.ascii && !picture.scene.view.linear;
+        let snapshot = scene.snapshot();
+        let mut loaded: Vec<(TextureSource, bool, Option<FillPicture>)> = Vec::new();
+        let mut has_changed = false;
+        for (&key, program) in materials {
+            let node = snapshot.authored(key).and_then(|id| snapshot.get(id));
+            let is_shown = is_drawn && node.is_some_and(|node| node.shown);
+            let pictures = program.inputs.textures.each_ref().map(|texture| {
+                let is_named = |texture: &&ShaderTexture| !matches!(texture.source, TextureSource::Numbers { .. });
+                let texture = texture.as_ref().filter(|_| is_shown).filter(is_named)?;
+                let is_reduced = texture.filter == TextureFilter::Trilinear;
+                let is_same = |(source, reduced, _): &&(TextureSource, bool, _)| *source == texture.source && *reduced == is_reduced;
+                if let Some((.., picture)) = loaded.iter().find(is_same) {
+                    return picture.clone();
+                }
+                let picture = load(texture);
+                loaded.push((texture.source.clone(), is_reduced, picture.clone()));
+                picture
+            });
+            if program.inputs.pictures != pictures {
+                Arc::make_mut(&mut program.inputs).pictures = pictures;
+                has_changed = true;
+            }
+        }
+        has_changed
     }
 }
 
@@ -40,12 +71,31 @@ impl<const N: usize> Machines<N> {
     }
 }
 
+#[derive(Clone, Default)]
+struct Inputs {
+    textures: [Option<ShaderTexture>; 2],
+    pictures: [Option<FillPicture>; 2],
+}
+
+impl Inputs {
+    fn sample(&self, image: Image, uv: [f32; 2], detail: Detail) -> V4 {
+        let slot = match image {
+            Image::Input0 => 0,
+            Image::Input1 => 1,
+            _ => return [0.; 4],
+        };
+        let level = if let Detail::Level(level) = detail { level } else { 0. };
+        sample(self.textures[slot].as_ref(), self.pictures[slot].as_ref(), uv, Detail::Level(level))
+    }
+}
+
 pub(crate) struct MaterialProgram {
     executor: Arc<Executor>,
     args: [V4; 8],
+    inputs: Arc<Inputs>,
 }
 impl MaterialProgram {
-    pub(super) fn read(r: Record<'_>, programs: &mut shaders::Programs) -> Option<Self> {
+    pub(super) fn read(r: Record<'_>, programs: &mut shaders::Programs, trust: Trust) -> Option<Self> {
         let name = r.text("_0").or_else(|| r.text("name"))?;
         let executor = if let Some(executor) = programs.materials.get(name) {
             executor.clone()
@@ -60,9 +110,12 @@ impl MaterialProgram {
             programs.materials.insert(name.to_owned(), executor.clone());
             executor
         };
+        let textures = r.get("textures").filter(|_| trust == Trust::App);
+        let textures = textures.and_then(|list| shader_textures(r.values, list).ok()).unwrap_or_default();
         Some(Self {
             executor,
             args: shaders::arguments(r),
+            inputs: Arc::new(Inputs { textures, ..Inputs::default() }),
         })
     }
     pub(crate) fn reads_time(&self) -> bool {
@@ -94,6 +147,7 @@ impl MaterialProgram {
             time: (time % 3600.) as f32,
             viewport: viewport.map(|v| v as f32),
             args: self.args,
+            inputs: self.inputs.clone(),
             model,
             scale: (viewport[0] as f32 / size[0].max(1.)).min(viewport[1] as f32 / size[1].max(1.)),
             eye,
@@ -119,6 +173,7 @@ struct BoundMaterial {
     viewport: [f32; 2],
     time: f32,
     args: [V4; 8],
+    inputs: Arc<Inputs>,
     model: Matrix,
     scale: f32,
     eye: V,
@@ -170,7 +225,7 @@ impl BoundMaterial {
             Input::SurfaceLocalView,
             &lanes(&points, |p| unit(sub(self.local_eye, p.local))),
         );
-        machine.run(u32::MAX)
+        machine.run_with(u32::MAX, &mut |image, uv, detail| self.inputs.sample(image, uv, detail))
     }
 }
 fn lanes<const N: usize, const M: usize>(
@@ -240,6 +295,7 @@ fn bound(source: &str, name: &str) -> BoundMaterial {
         viewport: [640., 400.],
         time: 3.5,
         args: [[0.9, 0.5, 0.2, 1.]; 8],
+        inputs: Arc::default(),
         model: loom_raster_3d::IDENTITY,
         scale: 2.,
         eye: [0., 3., 9.],

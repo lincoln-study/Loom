@@ -42,6 +42,19 @@ pub struct NamedTexture<'a> {
     pub asset: Option<[f64; 2]>,
 }
 
+impl<'a> NamedTexture<'a> {
+    pub const WHOLE: [f64; 2] = [0.; 2];
+
+    fn new(texture: &'a ShaderTexture, consumer: u32, size: [f64; 2]) -> Option<Self> {
+        let (id, asset) = match &texture.source {
+            TextureSource::Element(id) => (id, None),
+            TextureSource::Asset(name) => (name, Some(size)),
+            TextureSource::Numbers { .. } => return None,
+        };
+        Some(Self { consumer, id, is_reduced: texture.filter == TextureFilter::Trilinear, asset })
+    }
+}
+
 #[derive(Default)]
 pub struct ShownTexture {
     pub picture: Option<FillPicture>,
@@ -486,18 +499,13 @@ impl ScenePictures {
                     let mut pictures = FillPictures::default();
                     let mut shows_element = false;
                     for (shown, texture) in pictures.shown.iter_mut().zip(&program.textures) {
-                        let Some(ShaderTexture { source, filter, .. }) = texture else { continue };
-                        let (id, asset) = match source {
-                            TextureSource::Element(id) => (id, None),
-                            TextureSource::Asset(name) => (name, Some(FillPicture::asked(size, magnitude))),
-                            TextureSource::Numbers { .. } => continue,
-                        };
-                        let is_reduced = *filter == TextureFilter::Trilinear;
-                        if let Some(found) = named_texture(NamedTexture { consumer: cmd.element, id, is_reduced, asset })? {
+                        let whole = FillPicture::asked(size, magnitude);
+                        let Some(asked) = texture.as_ref().and_then(|v| NamedTexture::new(v, cmd.element, whole)) else { continue };
+                        if let Some(found) = named_texture(asked)? {
                             *shown = found.picture;
                             pictures.is_moving |= found.is_moving;
                             self.awaits |= found.is_awaited;
-                            shows_element |= asset.is_none();
+                            shows_element |= asked.asset.is_none();
                         }
                     }
                     if shows_element && self.fills.changes(element, program, size, magnitude, &pictures) {
@@ -673,7 +681,21 @@ impl ScenePictures {
                         has_other_sprites = true;
                     }
                 }
-                let independent = index >= composed_until && panels.is_empty() && state.sprites.is_empty() && state.models == 0 && world.fixed.is_none() && !world.host_ticks;
+                let (mut reads_pictures, mut failure) = (false, None);
+                has_other_sprites |= world.document.load_pictures(|texture| {
+                    let asked = NamedTexture::new(texture, cmd.element, NamedTexture::WHOLE)?;
+                    reads_pictures = true;
+                    let found = named_texture(asked).unwrap_or_else(|error| {
+                        failure = Some(error);
+                        None
+                    })?;
+                    self.awaits |= found.is_awaited;
+                    found.picture
+                });
+                if let Some(error) = failure {
+                    return Err(error);
+                }
+                let independent = index >= composed_until && panels.is_empty() && !reads_pictures && state.sprites.is_empty() && state.models == 0 && world.fixed.is_none() && !world.host_ticks;
                 if !panels.is_empty() {
                     let mut pictures = Vec::with_capacity(panels.len());
                     for (id, element, scale) in panels {
@@ -728,7 +750,7 @@ impl ScenePictures {
                     }
                     return Ok(());
                 }
-                let refine = is_same && state.raster.refining() && !drawn.picture.view.ascii;
+                let refine = is_same && !has_other_sprites && state.raster.refining() && !drawn.picture.view.ascii;
                 let time = drawn.picture.detail.time;
                 let kept = state.drawn.as_ref().filter(|old| {
                     is_same

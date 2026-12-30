@@ -1033,6 +1033,11 @@ fn read_textures(
     Ok((out, atlas, partial))
 }
 
+pub fn shader_textures(values: Values<'_>, value: Value) -> Result<[Option<ShaderTexture>; 2]> {
+    let (textures, _, is_partial) = read_textures(values, value, true)?;
+    Ok(if is_partial { [None, None] } else { textures })
+}
+
 fn mosaic_values(values: Values<'_>, value: Value, trusted: bool) -> Result<Option<(Arc<[f32]>, u32)>> {
     if !trusted {
         return Ok(None);
