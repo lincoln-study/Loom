@@ -1,0 +1,163 @@
+name: Code editor minimap on the Mac
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CHANGE: e3340442a48571ffec27e2cfa4a97f19c0b9dffc
+
+jobs:
+  shots:
+    name: ${{ matrix.side }}
+    runs-on: macos-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [base, change]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 20
+      - name: Take the ${{ matrix.side }}
+        run: |
+          git cat-file -e "$CHANGE^{commit}" || git fetch --depth 20 origin "$CHANGE"
+          if [ "${{ matrix.side }}" = base ]; then git checkout --detach "$CHANGE~1"; else git checkout --detach "$CHANGE"; fi
+          git log --oneline -1
+      - name: Select Xcode 26.2
+        run: |
+          sudo xcode-select --switch /Applications/Xcode_26.2.app
+          xcrun -f metal || xcodebuild -downloadComponent MetalToolchain
+          swift --version
+          rustup update stable --no-self-update || true
+          rustc --version
+      - name: Keep the tests of the minimap and add the pictures
+        run: |
+          python3 - <<'PY'
+          import os
+          path = 'Package.swift'
+          lines = open(path).read().split('\n')
+          keep = [l for l in lines if not (l.strip().startswith('.testTarget(name: "') and '"LoomUITests"' not in l)]
+          print('test targets taken out:', len(lines) - len(keep))
+          open(path, 'w').write('\n'.join(keep))
+          folder = 'Tests/LoomUITests'
+          for name in os.listdir(folder):
+              if name.endswith('.swift') and name not in ('EditorMinimapTests.swift', 'EditorDiagnosticRangesTests.swift'):
+                  os.remove(os.path.join(folder, name))
+          PY
+          cat > Tests/LoomUITests/MinimapPictures.swift <<'SWIFT'
+          import AppKit
+          @testable import LoomTools
+          import XCTest
+
+          final class MinimapPictures: XCTestCase {
+              private func sum(_ data: Data) -> String {
+                  var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+                  for byte in data { hash = (hash ^ UInt64(byte)) &* 0x100_0000_01b3 }
+                  return String(hash, radix: 16)
+              }
+
+              func testPictures() throws {
+                  _ = NSApplication.shared
+                  let folder = URL(fileURLWithPath: try XCTUnwrap(ProcessInfo.processInfo.environment["PICTURES"]), isDirectory: true)
+                  try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                  let short = "import ui\nstate total = 1\n\ncomponent Card(title) {\n    VStack(spacing: 4) {\n\t\tText(\"\\(title) \u{1F469}\u{1F3FD}\u{200D}\u{1F4BB} e\u{301}\")\n        // a note\n        total(1)\n    }\n}\n"
+                  let texts = [("empty", ""), ("one", "Text(\"a\")"), ("short", short), ("windows", short.replacingOccurrences(of: "\n", with: "\r\n")),
+                               ("long", String(repeating: short, count: 60)), ("longer", String(repeating: short, count: 300))]
+                  let marks = [(-1, true), (0, true), (1, true), (3, false), (9, true), (400, false), (2600, true)].map {
+                      CodeDiagnosticMark(line: $0.0, column: 1, range: NSRange(location: 0, length: 0), message: "", isError: $0.1, hasQuickFix: false)
+                  }
+                  var lines = ["width \(CodeMinimapView.defaultWidth)"]
+                  for (name, text) in texts {
+                      for size in [NSSize(width: 68, height: 460), NSSize(width: 68, height: 90), NSSize(width: 121, height: 300), NSSize(width: 12, height: 900)] {
+                          for dark in [false, true] {
+                              let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 900), styleMask: .borderless, backing: .buffered, defer: true)
+                              window.isReleasedWhenClosed = false
+                              let root = try XCTUnwrap(window.contentView)
+                              let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 500, height: size.height))
+                              let code = LoomCodeTextView(frame: NSRect(x: 0, y: 0, width: 500, height: size.height))
+                              scroll.documentView = code
+                              code.string = text
+                              code.isVerticallyResizable = false
+                              let height = max(size.height, CGFloat(text.split(separator: "\n", omittingEmptySubsequences: false).count) * 19 + 16)
+                              code.setFrameSize(NSSize(width: 480, height: height))
+                              let minimap = CodeMinimapView(frame: NSRect(origin: NSPoint(x: 520, y: 0), size: size))
+                              minimap.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+                              minimap.textView = code
+                              root.addSubview(scroll)
+                              root.addSubview(minimap)
+                              for shown in [0, marks.count] {
+                                  minimap.diagnostics = Array(marks.prefix(shown))
+                                  for part in [0, 0.37, 1] as [CGFloat] {
+                                      minimap.scrollView = part == 0.37 && shown == 0 ? nil : scroll
+                                      code.scroll(NSPoint(x: 0, y: (height - size.height) * part))
+                                      minimap.scheduleRender(immediate: true)
+                                      let image = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width) * 2, pixelsHigh: Int(size.height) * 2, bitsPerSample: 8,
+                                                                                 samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+                                      image.size = size
+                                      NSGraphicsContext.saveGraphicsState()
+                                      NSGraphicsContext.current = try XCTUnwrap(NSGraphicsContext(bitmapImageRep: image))
+                                      minimap.draw(minimap.bounds)
+                                      NSGraphicsContext.restoreGraphicsState()
+                                      let data = Data(bytes: try XCTUnwrap(image.bitmapData), count: image.bytesPerRow * image.pixelsHigh)
+                                      let title = "\(name)-\(Int(size.width))x\(Int(size.height))-\(dark ? "dark" : "light")-\(shown)-\(Int(part * 100))"
+                                      lines.append("\(title) \(sum(data)) \(scroll.documentVisibleRect)")
+                                      if size.height == 460 || size.height == 90 {
+                                          try XCTUnwrap(image.representation(using: .png, properties: [:])).write(to: folder.appendingPathComponent(title + ".png"))
+                                      }
+                                  }
+                              }
+                              minimap.scrollView = scroll
+                              for y in [-4, 0, 5, size.height / 3, size.height - 1, size.height + 30] as [CGFloat] {
+                                  let place = minimap.convert(NSPoint(x: 6, y: y), to: nil)
+                                  let events = try [NSEvent.EventType.leftMouseDown, .leftMouseDragged, .leftMouseUp].enumerated().map { index, kind in
+                                      try XCTUnwrap(NSEvent.mouseEvent(with: kind, location: NSPoint(x: place.x, y: place.y - CGFloat(index) * 7), modifierFlags: [], timestamp: 0,
+                                                                       windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+                                  }
+                                  minimap.mouseDown(with: events[0])
+                                  let down = scroll.documentVisibleRect
+                                  minimap.mouseDragged(with: events[1])
+                                  let dragged = scroll.documentVisibleRect
+                                  minimap.mouseUp(with: events[2])
+                                  lines.append("\(name)-\(Int(size.width))x\(Int(size.height))-\(dark ? "dark" : "light") press \(y) \(down) \(dragged)")
+                              }
+                          }
+                      }
+                  }
+                  try (lines.joined(separator: "\n") + "\n").write(to: folder.appendingPathComponent("pictures.txt"), atomically: true, encoding: .utf8)
+                  print("pictures", lines.count, "different", Set(lines.map { $0.split(separator: " ").dropFirst().first ?? "" }).count)
+              }
+          }
+          SWIFT
+      - name: Build the Rust library
+        run: bash Scripts/build-rust.sh
+      - name: Build and test
+        env:
+          PICTURES: ${{ github.workspace }}/pictures
+        run: swift test --filter 'LoomUITests' -Xswiftc -Xfrontend -Xswiftc -disable-round-trip-debug-types
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ${{ matrix.side }}
+          path: pictures
+
+  compare:
+    needs: shots
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: pictures
+      - name: The pictures and the scroll positions are the same
+        run: |
+          wc -l pictures/base/pictures.txt pictures/change/pictures.txt
+          ls pictures/base | wc -l
+          head -3 pictures/change/pictures.txt
+          cut -d' ' -f2 pictures/change/pictures.txt | sort -u | wc -l
+          diff pictures/base/pictures.txt pictures/change/pictures.txt
+          diff -r pictures/base pictures/change
+          echo same
