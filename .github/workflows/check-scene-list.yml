@@ -1,0 +1,85 @@
+name: The 3D scene on the Mac
+
+on:
+  push:
+    branches: ["check-*"]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  full:
+    name: Card against processor and scene tests
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 100
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 4
+          persist-credentials: false
+      - name: Tools
+        run: |
+          sw_vers
+          ls -d /Applications/Xcode*.app
+          xcode=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1 || true)
+          test -z "$xcode" || sudo xcode-select -s "$xcode"
+          xcrun -f metal || xcodebuild -downloadComponent MetalToolchain
+          swift --version
+          rustup toolchain install 1.100.0 --profile minimal
+          rustup default 1.100.0
+      - name: Only the needed tests
+        run: |
+          mkdir -p "$RUNNER_TEMP/kept"
+          cat >> Package.swift <<'SWIFT'
+
+          package.targets.removeAll { $0.type == .test && $0.name != "Loom3DTests" }
+          SWIFT
+          ls Tests/Loom3DTests Tests/Fixtures/scene3d
+      - name: Rust library
+        run: time bash Scripts/build-rust.sh 2>&1 | grep -vE "^ *(Compiling|Downloaded|Downloading|Updating) " | tail -20
+      - name: Swift package
+        run: |
+          log="$RUNNER_TEMP/build.log"
+          code=0
+          time swift build --build-tests -Xswiftc -gnone > "$log" 2>&1 || code=$?
+          grep -A4 -E "error:" "$log" | cut -c1-300 | head -120 | tee "$RUNNER_TEMP/kept/errors.txt"
+          grep -E "warning:" "$log" | grep -E "Scene" | cut -c1-300 | sort -u | head -20 || true
+          tail -5 "$log"
+          exit $code
+      - name: The tests of the scene
+        run: |
+          kept="$RUNNER_TEMP/kept"
+          bundle=$(ls -d .build/*/debug/LoomPackageTests.xctest | head -1)
+          system_profiler SPDisplaysDataType | head -30 || true
+          bad=0
+          for name in $(grep -hoE "class [A-Za-z0-9_]+ *: *XCTestCase" -r Tests/Loom3DTests | sed -E 's/class ([A-Za-z0-9_]+).*/\1/' | sort -u); do
+            target=Loom3DTests
+            code=0
+            perl -e 'alarm 600; exec @ARGV' xcrun xctest -XCTest "$target.$name" "$bundle" > "$kept/$name.txt" 2>&1 < /dev/null || code=$?
+            passed=$(grep -cE '^Test Case .* passed' "$kept/$name.txt" || true)
+            echo "$name: passed $passed, failed $(grep -cE '^Test Case .* failed' "$kept/$name.txt" || true), exit $code"
+            grep -E "^Test Case .* (failed|skipped)" "$kept/$name.txt" | head -20 || true
+            grep -E "mean difference|far pixels" "$kept/$name.txt" | cut -c1-240 | head -40 || true
+            grep -E "error:|Fatal" "$kept/$name.txt" | cut -c1-300 | head -12 || true
+            test "$code" = 0 && test "$passed" != 0 || bad=1
+          done > "$kept/summary.txt"
+          cat "$kept/summary.txt"
+          exit $bad
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: scene-list-${{ matrix.os }}
+          path: ${{ runner.temp }}/kept
+          if-no-files-found: ignore
