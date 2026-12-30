@@ -1,0 +1,109 @@
+name: Quote lines of the composer on the Mac
+
+on:
+  push:
+    branches: ["check-*"]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  lines:
+    name: Quote lines before and after
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - name: Sources
+        run: |
+          git init -q app && cd app
+          git remote add origin https://github.com/lincoln-study/telegram-macos.git
+          git fetch -q --depth 2 --filter=blob:none origin 2ddd3b2b9b11d6084d8fdd45c21b320c1799604b
+          mkdir -p ../before ../after
+          for side in before after; do
+            rev=FETCH_HEAD; test $side = after || rev=FETCH_HEAD^
+            git show $rev:packages/LoomAppKit/Sources/LoomAppKit/TextEditor.swift > editor.txt
+            git show $rev:packages/PlatformServices/Sources/PlatformServices/PlatformTextEditor.swift > services.txt
+            { echo "import AppKit"
+              awk '/^public (struct|protocol) PlatformTextLineRules/{p=1} /^public struct PlatformTextMenuItem/{p=0} p' services.txt
+              awk '/^final class RuledTextContainer/{p=1} /^public final class MacTextEditor/{p=0} p' editor.txt
+            } > ../$side/taken.swift
+            wc -l ../$side/taken.swift
+          done
+      - name: Stand-ins and the texts
+        run: |
+          cat > shared.swift <<'SWIFT'
+          import AppKit
+          public struct PlatformColor { let nsColor: NSColor }
+          extension CGRect { var normalized: CGRect { standardized } }
+          extension NSTextContainer { var lineFragments: [(frame: CGRect, text: String)] { [] } }
+          protocol EditorHost: AnyObject { func editorLayoutInvalidated(); func editorLayoutCompleted() }
+          final class MacTextEditor { weak var host: EditorHost? }
+          final class Quote: NSObject {}
+          let quoteKey = NSAttributedString.Key("quote")
+          let rooms: [(x: CGFloat, width: CGFloat, space: CGFloat)] = [(0, 0, 0), (9, -18, 0), (9, -18, 4)]
+
+          @main enum Main {
+              static func main() {
+                  var state: UInt64 = 7
+                  func roll(_ n: Int) -> Int { state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407; return Int(state >> 33) % n }
+                  let words = ["a", "quote", "that wraps into another line", "שלום", "漢字", "😀", "\n", "\n", " "]
+                  for number in 0 ..< 400 {
+                      let storage = NSTextStorage(), manager = NSLayoutManager(), container = makeContainer(CGSize(width: 60 + roll(200), height: 100_000))
+                      storage.addLayoutManager(manager)
+                      manager.addTextContainer(container)
+                      let layout = MacTextLayout(storage: storage, manager: manager, container: container)
+                      for _ in 0 ..< 1 + roll(8) {
+                          let part = NSMutableAttributedString()
+                          for _ in 0 ..< 1 + roll(6) { part.append(NSAttributedString(string: words[roll(words.count)] + " ", attributes: [.font: NSFont.systemFont(ofSize: 13)])) }
+                          if roll(2) == 0 { part.append(NSAttributedString(string: "\n", attributes: [.font: NSFont.systemFont(ofSize: 13)])) }
+                          if roll(2) == 0 { part.addAttribute(quoteKey, value: Quote(), range: NSRange(location: 0, length: part.length)) }
+                          layout.text.append(part)
+                      }
+                      layout.complete()
+                      print("text", number, layout.usedRect)
+                      manager.enumerateLineFragments(forGlyphRange: manager.glyphRange(for: container)) { rect, used, _, range, _ in print(range, rect, used) }
+                  }
+              }
+          }
+          SWIFT
+          cat > before/rules.swift <<'SWIFT'
+          import AppKit
+          final class Rules: PlatformTextLineRules {
+              func relation(_ index: Int, _ step: Int, _ text: NSAttributedString) -> Int {
+                  guard index >= 0, index < text.length, let quote = text.attribute(quoteKey, at: index, effectiveRange: nil) as? Quote else { return 0 }
+                  let next = index + step
+                  if next >= 0, next < text.length, let other = text.attribute(quoteKey, at: next, effectiveRange: nil) as? Quote, other === quote { return 1 }
+                  return 2
+              }
+              func adjustLine(_ rect: inout CGRect, at index: Int, in text: NSAttributedString) {
+                  let room = rooms[relation(index, -1, text)]
+                  rect.origin.x += room.x
+                  rect.size.width += room.width
+              }
+              func spacing(at index: Int, before: Bool, in text: NSAttributedString) -> CGFloat { rooms[relation(index, before ? -1 : 1, text)].space }
+          }
+          let rules = Rules()
+          func makeContainer(_ size: CGSize) -> NSTextContainer { RuledTextContainer(size: size, rules: rules) }
+          SWIFT
+          cat > after/rules.swift <<'SWIFT'
+          import AppKit
+          let ready: [PlatformTextLineRules.Room] = rooms.map { ($0.x, $0.width, $0.space, $0.space) }
+          let rules = PlatformTextLineRules(block: quoteKey, plain: ready[0], first: ready[2], following: ready[1])
+          func makeContainer(_ size: CGSize) -> NSTextContainer { RuledTextContainer(size: size, rules: rules) }
+          SWIFT
+      - name: Build and compare
+        run: |
+          swift --version
+          for side in before after; do
+            swiftc -swift-version 5 -parse-as-library shared.swift $side/*.swift -o $side/run & done; wait
+          for side in before after; do ./$side/run > $side.txt; wc -l $side.txt; done
+          echo "moved lines: $(grep -c '(9.0, ' after.txt || true)"
+          if cmp before.txt after.txt; then echo "SAME"; else diff before.txt after.txt | head -40; exit 1; fi
