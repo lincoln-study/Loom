@@ -1,0 +1,226 @@
+name: Measure 3D scenes on the Mac
+
+on:
+  push:
+    branches: ["check-*"]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  speed:
+    name: Speed of 3D scenes
+    runs-on: macos-26
+    timeout-minutes: 100
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
+      LOOM_OPTIMIZED_DEBUG: "1"
+      APP: https://raw.githubusercontent.com/TelegramMessenger/telegram-macos/b3f970c439f8da35fa9dce497d4bc7d7f53bfec9
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: The commit and the tools
+        run: |
+          git log --oneline -3 | cat
+          sw_vers
+          sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize
+          system_profiler SPDisplaysDataType | head -40 || true
+          xcrun -f metal || xcodebuild -downloadComponent MetalToolchain
+          swift --version
+          rustup toolchain install 1.100.0 --profile minimal
+          rustup default 1.100.0
+      - name: Scenes of the app
+        run: |
+          files="$RUNNER_TEMP/scenes"
+          mkdir -p "$files"
+          for name in badgestar.png coin_anim.png darkerTexture.jpg diagonal_shine.png lighterTexture.jpg lightstreak.png particles.png premium_coin.glb premium_gold.png premium_star.glb texture.jpg; do
+            curl -fsSL "$APP/Resources/premium/$name" -o "$files/$name"
+          done
+          for name in diamond star particles; do
+            curl -fsSL "$APP/packages/SceneEffects/Sources/Loom/scene.premium.$name.loom" -o "$files/$name.loom"
+          done
+          curl -fsSL "$APP/packages/LoomTelegram/Sources/LoomTelegram/Resources/families/diamond.loom" -o "$files/diamond.family.loom"
+          cp Tests/Fixtures/demos/games/*.loom "$files/"
+          ls -la "$files"
+          echo "PROBE_FILES=$files" >> "$GITHUB_ENV"
+      - name: The probe
+        run: |
+          python3 - <<'PY'
+          import re
+          p = "Sources/Loom3D/ScenePlugin.swift"
+          s = open(p).read()
+          t, n = re.subn(r"usesPageScene = (view\.presentsPageScenes &&.*?nativeSceneAvailable: nativeSceneAvailable\))",
+                         r'let route = ProcessInfo.processInfo.environment["PROBE_ROUTE"]\n        usesPageScene = route == "page" ? view.presentsPageScenes : route == "swift" ? false : \1', s, flags=re.S)
+          assert n == 1
+          open(p, "w").write(t)
+          p = "Package.swift"
+          s = open(p).read()
+          open(p, "w").write(s + '\npackage.targets.removeAll { $0.type == .test && $0.name != "Loom3DTests" }\n')
+          PY
+          mkdir -p "$RUNNER_TEMP/kept"
+          cat > Tests/Loom3DTests/SceneSpeedProbe.swift <<'SWIFT'
+          #if os(macOS)
+          import AppKit
+          import ImageIO
+          import Metal
+          @testable import Loom3D
+          import LoomCompiler
+          @testable import LoomCore
+          @testable import LoomUI
+          import XCTest
+
+          final class SceneSpeedProbe: Loom3DTestCase {
+              private let files = URL(fileURLWithPath: ProcessInfo.processInfo.environment["PROBE_FILES"] ?? ".")
+              private let route = ProcessInfo.processInfo.environment["PROBE_ROUTE"] ?? "swift"
+
+              private func text(_ name: String) throws -> String { try String(contentsOf: files.appendingPathComponent(name), encoding: .utf8) }
+
+              private func processorTime() -> Double {
+                  var usage = rusage()
+                  getrusage(RUSAGE_SELF, &usage)
+                  return Double(usage.ru_utime.tv_sec + usage.ru_stime.tv_sec) + Double(usage.ru_utime.tv_usec + usage.ru_stime.tv_usec) / 1e6
+              }
+
+              private func pictures(_ layer: CALayer?) -> Int {
+                  guard let layer else { return 0 }
+                  var h = Hasher()
+                  if let contents = layer.contents { h.combine(ObjectIdentifier(contents as AnyObject)) }
+                  for sub in layer.sublayers ?? [] { h.combine(pictures(sub)) }
+                  return h.finalize()
+              }
+
+              private func measure(_ name: String, _ source: String, prelude: String? = nil, side: CGSize, start: (LoomView) -> Void = { _ in }) throws {
+                  let document = try LoomCompiler.compile(source, prelude: prelude)
+                  var theme = LoomTheme.dark
+                  let files = files
+                  var known: [String: CGImage] = [:]
+                  theme.images = { name in
+                      if let image = known[name] { return image }
+                      let file = files.appendingPathComponent(name.replacingOccurrences(of: "resource:", with: ""))
+                      guard let source = CGImageSourceCreateWithURL(file as CFURL, nil), let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
+                      known[name] = image
+                      return image
+                  }
+                  let view = LoomView(document: document, theme: theme, frame: CGRect(origin: .zero, size: side), trust: .app)
+                  let window = NSWindow(contentRect: CGRect(x: 40, y: 40, width: side.width, height: side.height), styleMask: [.borderless], backing: .buffered, defer: false)
+                  window.isReleasedWhenClosed = false
+                  window.backgroundColor = .darkGray
+                  window.contentView = view
+                  window.makeKeyAndOrderFront(nil)
+                  window.orderFrontRegardless()
+                  defer { window.close() }
+                  if !source.contains("import g3d") || prelude != nil {
+                      view.runtime.set("width", .double(side.width))
+                      view.runtime.set("height", .double(side.height))
+                  }
+                  view.startSources()
+                  start(view)
+                  view.updateNow()
+                  let plugin = try XCTUnwrap(view.plugin(LoomScenePlugin.self))
+                  var drawn = 0, shown = 0, last = 0
+                  plugin.onFrame = { _ in drawn += 1 }
+                  let observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue, true, 0) { _, _ in
+                      let now = self.pictures(view.layer)
+                      if now != last { shown += 1; last = now }
+                  }
+                  CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
+                  RunLoop.main.run(until: Date().addingTimeInterval(2.5))
+                  let shot = Process()
+                  shot.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+                  shot.arguments = ["-x", "-o", "-l\(window.windowNumber)", ProcessInfo.processInfo.environment["PROBE_KEPT"]! + "/\(route)-\(name)-\(Int(side.width)).png"]
+                  try? shot.run()
+                  RunLoop.main.run(until: Date().addingTimeInterval(1.5))
+                  drawn = 0; shown = 0
+                  let before = processorTime(), began = CACurrentMediaTime()
+                  RunLoop.main.run(until: Date().addingTimeInterval(5))
+                  let took = CACurrentMediaTime() - began, spent = processorTime() - before
+                  CFRunLoopRemoveObserver(CFRunLoopGetMain(), observer, .commonModes)
+                  let frames = plugin.usesPageScene ? shown : drawn
+                  print(String(format: "SPEED %@ %@ %dx%d@%d: %.1f frames/s, %.2f ms of processor per frame, %.0f%% of a core, page scene %@, visible %@", route, name, Int(side.width), Int(side.height),
+                               Int(window.backingScaleFactor), Double(frames) / took, frames > 0 ? spent * 1000 / Double(frames) : 0, spent / took * 100,
+                               plugin.usesPageScene ? "yes" : "no", window.occlusionState.contains(.visible) ? "yes" : "no"))
+              }
+
+              func testSpeed() throws {
+                  LoomFrameClock.assumeVisible = true
+                  NSApplication.shared.setActivationPolicy(.regular)
+                  NSApplication.shared.activate(ignoringOtherApps: true)
+                  let device = MTLCreateSystemDefaultDevice()
+                  print("DEVICE \(device?.name ?? "none") apple7 \(device?.supportsFamily(.apple7) == true) apple5 \(device?.supportsFamily(.apple5) == true) mac2 \(device?.supportsFamily(.mac2) == true) barycentrics \(device?.supportsShaderBarycentricCoordinates == true) unified \(device?.hasUnifiedMemory == true)")
+                  print("SCREENS \(NSScreen.screens.map { "\($0.frame.size) @\($0.backingScaleFactor) \($0.maximumFramesPerSecond) fps" })")
+                  let files = files
+                  Loom3D.modelLoader = { name, done in done(try? Data(contentsOf: files.appendingPathComponent(name))) }
+                  let small = CGSize(width: 300, height: 300), large = CGSize(width: 900, height: 600)
+                  func attempt(_ name: String, _ work: () throws -> Void) { do { try work() } catch { print("SPEED \(route) \(name): \(error)") } }
+                  for side in [small, large] {
+                      attempt("diamond") { try measure("diamond", text("diamond.loom"), prelude: text("diamond.family.loom"), side: side) }
+                      attempt("star") {
+                          try measure("star", text("star.loom"), side: side) { view in
+                              view.runtime.set("look", .string("premiumStar"))
+                              _ = view.handle("show", [.bool(true), .string("#00000000"), .null])
+                          }
+                      }
+                      attempt("particles") {
+                          try measure("particles", text("particles.loom"), side: side) { view in _ = view.handle("show", [.bool(true), .string("#00000000"), .null]) }
+                      }
+                      attempt("pebblemill") { try measure("pebblemill", text("pebblemill.loom"), side: side) }
+                      attempt("mossling") { try measure("mossling", text("mossling.loom"), side: side) }
+                  }
+              }
+          }
+          #endif
+          SWIFT
+          head -12 Tests/Loom3DTests/SceneSpeedProbe.swift
+          git diff | cat
+      - name: Rust library
+        run: time bash Scripts/build-rust.sh 2>&1 | grep -vE "^ *(Compiling|Downloaded|Downloading|Updating) " | tail -20
+      - name: Swift package with the tests of 3D
+        run: |
+          log="$RUNNER_TEMP/build.log"
+          for round in 1 2 3 4 5 6; do
+            if time swift build --build-tests -Xswiftc -gnone > "$log" 2>&1; then echo "built in round $round"; exit 0; fi
+            echo "=== round $round"
+            grep -E "error:" "$log" | sort -u | cut -c1-300 | head -40
+            bad=$(grep -oE "Tests/[A-Za-z0-9_/+.-]+\.swift:[0-9]+:[0-9]+: error" "$log" | cut -d: -f1 | sort -u)
+            test -n "$bad" || { tail -60 "$log"; exit 1; }
+            for file in $bad; do
+              case "$file" in *SceneSpeedProbe*|*TestSupport*) echo "the probe itself does not compile"; exit 1;; esac
+              echo "left out, it does not compile here: $file"
+              rm "$file"
+            done
+          done
+          exit 1
+      - name: Speed through Swift and through the page
+        run: |
+          bundle=$(ls -d .build/*/debug/LoomPackageTests.xctest | head -1)
+          export PROBE_KEPT="$RUNNER_TEMP/kept"
+          for route in swift page swift page; do
+            PROBE_ROUTE=$route perl -e 'alarm 600; exec @ARGV' xcrun xctest -XCTest Loom3DTests.SceneSpeedProbe "$bundle" > "$RUNNER_TEMP/kept/$route.txt" 2>&1 < /dev/null || echo "exit $?"
+            grep -E "^(SPEED|DEVICE|SCREENS)|error:|Fatal" "$RUNNER_TEMP/kept/$route.txt" | tee -a "$RUNNER_TEMP/kept/speed.txt"
+          done
+      - name: Tests of 3D, each class in a process of its own
+        run: |
+          out="$RUNNER_TEMP/kept/tests"
+          mkdir -p "$out"
+          bundle=$(ls -d .build/*/debug/LoomPackageTests.xctest | head -1)
+          swift test list --skip-build 2>/dev/null | cut -d/ -f1 | sort -u | grep '^Loom3DTests\.' | grep -v SceneSpeedProbe > "$RUNNER_TEMP/classes.txt"
+          for name in $(cat "$RUNNER_TEMP/classes.txt"); do
+            code=0
+            perl -e 'alarm 240; exec @ARGV' xcrun xctest -XCTest "$name" "$bundle" > "$out/$name.txt" 2>&1 < /dev/null || code=$?
+            echo "$name: passed $(grep -cE '^Test Case .* passed' "$out/$name.txt"), failed $(grep -cE '^Test Case .* failed' "$out/$name.txt"), skipped $(grep -cE '^Test Case .* skipped' "$out/$name.txt"), exit $code"
+          done | tee "$RUNNER_TEMP/kept/summary.txt"
+          grep -hE "^Test Case .* failed|Fatal error" "$out"/*.txt | sort -u | head -150 || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: scene-speed
+          path: ${{ runner.temp }}/kept
+          if-no-files-found: ignore
