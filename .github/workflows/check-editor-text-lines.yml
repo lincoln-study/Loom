@@ -1,0 +1,42 @@
+name: Record text layout of the system
+
+on:
+  push:
+    branches: ["check-*"]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  quick:
+    name: Lines and letters without the library
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-14]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Record
+        run: |
+          sw_vers
+          swift --version
+          mkdir -p "$RUNNER_TEMP/kept"
+          swiftc -O -swift-version 5 -o "$RUNNER_TEMP/kit" Tests/LoomUITests/KitShaper.swift Tests/LoomUITests/KitLines.swift Tests/KitAlone/Stubs.swift Tests/KitAlone/main.swift 2>&1 | tee "$RUNNER_TEMP/kept/compile.txt" | grep -A4 -E "error" | head -80 || true
+          test -x "$RUNNER_TEMP/kit"
+          perl -e 'alarm 900; exec @ARGV' "$RUNNER_TEMP/kit" "$RUNNER_TEMP/kept"
+          ls -la "$RUNNER_TEMP/kept"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kit-quick-${{ matrix.os }}
+          path: ${{ runner.temp }}/kept
+          if-no-files-found: ignore
