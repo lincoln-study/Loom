@@ -309,6 +309,7 @@ impl PictureTurn {
 pub struct Scene {
     pub session_id: u64,
     pub exits: super::ExitGroups,
+    keeps_unseen_entrances: bool,
     pub(super) swaps: super::Swaps,
     pub commands: Vec<Command>,
     pin_groups: Vec<(usize, Option<u32>)>,
@@ -1718,6 +1719,8 @@ impl PageLayout {
         self.movers.is_active = stage.is_none_or(|stage| stage.active);
         self.movers.moves_waves = stage.is_none_or(|stage| stage.moves_waves);
         self.movers.pause_loops = stage.map_or(super::PauseLoops::None, |stage| stage.pause_loops);
+        let track_exits = exits != super::Exits::Skipped;
+        into.keeps_unseen_entrances = track_exits && entrance_wake.is_some();
         if let Some(wake) = entrance_wake {
             into.wake = wake;
         } else {
@@ -1832,7 +1835,6 @@ impl PageLayout {
             target.clone_from(&into.game);
             target.attach_physics(&into.simulations);
         }
-        let track_exits = exits != super::Exits::Skipped;
         if track_exits {
             let body = into.body();
             into.exits.is_hosted = exits == super::Exits::Hosted;
@@ -3433,7 +3435,9 @@ impl Traversal<'_> {
         let holding_exit = scope.holding_exit();
         let plays_entry = transforms && !holding_exit && self.entrances.interval(e).is_some();
         let entrance = if transforms && !holding_exit && !plays_entry { self.entrances.pose(e) } else { None };
-        let keep_exit = !unseen && scope.stage().is_some()
+        let keep_exit = !unseen
+            && into.keeps_unseen_entrances
+            && scope.stage().is_some()
             && (!self.matching.matches_views || self.entrances.timer_pending)
             && entrance.is_some_and(|p| p.opacity == 0.)
             && self.keeps_entrance(e) && self.can_hold_exit(e, 0);

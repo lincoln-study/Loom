@@ -213,6 +213,44 @@ fn swiping_writes_only_changed_properties_and_ignores_a_stale_timer() {
 impl loom_runtime::access::AccessHost for Host {}
 
 #[test]
+fn a_drawn_page_keeps_the_blur_and_offset_when_an_entrance_is_interrupted() {
+    use loom_runtime::page::{Page, Surface};
+    let bytes = conditional_page();
+    let mut surface = Surface {
+        viewport: Size {
+            width: 100.,
+            height: 100.,
+        },
+        ..Surface::default()
+    };
+    let mut page = Page::open_bytes(&bytes, Trust::App, &[], &[], surface, &mut Host).unwrap();
+    surface.now = 1.;
+    let start = page
+        .step(&[Event::Handler("show", &[])], &[], surface, &mut Host)
+        .unwrap();
+    assert_eq!(start.display.drawing().unwrap().exits.sources.len(), 1);
+    surface.now = 1.5;
+    let leaving = page
+        .step(&[Event::Handler("hide", &[])], &[], surface, &mut Host)
+        .unwrap();
+    let [exit] = leaving.display.drawing().unwrap().exits.samples.as_slice() else {
+        panic!("one element leaves")
+    };
+    assert_eq!(exit.pose.opacity, 0.5);
+    assert_eq!(exit.pose.blur_radius, 4.);
+    assert_eq!(exit.pose.offset.x, 2.);
+    assert!(leaving.moves_on);
+    surface.now = 3.;
+    let end = page.step(&[], &[], surface, &mut Host).unwrap();
+    assert!(!end.moves_on);
+    assert!(
+        end.display
+            .drawing()
+            .is_none_or(|scene| scene.exits.samples.is_empty())
+    );
+}
+
+#[test]
 fn live_page_ticks_drive_both_presenters_and_stop_at_rest() {
     use loom_runtime::page::{Page, Surface};
     let bytes = conditional_page();
