@@ -1,0 +1,71 @@
+name: Check the place of a menu on the Mac
+
+on:
+  push:
+    branches: ["check-*"]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  tests:
+    name: Menu tests on the Mac (${{ matrix.at }})
+    runs-on: macos-26
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        at: [after, before]
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 6
+          persist-credentials: false
+      - name: The commit and the tools
+        run: |
+          change=$(git log --format=%H --grep='gives the whole place of a menu in one call' | head -1)
+          test -n "$change"
+          test "${{ matrix.at }}" = after || change=$(git rev-parse "$change~1")
+          git checkout -q --detach "$change"
+          git log --oneline -1 | cat
+          sw_vers
+          xcode-select -p
+          xcrun -f metal || xcodebuild -downloadComponent MetalToolchain
+          swift --version
+          rustup toolchain install 1.100.0 --profile minimal
+          rustup default 1.100.0
+          cargo --version
+      - name: Rust library
+        run: bash Scripts/build-rust.sh 2>&1 | grep -vE "^ *(Compiling|Downloaded|Downloading|Updating) " | tail -20
+      - name: Swift package with its tests
+        run: swift build --build-tests -Xswiftc -gnone 2>&1 | grep -E "error|Build complete" -A4 | tail -60
+      - name: Menu classes, each in a process of its own
+        run: |
+          export LOOM_MENU_SHOT_DIR="$RUNNER_TEMP/menu/shots"
+          out="$RUNNER_TEMP/menu/out"
+          mkdir -p "$LOOM_MENU_SHOT_DIR" "$out"
+          bundle=$(ls -d .build/*/debug/LoomPackageTests.xctest | head -1)
+          swift test list --skip-build 2>/dev/null | cut -d/ -f1 | sort -u | grep -E '\.(.*Menu.*|DesktopMotionTests)$' > "$RUNNER_TEMP/classes.txt"
+          for name in $(cat "$RUNNER_TEMP/classes.txt"); do
+            code=0
+            perl -e 'alarm 300; exec @ARGV' xcrun xctest -XCTest "$name" "$bundle" > "$out/$name.txt" 2>&1 < /dev/null || code=$?
+            echo "exit $code" >> "$out/$name.txt"
+            echo "$name: passed $(grep -cE '^Test Case .* passed' "$out/$name.txt"), failed $(grep -cE '^Test Case .* failed' "$out/$name.txt"), exit $code"
+          done | tee "$RUNNER_TEMP/menu/summary.txt"
+          echo "=== what failed"
+          grep -hE "error:|^Test Case .* failed|Fatal error" "$out"/*.txt | head -80 || true
+          echo "=== all: passed $(cat "$out"/*.txt | grep -cE '^Test Case .* passed'), failed $(cat "$out"/*.txt | grep -cE '^Test Case .* failed')"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: menu-${{ matrix.at }}
+          path: ${{ runner.temp }}/menu
+          if-no-files-found: ignore
