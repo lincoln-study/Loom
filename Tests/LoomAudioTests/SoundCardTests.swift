@@ -132,4 +132,57 @@ final class SoundCardTests: XCTestCase {
             XCTAssertEqual(try levels().mix, [0, 0], "\(closes)")
         }
     }
+
+    func testPrintWhatAppleTurns() throws {
+        guard #available(macOS 10.15, *) else { return }
+        for name in ["engine", "coin", "hit"] {
+            for x in [-8, 8] {
+                try autoreleasepool {
+                    let view = try show("""
+                    Scene3D(camera: .perspective(position: [0, 0, 1], target: [0, 0, 0])) {
+                        Mesh(.box).position([\(x), 0, 0]).sound("builtin:\(name)", loop: true)
+                    }.frame(width: 240, height: 160).audio(spatial: "hrtf")
+                    """)
+                    for window in 0..<3 {
+                        let heard = try levels(0.1)
+                        print("ROOM page \(name) x \(x) window \(window) left \(heard.room[0]) right \(heard.room[1]) mix \(heard.mix) place \(places.prefix(6)) lanes \(loom_mixer_sources(&places, places.count) - 1)")
+                    }
+                    withExtendedLifetime(view) {}
+                }
+                print("ROOM after \(name) x \(x) \(try levels(0.2).room)")
+            }
+        }
+        for frequency in [27.5, 55, 110, 220, 440, 1000, 2000, 4000, 8000] {
+            for x in [Float(-1), 1] {
+                let engine = AVAudioEngine(), node = AVAudioEnvironmentNode()
+                try engine.enableManualRenderingMode(.offline, format: SoundRoom.stereo, maximumFrameCount: 4096)
+                engine.attach(node)
+                engine.connect(node, to: engine.mainMixerNode, format: SoundRoom.stereo)
+                var frame = 0
+                let voice = AVAudioSourceNode(format: SoundRoom.mono) { _, _, frames, list in
+                    guard let samples = list.pointee.mBuffers.mData?.assumingMemoryBound(to: Float.self) else { return noErr }
+                    for index in 0..<Int(frames) {
+                        samples[index] = Float(sin(2 * Double.pi * frequency * Double(frame) / 48_000)) * 0.2
+                        frame += 1
+                    }
+                    return noErr
+                }
+                voice.renderingAlgorithm = .HRTFHQ
+                engine.attach(voice)
+                engine.connect(voice, to: node, fromBus: 0, toBus: 31, format: SoundRoom.mono)
+                voice.position = AVAudio3DPoint(x: x, y: 0, z: 0)
+                try engine.start()
+                let block = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: SoundRoom.stereo, frameCapacity: 480))
+                var sums: [Float] = [0, 0]
+                for _ in 0..<50 {
+                    guard try engine.renderOffline(480, to: block) == .success, let sides = block.floatChannelData else { continue }
+                    for side in 0..<2 {
+                        for index in 0..<Int(block.frameLength) { sums[side] += sides[side][index] * sides[side][index] }
+                    }
+                }
+                engine.stop()
+                print("ROOM apple \(frequency) Hz x \(x) left \(sums[0]) right \(sums[1])")
+            }
+        }
+    }
 }
