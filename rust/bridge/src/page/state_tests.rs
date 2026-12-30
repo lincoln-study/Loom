@@ -638,6 +638,10 @@ fn proposal_metrics_follow_resources_and_scale_without_replacing_the_presentatio
     let surface = list(&[int(90), num(f64::INFINITY), int(2), int(1), int(2), int(0), int(0), int(1)]);
     ask(id, &[text("render"), surface, list(&[]), list(&[vec![7, 0, 0, 0, 0], vec![0]])]).unwrap();
     assert_eq!(handle.lock().unwrap().as_ref().unwrap().surface.viewport.height, 27.);
+    HEIGHT.set(31);
+    ask(id, &[text("theme"), vec![7, 0, 0, 0, 0], vec![0]]).unwrap();
+    render(90, 80., 2, 1);
+    assert_eq!(f64::from_le_bytes(frame()[24..].try_into().unwrap()), 31.);
     assert!(crate::free(id));
 }
 
@@ -5435,4 +5439,56 @@ fn pictures_wait_for_spoiler_media_to_be_revealed() {
     assert_eq!(can("all", false), Some(vec![1]));
     assert_eq!(can("shown", true), Some(vec![1]));
     assert!(crate::free(id));
+}
+
+#[test]
+fn repeating_the_palette_keeps_unseen_rows_on_the_host() {
+    thread_local! {
+        static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+    extern "C" fn snapshot(_: u64, kind: u32, request: u64, _: usize) {
+        if kind != host::SLOT_SNAPSHOT {
+            return;
+        }
+        let Some((start, count)) = host::with_fast_request(request, |bytes| {
+            let at = |i| u32::from_le_bytes(bytes[i..i + 4].try_into().unwrap()) as usize;
+            (at(4), at(8))
+        }) else {
+            return;
+        };
+        if (start, count) == (0, 0) {
+            let limits = ((64u64 << 32) | 192).to_le_bytes();
+            let bounds = vec![[vec![3], limits.to_vec()].concat(); 8];
+            let header = list(&[list(&[text("id"), text("day")]), list(&bounds)]);
+            host::answer(request, Some(&[b"LPI2".to_vec(), header].concat()));
+        } else {
+            READS.set(READS.get() + 1);
+        }
+    }
+    let document = motion_tests::test_document("state rows = []\nRect().fill(.accent)");
+    let slots = list(&[list(&[int(0), vec![0], int(256), vec![2]])]);
+    let config = commands(&[slots, vec![7, 0, 0, 0, 0], vec![0]]);
+    let page = open_hosted(
+        Some(&document),
+        2,
+        Some(&config),
+        host::Asker::new(0, snapshot),
+    );
+    assert_eq!(page.state, crate::DONE);
+    let palette = [
+        vec![7, 1, 0, 0, 0],
+        text("accent")[1..].to_vec(),
+        list(&[1., 0., 0., 1.].map(num)),
+    ]
+    .concat();
+    let shared = || ask(page.id, &[text("readShared"), int(0)]).unwrap();
+    let original = shared();
+    assert_eq!(original, [9, 0, 0, 0, 0]);
+    for _ in 0..2 {
+        let reply = ask(page.id, &[text("theme"), palette.clone(), vec![0]]);
+        assert_eq!(READS.get(), 0);
+        assert!(reply.is_some());
+        assert_eq!(shared(), original);
+    }
+    assert!(crate::free(page.id));
 }

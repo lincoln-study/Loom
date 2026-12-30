@@ -172,10 +172,13 @@ fn theme(live: &mut LivePage, colors: Input<'_>, backdrop: Input<'_>) -> Option<
     let (backdrop, phase) = wallpaper(backdrop)?;
     let env = input::appearance(live.library.environment(), entries)?;
     if live.page.has_appearance(&env, &backdrop, phase) {
-        return Some(());
+        live.page
+            .with_session(|session| session.refresh_host_answers())
+            .ok()?;
+    } else {
+        live.page.defer_environment(env).ok()?;
+        live.page.set_wallpaper(backdrop, phase);
     }
-    live.page.defer_environment(env).ok()?;
-    live.page.set_wallpaper(backdrop, phase);
     if let Some(hosted) = &mut live.metrics.hosted { hosted.context = None; }
     let affected = live.page.clear_host_text_layouts();
     if !affected.is_empty() {
