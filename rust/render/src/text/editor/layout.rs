@@ -1,0 +1,691 @@
+use super::{
+    drawing::Underline,
+    lines::{Edges, Edit, Height, Line, Paragraph, Window, common, union},
+    marks::Marks,
+    selection::Typing,
+    source::{Edge, Font, ParagraphStyle, Styled, Text, breaks_line},
+};
+use crate::text::line_geometry::Caret;
+use loom_runtime::{
+    controls::{Point, tooltip::starts_right_to_left},
+    model::Frame,
+};
+use std::{ops::Range, sync::Arc};
+
+pub const UNLIMITED: f64 = 10_000_000.;
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Rules {
+    pub lines: Vec<(usize, f64, f64)>,
+    pub before: Vec<(usize, f64)>,
+    pub after: Vec<(usize, f64)>,
+}
+
+fn at(values: &[(usize, f64)], character: usize) -> f64 {
+    values
+        .binary_search_by_key(&character, |value| value.0)
+        .map_or(0., |index| values[index].1)
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Settings {
+    pub width: f64,
+    pub padding: f64,
+    pub one_line: bool,
+    pub rules: Option<Rules>,
+    pub plain: Arc<Font>,
+}
+
+impl Settings {
+    pub(super) fn rect(&self, height: f64, character: usize) -> Frame {
+        let full = Frame {
+            x: 0.,
+            y: 0.,
+            width: if self.width > 0. {
+                self.width
+            } else {
+                UNLIMITED
+            },
+            height,
+        };
+        let Some(rules) = &self.rules else {
+            return full;
+        };
+        let index = rules.lines.partition_point(|line| line.0 <= character);
+        index.checked_sub(1).map_or(full, |index| Frame {
+            x: rules.lines[index].1,
+            width: rules.lines[index].2,
+            ..full
+        })
+    }
+
+    pub(super) fn edges(&self, rect: &Frame, style: &ParagraphStyle, first: bool) -> Edges {
+        let left = rect.x
+            + self.padding
+            + if first {
+                style.first_indent
+            } else {
+                style.indent
+            };
+        let start = if style.tail_indent > 0. {
+            rect.x + self.padding
+        } else {
+            rect.x + rect.width - self.padding
+        };
+        Edges {
+            left,
+            right: left.max(start + style.tail_indent),
+        }
+    }
+
+    pub(super) fn before(&self, style: &ParagraphStyle, first: bool, character: usize) -> f64 {
+        match &self.rules {
+            Some(rules) => at(&rules.before, character),
+            None if first => 0.,
+            None => style.before,
+        }
+    }
+
+    pub(super) fn after(&self, style: &ParagraphStyle, character: usize) -> f64 {
+        self.rules
+            .as_ref()
+            .map_or(style.after, |rules| at(&rules.after, character))
+    }
+}
+
+struct Entry {
+    length: usize,
+    known: Option<Arc<Paragraph>>,
+    edited: Option<(Arc<Paragraph>, Edit)>,
+}
+
+impl Entry {
+    fn new(length: usize) -> Self {
+        Self {
+            length,
+            known: None,
+            edited: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Row {
+    pub range: Range<usize>,
+    pub rect: Frame,
+    pub used: Frame,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Segment {
+    pub range: Range<usize>,
+    pub line: Frame,
+    pub bounds: Frame,
+    pub continues: bool,
+}
+
+impl Segment {
+    pub fn whole(&self) -> Frame {
+        Frame {
+            x: self.bounds.x,
+            width: self.bounds.width,
+            ..self.line
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Layout {
+    text: Text,
+    settings: Settings,
+    entries: Vec<Entry>,
+    starts: Vec<usize>,
+    tops: Vec<f64>,
+    used: Option<Option<Frame>>,
+    pub typing: Typing,
+    pub inks: Marks<u32>,
+    pub flags: Marks<u32>,
+    pub underlines: Marks<Underline>,
+}
+
+struct Place {
+    paragraph: Arc<Paragraph>,
+    window: usize,
+    line: usize,
+    start: usize,
+    top: f64,
+}
+
+impl Place {
+    fn window(&self) -> &Window {
+        &self.paragraph.windows[self.window]
+    }
+
+    fn line(&self) -> &Line {
+        &self.window().lines[self.line]
+    }
+
+    fn lowered(&self, frame: &Frame) -> Frame {
+        Frame {
+            y: frame.y + self.top,
+            ..*frame
+        }
+    }
+}
+
+fn moved(range: &Range<usize>, start: usize) -> Range<usize> {
+    range.start + start..range.end + start
+}
+
+impl Layout {
+    pub fn new(settings: Settings) -> Self {
+        Self {
+            settings,
+            starts: vec![0],
+            tops: vec![0.],
+            ..Self::default()
+        }
+    }
+
+    pub fn text(&self) -> &Text {
+        &self.text
+    }
+
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
+    pub fn set(&mut self, settings: Settings) {
+        if self.settings != settings {
+            self.settings = settings;
+            self.invalidate();
+        }
+    }
+
+    pub fn invalidate(&mut self) {
+        for entry in &mut self.entries {
+            *entry = Entry::new(entry.length);
+        }
+        self.moved(0);
+    }
+
+    pub fn replace(
+        &mut self,
+        range: Range<usize>,
+        units: &[u16],
+        styles: impl IntoIterator<Item = Styled>,
+    ) {
+        let last = self.text.len();
+        let region = self.paragraphs(range.start.saturating_sub(1), last.min(range.end));
+        self.text.replace(range.clone(), units, styles);
+        self.inks.edit(range.clone(), units.len());
+        self.flags.edit(range.clone(), units.len());
+        self.underlines.edit(range.clone(), units.len());
+        self.split(region, range, units.len());
+    }
+
+    pub fn restyle(&mut self, range: Range<usize>, styles: impl IntoIterator<Item = Styled>) {
+        self.text.restyle(range.clone(), range.len(), styles);
+        self.reset(range);
+    }
+
+    fn reset(&mut self, range: Range<usize>) {
+        if self.entries.is_empty() {
+            return;
+        }
+        let region = self.paragraphs(range.start, range.start.max(range.end.saturating_sub(1)));
+        for index in region.clone() {
+            self.entries[index] = Entry::new(self.entries[index].length);
+        }
+        self.moved(region.start);
+    }
+
+    fn paragraphs(&self, first: usize, last: usize) -> Range<usize> {
+        if self.entries.is_empty() {
+            0..0
+        } else {
+            self.paragraph(first)..self.paragraph(last) + 1
+        }
+    }
+
+    fn paragraph(&self, character: usize) -> usize {
+        self.starts
+            .partition_point(|&start| start <= character)
+            .saturating_sub(1)
+            .min(self.entries.len().saturating_sub(1))
+    }
+
+    fn split(&mut self, region: Range<usize>, edit: Range<usize>, length: usize) {
+        let delta = length as isize - edit.len() as isize;
+        let end = self.starts[region.end].saturating_add_signed(delta);
+        let mut fresh = Vec::new();
+        let mut location = self.starts[region.start];
+        while location < end {
+            let next = self.text.paragraph(location).2;
+            fresh.push(Entry::new(next - location));
+            location = next;
+        }
+        if fresh.len() == region.len() {
+            for (entry, old) in fresh.iter_mut().zip(region.clone()) {
+                let (start, length) = (self.starts[old], self.entries[old].length);
+                let known = self.entries[old].known.take();
+                if (edit.start >= start + length || edit.end <= start) && entry.length == length {
+                    entry.known = known;
+                } else if edit.start >= start && edit.end <= start + length {
+                    entry.edited = known.map(|known| {
+                        (
+                            known,
+                            Edit {
+                                location: edit.start - start,
+                                length: edit.len().saturating_add_signed(delta),
+                                delta,
+                            },
+                        )
+                    });
+                }
+            }
+        }
+        let count = fresh.len();
+        self.entries.splice(region.clone(), fresh);
+        self.starts.truncate(region.start + 1);
+        let mut start = self.starts[region.start];
+        self.starts
+            .extend(self.entries[region.start..].iter().map(|entry| {
+                start += entry.length;
+                start
+            }));
+        if self.settings.rules.is_some() {
+            let end = self.entries.len().min(region.start + count + 1);
+            for entry in &mut self.entries[region.start.saturating_sub(1)..end] {
+                *entry = Entry::new(entry.length);
+            }
+        }
+        self.moved(region.start.saturating_sub(1));
+    }
+
+    fn moved(&mut self, index: usize) {
+        self.tops.truncate(index + 1);
+        self.used = None;
+    }
+
+    fn typeset(&mut self, index: usize) -> Arc<Paragraph> {
+        let entry = &mut self.entries[index];
+        if let Some(known) = entry
+            .known
+            .as_ref()
+            .filter(|known| known.first == (index == 0) || !known.spaced)
+        {
+            return known.clone();
+        }
+        let range = self.starts[index]..self.starts[index] + entry.length;
+        let paragraph = Arc::new(Paragraph::new(
+            &self.text,
+            range,
+            index == 0,
+            &self.settings,
+            entry.edited.take(),
+        ));
+        entry.known = Some(paragraph.clone());
+        paragraph
+    }
+
+    fn top(&mut self, index: usize) -> f64 {
+        while self.tops.len() <= index {
+            let last = self.tops.len() - 1;
+            let height = self.typeset(last).height;
+            self.tops.push(self.tops[last] + height);
+        }
+        self.tops[index]
+    }
+
+    fn shown(&self) -> Range<usize> {
+        0..if self.settings.one_line {
+            self.entries.len().min(1)
+        } else {
+            self.entries.len()
+        }
+    }
+
+    fn place(&mut self, character: usize) -> Option<Place> {
+        if self.entries.is_empty() {
+            return None;
+        }
+        let index = self.paragraph(character);
+        let paragraph = self.typeset(index);
+        let local = character - self.starts[index];
+        let window = paragraph
+            .windows
+            .partition_point(|window| window.start <= local)
+            .saturating_sub(1);
+        let start = paragraph.windows[window].start;
+        let line = paragraph.windows[window]
+            .lines
+            .partition_point(|line| line.range.start <= local - start)
+            .saturating_sub(1);
+        let top = self.top(index) + paragraph.windows[window].top;
+        Some(Place {
+            window,
+            line,
+            start: self.starts[index] + start,
+            top,
+            paragraph,
+        })
+    }
+
+    fn visit(&mut self, range: &Range<usize>, mut body: impl FnMut(&Place, Range<usize>)) {
+        if range.is_empty() || self.entries.is_empty() {
+            return;
+        }
+        let shown = common(&self.paragraphs(range.start, range.end - 1), &self.shown());
+        for index in shown {
+            let paragraph = self.typeset(index);
+            let (top, first) = (self.top(index), self.starts[index]);
+            let from = paragraph
+                .windows
+                .partition_point(|window| window.start + first <= range.start)
+                .saturating_sub(1);
+            for window in from..paragraph.windows.len() {
+                let start = first + paragraph.windows[window].start;
+                if start >= range.end {
+                    break;
+                }
+                let local = range.start.saturating_sub(start)..range.end - start;
+                let lines = paragraph.windows[window].lines.len();
+                let from = paragraph.windows[window]
+                    .lines
+                    .partition_point(|line| line.range.start <= local.start)
+                    .saturating_sub(1);
+                for line in from..lines {
+                    let place = Place {
+                        window,
+                        line,
+                        start,
+                        top: top + paragraph.windows[window].top,
+                        paragraph: paragraph.clone(),
+                    };
+                    let part = common(&place.line().range, &local);
+                    if part.is_empty() {
+                        break;
+                    }
+                    body(&place, part);
+                }
+            }
+        }
+    }
+
+    pub fn used(&mut self) -> Option<Frame> {
+        if let Some(used) = self.used {
+            return used;
+        }
+        let mut result = None;
+        for index in self.shown() {
+            let top = self.top(index);
+            if let Some(used) = self.typeset(index).used {
+                result = Some(union(
+                    result,
+                    Frame {
+                        y: used.y + top,
+                        ..used
+                    },
+                ));
+            }
+        }
+        if let Some((_, used)) = self.ending() {
+            result = Some(union(result, used));
+        }
+        self.used = Some(result);
+        result
+    }
+
+    pub fn last_empty_line(&mut self) -> Frame {
+        self.ending().map_or(Frame::default(), |ending| ending.0)
+    }
+
+    pub(super) fn ending(&mut self) -> Option<(Frame, Frame)> {
+        let length = self.text.len();
+        if length > 0 && (self.settings.one_line || !breaks_line(self.text.units()[length - 1])) {
+            return None;
+        }
+        let last = length
+            .checked_sub(1)
+            .and_then(|last| self.text.style(last))
+            .cloned();
+        let style = last
+            .as_ref()
+            .map(|style| style.paragraph)
+            .unwrap_or_default();
+        let height = Height::of(
+            last.as_ref()
+                .map_or(&self.settings.plain, |style| &style.font),
+        )
+        .ending(&style);
+        let before = self.settings.before(&style, length == 0, length);
+        let top = self.top(self.entries.len());
+        let rect = self.settings.rect(before + height, length);
+        let edges = self.settings.edges(&rect, &style, true);
+        let x = match style.edge() {
+            Edge::Right => edges.right,
+            Edge::Center => (edges.left + edges.right) / 2.,
+            _ => edges.left,
+        };
+        let padding = self.settings.padding;
+        Some((
+            Frame { y: top, ..rect },
+            Frame {
+                x: x - padding,
+                y: top + before,
+                width: padding * 2.,
+                height,
+            },
+        ))
+    }
+
+    pub fn typed_height(font: &Font) -> f64 {
+        Height::of(font).typed()
+    }
+
+    pub fn line(&mut self, character: usize) -> Row {
+        let Some(place) = self.place(character) else {
+            return Row {
+                range: 0..0,
+                rect: self.last_empty_line(),
+                used: self.used().unwrap_or_default(),
+            };
+        };
+        let line = place.line();
+        Row {
+            range: moved(&line.range, place.start),
+            rect: place.lowered(&line.rect),
+            used: place.lowered(&line.used),
+        }
+    }
+
+    pub fn segments(&mut self, range: &Range<usize>) -> Vec<Segment> {
+        let mut segments = Vec::new();
+        self.visit(range, |place, part| {
+            let line = place.line();
+            let Some((extent, min, max)) = line.extent(&part) else {
+                return;
+            };
+            segments.push(Segment {
+                range: moved(&extent, place.start),
+                line: place.lowered(&line.rect),
+                bounds: Frame {
+                    x: min,
+                    width: max - min,
+                    ..place.lowered(&line.used)
+                },
+                continues: range.end > line.range.end + place.start,
+            });
+        });
+        segments
+    }
+
+    pub fn frame(&mut self, range: &Range<usize>) -> Option<Frame> {
+        self.segments(range)
+            .iter()
+            .fold(None, |all, segment| Some(union(all, segment.bounds)))
+    }
+
+    pub fn boxes(&mut self, range: &Range<usize>) -> Vec<Frame> {
+        let mut boxes = Vec::new();
+        self.visit(range, |place, part| {
+            let used = place.lowered(&place.line().used);
+            let cells = place
+                .line()
+                .cells()
+                .iter()
+                .filter(|cell| !common(&cell.range(), &part).is_empty());
+            boxes.extend(cells.map(|cell| Frame {
+                x: cell.min,
+                width: cell.max - cell.min,
+                ..used
+            }));
+        });
+        boxes
+    }
+
+    pub fn glyph(&mut self, character: usize) -> Point {
+        let Some(place) = self.place(character) else {
+            return Point::default();
+        };
+        let (line, local) = (place.line(), character - place.start);
+        let Some(cell) = line.cell(local) else {
+            return Point::default();
+        };
+        let x = if (cell.start == local) != cell.rtl {
+            cell.min
+        } else {
+            cell.max
+        };
+        Point {
+            x: x - line.rect.x,
+            y: line.baseline + place.window().drop(local),
+        }
+    }
+
+    pub fn trailing(&mut self, character: usize) -> f64 {
+        self.place(character)
+            .and_then(|place| {
+                place
+                    .line()
+                    .cell(character - place.start)
+                    .map(|cell| cell.max)
+            })
+            .unwrap_or(0.)
+    }
+
+    pub(super) fn line_caret(&mut self, line: usize, at: usize) -> Caret {
+        self.place(line).map_or(Caret::default(), |place| {
+            place.line().caret(at - place.start)
+        })
+    }
+
+    pub(super) fn right_to_left(&mut self, range: &Range<usize>) -> Vec<Range<usize>> {
+        let Some(place) = self.place(range.start) else {
+            return Vec::new();
+        };
+        place
+            .line()
+            .right_to_left()
+            .iter()
+            .map(|run| common(&moved(run, place.start), range))
+            .filter(|run| !run.is_empty())
+            .collect()
+    }
+
+    pub fn hit(&mut self, point: Point) -> (usize, f64) {
+        if self.entries.is_empty() || point.y < 0. {
+            return (0, 0.);
+        }
+        while self.tops.len() <= self.entries.len() && self.tops[self.tops.len() - 1] <= point.y {
+            self.top(self.tops.len());
+        }
+        if self.tops[self.tops.len() - 1] <= point.y {
+            return (self.text.len() - 1, 1.);
+        }
+        let index = self.tops.partition_point(|&top| top <= point.y) - 1;
+        let (paragraph, y) = (self.typeset(index), point.y - self.tops[index]);
+        let window = paragraph.window_at(y);
+        let (character, fraction) = window.line_at(y - window.top).hit(point.x);
+        (self.starts[index] + window.start + character, fraction)
+    }
+
+    pub(super) fn drawn(
+        &mut self,
+        area: Frame,
+        mut body: impl FnMut(&Text, &Marks<Underline>, &Line, usize, f64),
+    ) {
+        let bottom = area.y + area.height;
+        for index in self.shown() {
+            let top = self.top(index);
+            if top >= bottom {
+                return;
+            }
+            let paragraph = self.typeset(index);
+            if top + paragraph.height <= area.y {
+                continue;
+            }
+            for window in &paragraph.windows {
+                let top = top + window.top;
+                let shown = window.lines.iter().filter(|line| {
+                    line.rect.y + top < bottom && line.rect.y + line.rect.height + top > area.y
+                });
+                for line in shown {
+                    body(
+                        &self.text,
+                        &self.underlines,
+                        line,
+                        self.starts[index] + window.start,
+                        top,
+                    );
+                }
+            }
+        }
+    }
+
+    pub fn is_right_to_left(&self, index: usize) -> bool {
+        let (start, contents, end) = self.text.paragraph(index);
+        let base = self
+            .text
+            .style(start)
+            .and_then(|style| style.paragraph.base);
+        end > start
+            && base.unwrap_or_else(|| starts_right_to_left(&self.text.string(start..contents)))
+    }
+
+    pub fn misaligned(
+        &mut self,
+        range: Range<usize>,
+        interface: bool,
+    ) -> Vec<(Range<usize>, bool)> {
+        let first = range.start.min(self.text.len());
+        let (start, _, end) = self.text.paragraph(first);
+        if start == end {
+            return Vec::new();
+        }
+        let last = first.max(range.end.min(self.text.len()).saturating_sub(1));
+        self.paragraphs(first, last)
+            .flat_map(|index| {
+                let paragraph = self.starts[index]..self.starts[index] + self.entries[index].length;
+                let right = interface || self.is_right_to_left(paragraph.start);
+                let wanted = if right { Edge::Right } else { Edge::Natural };
+                self.text
+                    .runs(paragraph)
+                    .filter(|(_, style)| {
+                        style.paragraph.justified || style.paragraph.alignment != wanted
+                    })
+                    .map(|(part, _)| (part, right))
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    pub fn paragraph_at(&self, index: usize) -> Range<usize> {
+        if self.entries.is_empty() {
+            return 0..0;
+        }
+        let paragraph = self.paragraph(index);
+        self.starts[paragraph]..self.starts[paragraph + 1]
+    }
+}
