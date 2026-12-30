@@ -454,6 +454,10 @@ pub(super) fn call(
     }
 }
 
+pub fn midnight(year: i64, month: i64, day: i64) -> Option<i64> {
+    (year > 1582).then(|| (days(year) + month_days(year, month as usize) + day - 1) * 86400)
+}
+
 pub(super) fn day_start(v: Values<'_>, args: &[Value], facts: &[Value]) -> Result<Value> {
     let [y, m, d] = args else {
         return Ok(Null);

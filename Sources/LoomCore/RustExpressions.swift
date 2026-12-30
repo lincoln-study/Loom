@@ -7,7 +7,7 @@ struct RustExpressions {
     private let program: LoomBridgeObject?
     private var slotCount = 0
 
-    init(_ expressions: [Expr], slots: Int) {
+    init(_ expressions: [Expr], slots: Int, library: String? = nil) {
         var count = slots, functions = 0
         for expression in expressions {
             for instruction in expression.code {
@@ -24,7 +24,7 @@ struct RustExpressions {
         slotCount = count
         guard count <= 4096, functions <= 1024 else { program = nil; return }
         let state = (0..<count).map { StateSlot(name: "s\($0)", initial: .null) }
-        let names = (0..<functions).map { "expression.f\($0)" }
+        let names = library.map { [$0] } ?? (0..<functions).map { "expression.f\($0)" }
         let document = Document(title: "", state: state, linked: expressions, actions: [], nodes: [Node(kind: .spacer)], root: 0, functions: names, handlers: [], sources: [], meta: LoomRecord(), vectors: [])
         let data = Array(document.encoded())
         program = try? LoomBridgeObject(loom_expression_prepare(0, data, data.count))
@@ -56,9 +56,8 @@ struct RustExpressions {
                   let args = reader.values(), reader.isAtEnd else { return }
             reply = LoomRustPacket(env?.host(index, args) ?? .null).bytes
         case 16:
-            guard let code = reader.byte(), let fn = Builtin(rawValue: code), let args = reader.values(), reader.isAtEnd,
-                  let fields = LoomLocaleFormatters.nativeFields(fn, arguments: args, environment: env) else { return }
-            reply = LoomRustPacket(.list(fields)).bytes
+            guard let made = LoomFormatters.answer(&reader, env) else { return }
+            reply = made
         case 12:
             guard let env else { return }
             reply = Array(env.localized(String(decoding: bytes, as: UTF8.self)).utf8)
@@ -87,6 +86,13 @@ extension VM {
 
     public static func eval(_ expr: Expr, slots: [Value], locals: [Value], env: LoomEnvironment?, program: [Expr] = [], work: inout Int) -> Value {
         RustExpressions(program + [expr], slots: slots.count).evaluate(Int32(program.count), slots: slots, locals: locals, env: env, work: &work)
+    }
+
+    static func library(_ name: String, _ args: [Value]) -> Value {
+        guard let count = UInt8(exactly: args.count) else { return .null }
+        let call = Expr(code: args.indices.map { .local(Int32($0)) } + [.host(0, count)])
+        var work = 0
+        return RustExpressions([call], slots: 0, library: name).evaluate(0, slots: [], locals: args, env: nil, work: &work)
     }
 
     static func call(_ fn: Builtin, _ args: [Value], _ env: LoomEnvironment?) -> Value {

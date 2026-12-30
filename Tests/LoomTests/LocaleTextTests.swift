@@ -10,18 +10,16 @@ final class LocaleTextTests: XCTestCase {
         return (picked + special).map(Locale.init(identifier:))
     }()
 
+    private func shown(_ function: Builtin, _ value: Value, _ locale: Locale) -> String? {
+        VM.call(function, [value], FixedEnvironment(locale: locale.identifier, zone: "UTC")).asString
+    }
+
     func testWholeNumbersReadAsTheSystemWritesThem() {
         let sizes = [0, 1, 9, 10, 99, 100, 999, 1_000, 1_001, 9_999, 10_000, 99_999, 100_000, 1_234_567, 98_765_432_109, 1 << 53]
         for locale in locales {
-            let digits = LocaleIntegerText(LoomStandardLibrary.groupingFormatter(locale: locale))
             for value in sizes + sizes.map({ -$0 }) {
-                guard let text = digits?.text(value) else { continue }
-                let system = LoomFormatters.formatNumber(NSNumber(value: Int64(value)), locale: locale, currencyCode: nil, maxFractionDigits: nil)
-                XCTAssertEqual(text, system, "\(locale.identifier) \(value)")
+                XCTAssertEqual(shown(.formatNumber, .int(value), locale), LoomFormatters.number(NSNumber(value: Int64(value)), .decimal, locale: locale), "\(locale.identifier) \(value)")
             }
-        }
-        for name in ["en_US", "ru_RU", "de_CH", "es_ES", "hi_IN", "ar_EG", "fa_IR", "ja_JP"] {
-            XCTAssertNotNil(LocaleIntegerText(LoomStandardLibrary.groupingFormatter(locale: Locale(identifier: name))), name)
         }
     }
 
@@ -29,12 +27,12 @@ final class LocaleTextTests: XCTestCase {
         let seconds: [Double] = [0, 0.9, 1, 59.99, 60, 61, 3_599, 3_600, 3_601, 3_629, 3_630, 3_659, 3_660, 3_689, 3_690, 7_199, 7_229, 45_296, 86_309, 86_310, 86_369, 86_370, 86_399, 86_400, 90_000]
         for locale in locales {
             for value in seconds {
-                XCTAssertEqual(LoomFormatters.formatDuration(value, locale: locale), LoomFormatters.systemDuration(value, locale: locale), "\(locale.identifier) \(value)")
+                XCTAssertEqual(shown(.formatDuration, .double(value), locale), LoomFormatters.duration(value, isFull: false, locale: locale), "\(locale.identifier) \(value)")
             }
         }
         let english = Locale(identifier: "en_US")
         for value in stride(from: 0, to: 90_000, by: 7) {
-            XCTAssertEqual(LoomFormatters.formatDuration(Double(value), locale: english), LoomFormatters.systemDuration(Double(value), locale: english), "\(value)")
+            XCTAssertEqual(shown(.formatDuration, .int(value), english), LoomFormatters.duration(Double(value), isFull: false, locale: english), "\(value)")
         }
     }
 
@@ -48,29 +46,10 @@ final class LocaleTextTests: XCTestCase {
                         let value = count * power
                         guard value == 0 || value >= power else { continue }
                         let shown = exponent > 0 && value == 0 ? 0 : exponent
-                        XCTAssertEqual(LoomFormatters.formatFileSize(value, locale: locale), LoomFormatters.systemFileSize(value / powers[shown], exponent: shown, locale: locale), "\(locale.identifier) \(value)")
+                        XCTAssertEqual(self.shown(.formatFileSize, .double(value), locale), LoomFormatters.size(value / powers[shown], exponent: shown, locale: locale), "\(locale.identifier) \(value)")
                     }
                 }
             }
         }
-    }
-
-    func testRoundedFileSizesShareOneTextAndTiesAskTheSystem() {
-        var texts = LocaleFileSizeText(), asked = 0
-        func text(_ count: Double, _ exponent: Int = 2) -> String? {
-            texts.text(count, exponent: exponent) {
-                asked += 1
-                return "\(asked)"
-            }
-        }
-        XCTAssertEqual(text(1.31), "1")
-        XCTAssertEqual(text(1.34), "1")
-        XCTAssertEqual(text(1.31, 3), "2")
-        XCTAssertEqual(text(1.25), "3")
-        XCTAssertEqual(text(1.25), "4")
-        XCTAssertEqual(text(1.46), "5")
-        XCTAssertEqual(text(1.54), "6")
-        for tenths in 0..<600 { _ = text(Double(tenths) / 10) }
-        XCTAssertEqual(text(59.9), "\(asked)")
     }
 }

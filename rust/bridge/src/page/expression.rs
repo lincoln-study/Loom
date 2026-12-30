@@ -2,6 +2,7 @@ use super::{LoomBridgeAnswer, bytes, frame::Writer, host::Asker, library::Librar
 use loom_runtime::{
     binary::DecodeProfile,
     document::{Document, Instruction, decode},
+    host::is_standard,
     model::ExprId,
     session::{Input, expression},
 };
@@ -13,7 +14,8 @@ pub(crate) fn prepare(_: u64, source: &[u8]) -> LoomBridgeAnswer {
         || {
             let program = decode(source, DecodeProfile::Standard).ok()?;
             for (index, &name) in program.functions.iter().enumerate() {
-                if program.constants.string(name)? != format!("expression.f{index}") {
+                let name = program.constants.string(name)?;
+                if name != format!("expression.f{index}") && !is_standard(name) {
                     return None;
                 }
             }
@@ -243,9 +245,9 @@ mod tests {
 
     #[test]
     fn calls_only_the_numbered_host_bindings() {
-        let mut source = test_document("import format\nstate n = 2\nText(text: format.number(n))");
+        let mut source = test_document("import audio\nstate n = 2\nText(text: audio.playing(n))");
         assert_eq!(prepare(0, &source).state, REFUSED_ANSWER.state);
-        let name = b"format.number";
+        let name = b"audio.playing";
         let index = source
             .windows(name.len())
             .position(|word| word == name)
@@ -265,12 +267,28 @@ mod tests {
     }
 
     #[test]
+    fn a_standard_function_is_answered_without_the_host() {
+        use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+        static ASKED: AtomicUsize = AtomicUsize::new(0);
+        extern "C" fn count(_: u64, _: u32, _: u64, _: usize) {
+            ASKED.fetch_add(1, Relaxed);
+        }
+        let source = test_document("import format\nstate n = 0\nText(text: format.bytes(n))");
+        let program = prepare(0, &source);
+        let args = input(&[List(&[Int(1536)]), List(&[])]);
+        let bytes = take(evaluate(program.id, 0, false, Some(&args), Asker::new(program.id, count)));
+        assert_eq!(&bytes[4..], &input(&[Text("1.5 KB")])[9..]);
+        assert_eq!(ASKED.load(Relaxed), 0);
+        assert!(free(program.id));
+    }
+
+    #[test]
     fn standalone_amounts_use_the_same_locale_fields_as_pages() {
         extern "C" fn separators(_: u64, kind: u32, request: u64, _: usize) {
             if kind == host::LOCALE_FIELDS
-                && host::with_fast_request(request, |bytes| bytes == [87, 0, 0, 0, 0]) == Some(true)
+                && host::with_fast_request(request, |bytes| bytes == [7, 1, 0, 0, 0, 0]) == Some(true)
             {
-                host::answer(request, Some(&input(&[Text(","), Text(" ")])));
+                host::answer(request, Some(&input(&[Text("."), Text(","), Text(" ")])));
             }
         }
         let source = test_document("state n = 0\nText(text: formatUnits(n, 2))");

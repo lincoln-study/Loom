@@ -39,7 +39,7 @@ pub(crate) fn temperature(
     arena.string(output)
 }
 
-pub(crate) fn file_size(bytes: f64) -> (f64, usize) {
+pub fn file_size(bytes: f64) -> (f64, usize) {
     let powers = [1.0, 1e3, 1e6, 1e9, 1e12, 1e15];
     let mut index = if bytes < 1.0 {
         0
@@ -51,7 +51,7 @@ pub(crate) fn file_size(bytes: f64) -> (f64, usize) {
     }
     (bytes / powers[index], index)
 }
-pub(crate) fn duration(seconds: f64) -> [i64; 2] {
+pub fn duration(seconds: f64) -> [i64; 2] {
     let mut whole = seconds as i64;
     if whole >= 3600 && whole % 3600 >= 60 {
         whole = (whole + 30) / 60 * 60;

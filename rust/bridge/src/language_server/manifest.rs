@@ -32,10 +32,25 @@ pub(super) fn read(input: &[u8]) -> Result<Vec<u8>, String> {
     let root = json::read(input, 65_536, 24, true).ok_or("Invalid JSON")?;
     super::schema::validate(&root, source)?;
     let mut bytes = vec![0];
-    for key in ["name", "summary", "binding"] {
-        text(&mut bytes, root.field(key));
+    pack(&mut bytes, &root);
+    Ok(bytes)
+}
+
+pub(crate) fn standard() -> Option<Vec<u8>> {
+    let libraries = loom_compiler::libraries::STANDARD;
+    let mut bytes = Vec::with_capacity(libraries.len());
+    count(&mut bytes, libraries.lines().count());
+    for line in libraries.lines() {
+        pack(&mut bytes, &json::read(line.as_bytes(), 65_536, 24, true)?);
     }
-    list(&mut bytes, root.field("functions"), |out, function| {
+    Some(bytes)
+}
+
+fn pack(bytes: &mut Vec<u8>, root: &Value) {
+    for key in ["name", "summary", "binding"] {
+        text(bytes, root.field(key));
+    }
+    list(bytes, root.field("functions"), |out, function| {
         for key in ["name", "kind", "access", "summary"] {
             text(out, function.field(key));
         }
@@ -51,5 +66,4 @@ pub(super) fn read(input: &[u8]) -> Result<Vec<u8>, String> {
         list(out, function.field("examples"), text);
         text(out, function.field("sensitive"));
     });
-    Ok(bytes)
 }

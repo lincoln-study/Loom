@@ -39,7 +39,7 @@ final class FormatLocaleAndZoneTests: XCTestCase {
             }
         }
         for name in ["en_US", "zh-Hans_CN", "sr_Latn_RS", "es-419", "en_US_POSIX", "de_DE@calendar=buddhist", "en-US-u-hc-h23", "ru_RU.UTF-8"] {
-            XCTAssertEqual(LoomLocaleFormatters.locale(.string(name), fallback: Locale(identifier: "ja_JP"))?.identifier, Locale(identifier: name).identifier)
+            XCTAssertEqual(LoomFormatters.named(name)?.identifier, Locale(identifier: name).identifier)
         }
     }
 }

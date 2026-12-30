@@ -1215,7 +1215,7 @@ public final class LoomRustSession {
             #if DEBUG
             if declared.isEmpty, trust == .app, let stubs = libraries?.stubs?() { declared = stubs.functions(named: name) }
             #endif
-            return declared.filter { trust.allows($0.access) }.map { function in
+            return declared.filter { trust.allows($0.access) && libraries?.isAnsweredByRust($0) != true }.map { function in
                 Value.list([.string(name), .int(Int(function.kind.rawValue)), .int(Int(function.access.rawValue)), .int(function.arity.lowerBound), .int(function.arity.upperBound)])
             }
         })
@@ -1386,9 +1386,7 @@ public final class LoomRustSession {
             }
             answer = LoomRustPacket(.list(colors)).bytes
         case 16:
-            guard let fn = reader.byte().flatMap(Builtin.init(rawValue:)), let args = reader.values(),
-                  reader.isAtEnd, let fields = LoomLocaleFormatters.nativeFields(fn, arguments: args, environment: environment) else { return }
-            answer = LoomRustPacket(.list(fields)).bytes
+            answer = LoomFormatters.answer(&reader, environment)
         case 15: answer = reader.text().map { [(environment?.drawsSymbol($0) ?? LoomSymbolAvailability.isAvailable($0)) ? 1 : 0] }
         case 13 where session.projection != nil: answer = reader.text().flatMap { environment?.imageSize($0) }.map(LoomRustPacket.size)
         case 13: answer = reader.text().flatMap { runtime?.imageSizes?($0) ?? session.rule?.imageSizes?($0) ?? environment?.imageSize($0) }.map(LoomRustPacket.size)
