@@ -2046,15 +2046,7 @@ fn the_current_scroll_ends_even_after_the_last_observer_leaves() {
     assert_eq!(live_event(3, false, false, true, 21., 20.), 0);
 }
 
-use loom_runtime::{
-    controls::segments_wheel::{Route as SegmentRoute, SegmentsWheel, WheelEvent},
-    identity::InstanceId,
-};
-
-enum Horizontal {
-    Strip(stretch::StripWheel),
-    Segments(SegmentsWheel),
-}
+use loom_runtime::{controls::segments_wheel::WheelEvent, identity::InstanceId};
 
 #[repr(C)]
 #[derive(Default)]
@@ -2066,7 +2058,7 @@ pub struct TurnInput {
     phase: u64,
     momentum: u64,
     precise: bool,
-    shift: bool,
+    replayed: bool,
     present: bool,
     rendered: bool,
     horizontal: bool,
@@ -2078,140 +2070,120 @@ pub struct TurnInput {
 #[repr(C)]
 #[derive(Default)]
 pub struct TurnStep {
-    x: f64,
-    y: f64,
-    shift: bool,
     target: bool,
     keep: bool,
     clear: bool,
     hold: bool,
     release: bool,
     reset: bool,
-    scroll: bool,
-    check: bool,
 }
 
 const LATCHED: InstanceId = InstanceId(1);
 
-pub fn router(segments: bool) -> LoomBridgeAnswer {
-    keep(
-        |_| 0,
-        || {
-            Some(Mutex::new(if segments {
-                Horizontal::Segments(Default::default())
-            } else {
-                Horizontal::Strip(Default::default())
-            }))
-        },
-    )
+pub fn router() -> LoomBridgeAnswer {
+    keep(|_| 0, || Some(Mutex::new(stretch::StripWheel::default())))
 }
 
-pub fn lookup(id: u64, phase: u64, momentum: u64, present: bool) -> Option<bool> {
-    let handle = find::<Mutex<Horizontal>>(id)?;
-    let mut state = handle.lock().ok()?;
-    let (phase, momentum) = (EventPhase(phase), EventPhase(momentum));
-    Some(match &mut *state {
-        Horizontal::Strip(s) => s.needs_target(phase, momentum),
-        Horizontal::Segments(s) => {
-            if !present {
-                s.forget(LATCHED)
-            }
-            s.needs_target(phase, momentum)
-        }
-    })
+pub fn lookup(id: u64, phase: u64, momentum: u64) -> Option<bool> {
+    let handle = find::<Mutex<stretch::StripWheel>>(id)?;
+    let state = handle.lock().ok()?;
+    Some(state.needs_target(EventPhase(phase), EventPhase(momentum)))
 }
 
 pub fn turn(id: u64, t: TurnInput) -> Option<TurnStep> {
-    let handle = find::<Mutex<Horizontal>>(id)?;
-    let mut state = handle.lock().ok()?;
+    let handle = find::<Mutex<stretch::StripWheel>>(id)?;
+    let mut s = handle.lock().ok()?;
     let mut out = TurnStep::default();
     let e = WheelEvent {
         token: 1,
         delta: Point { x: t.x, y: t.y },
         phase: EventPhase(t.phase),
         momentum: EventPhase(t.momentum),
-        shift: t.shift,
+        shift: false,
     };
-    match &mut *state {
-        Horizontal::Strip(s) => {
-            let mut earlier = Vec::new();
-            let available = t.present.then_some(Strip {
-                offset: t.offset,
-                furthest: t.limit,
-                horizontal_only: t.horizontal,
-                passes_wheel: t.passes,
-                rtl: t.rtl,
-                pager: t.pager,
-                rendered: t.rendered,
-            });
-            out.target = s
-                .route(
-                    e,
-                    t.precise,
-                    &mut earlier,
-                    || available.map(|_| LATCHED),
-                    |_| available,
-                )
-                .is_some();
-            out.keep = s.has_target();
-            out.hold = out.target && !s.buffered().is_empty();
-            out.clear = s.buffered().is_empty() || (out.hold && s.buffered().len() == 1);
-            out.release = !earlier.is_empty();
-            out.reset = stretch::StripWheel::starts(e.phase) || out.release;
-        }
-        Horizontal::Segments(s) => {
-            let r = s.route(
-                e,
-                || t.present.then_some((LATCHED, t.limit)),
-                |_, delta, shift| {
-                    out.scroll = true;
-                    out.x = delta.x;
-                    out.y = delta.y;
-                    out.shift = shift;
-                    true
-                },
-            );
-            out.target = r == SegmentRoute::Consumed;
-            out.check = out.scroll && t.phase == 0 && t.momentum == 0;
-            out.release = matches!(r, SegmentRoute::Pass(held) if !held.is_empty());
-            out.keep = s.target.is_some();
-            out.hold = out.keep && out.target && !out.scroll && !s.held().is_empty();
-            out.clear = !out.hold || s.held().len() == 1;
-        }
-    }
+    let mut earlier = Vec::new();
+    let available = (t.present && !(t.replayed && t.horizontal)).then_some(Strip {
+        offset: t.offset,
+        furthest: t.limit,
+        horizontal_only: t.horizontal,
+        passes_wheel: t.passes,
+        rtl: t.rtl,
+        pager: t.pager,
+        rendered: t.rendered,
+    });
+    out.target = s
+        .route(
+            e,
+            t.precise,
+            &mut earlier,
+            || available.map(|_| LATCHED),
+            |_| available,
+        )
+        .is_some();
+    out.keep = s.has_target();
+    out.hold = out.target && !s.buffered().is_empty();
+    out.clear = s.buffered().is_empty() || (out.hold && s.buffered().len() == 1);
+    out.release = !earlier.is_empty();
+    out.reset = stretch::StripWheel::starts(e.phase) || out.release;
     Some(out)
 }
 
 #[test]
 fn undecided_horizontal_routes_release_the_native_events_on_a_vertical_move() {
-    for segments in [true, false] {
-        let id = router(segments).id;
-        let phase = EventPhase::BEGAN.0;
-        assert_eq!(lookup(id, phase, 0, false), Some(true));
-        let send = |phase, y| {
-            turn(
-                id,
-                TurnInput {
-                    phase,
-                    y,
-                    precise: true,
-                    limit: 40.,
-                    horizontal: true,
-                    rendered: true,
-                    present: true,
-                    ..Default::default()
-                },
-            )
-            .unwrap()
-        };
-        let start = send(phase, 0.);
-        assert!(start.target && start.hold && start.clear && start.keep);
-        assert_eq!(lookup(id, 4, 0, true), Some(false));
-        assert!(!send(4, 0.).clear);
-        let end = send(4, 9.);
-        assert!(end.release && end.clear && !end.hold && !end.target);
-        assert!(crate::free(id));
+    let id = router().id;
+    let phase = EventPhase::BEGAN.0;
+    assert_eq!(lookup(id, phase, 0), Some(true));
+    let send = |phase, y| {
+        turn(
+            id,
+            TurnInput {
+                phase,
+                y,
+                precise: true,
+                limit: 40.,
+                horizontal: true,
+                rendered: true,
+                present: true,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    };
+    let start = send(phase, 0.);
+    assert!(start.target && start.hold && start.clear && start.keep);
+    assert_eq!(lookup(id, 4, 0), Some(false));
+    assert!(!send(4, 0.).clear);
+    let end = send(4, 9.);
+    assert!(end.release && end.clear && !end.hold && !end.target);
+    assert!(crate::free(id));
+}
+
+#[test]
+fn segment_wheel_replay_does_not_buffer_the_trackpad_again_in_a_strip() {
+    let id = router().id;
+    let send = |phase, y, replayed| {
+        turn(
+            id,
+            TurnInput {
+                phase,
+                y,
+                precise: true,
+                replayed,
+                limit: 40.,
+                horizontal: true,
+                rendered: true,
+                present: true,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    };
+    for (phase, y, replayed) in [(1, 0., true), (4, -1., true), (4, -4., false)] {
+        let step = send(phase, y, replayed);
+        assert!(step.clear && !step.hold && !step.target && !step.release && !step.keep);
     }
+    assert!(send(1, 0., false).hold);
+    assert!(crate::free(id));
 }
 
 use loom_runtime::controls::swipe_wheel::{RevealHost, RevealRow, SwipeWheel, WheelState};

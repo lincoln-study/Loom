@@ -9561,14 +9561,13 @@ extern "C" fn loom_find_validate(hits:*const find_text::Match,count:usize,select
 }
 
 control_calls! {
-    fn loom_horizontal_open(segments:bool) -> LoomBridgeAnswer = REFUSED_ANSWER, scroll::router(segments);
-    fn loom_horizontal_lookup(id:u64,phase:u64,momentum:u64,present:bool) -> bool = false, scroll::lookup(id,phase,momentum,present).unwrap_or(false);
+    fn loom_horizontal_open() -> LoomBridgeAnswer = REFUSED_ANSWER, scroll::router();
+    fn loom_horizontal_lookup(id:u64,phase:u64,momentum:u64) -> bool = false, scroll::lookup(id,phase,momentum).unwrap_or(false);
     fn loom_horizontal_turn(id:u64,event:scroll::TurnInput) -> scroll::TurnStep = scroll::TurnStep::default(), scroll::turn(id,event).unwrap_or_default();
 }
 
 control_calls! {
-    fn loom_segment_target(page:u64,x:f64,y:f64,slide:crate::page::Slide) -> crate::page::SegmentTarget = Default::default(), crate::page::segment_target(page,x,y,slide).unwrap_or_default();
-    fn loom_segment_turn(target:crate::page::SegmentTarget,x:f64,y:f64,shift:bool) -> u8 = 0, crate::page::turn_segments(target,x,y,shift).unwrap_or(0);
+    fn loom_segment_turn(page:u64,x:f64,y:f64,slide:crate::page::Slide,phase:u64,momentum:u64,dx:f64,dy:f64,shift:bool,continuing:bool) -> crate::page::SegmentStep = Default::default(), crate::page::turn_segments(page,x,y,slide,phase,momentum,dx,dy,shift,continuing).unwrap_or_default();
 }
 
 control_calls! {
