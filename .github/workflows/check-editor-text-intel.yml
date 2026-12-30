@@ -1,0 +1,115 @@
+name: Record text layout of the system on Intel
+
+on:
+  push:
+    branches: ["check-*"]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  quick:
+    name: Lines and letters without the library
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, macos-26-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Record
+        run: |
+          sw_vers
+          swift --version
+          mkdir -p "$RUNNER_TEMP/kept"
+          swiftc -O -swift-version 5 -o "$RUNNER_TEMP/kit" Tests/LoomUITests/KitShaper.swift Tests/LoomUITests/KitLines.swift Tests/KitAlone/Stubs.swift Tests/KitAlone/main.swift 2>&1 | tee "$RUNNER_TEMP/kept/compile.txt" | grep -A4 -E "error" | head -80 || true
+          test -x "$RUNNER_TEMP/kit"
+          perl -e 'alarm 900; exec @ARGV' "$RUNNER_TEMP/kit" "$RUNNER_TEMP/kept"
+          ls -la "$RUNNER_TEMP/kept"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kit-quick-${{ matrix.os }}
+          path: ${{ runner.temp }}/kept
+          if-no-files-found: ignore
+
+  full:
+    name: Lines, letters and edits with the library
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 100
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Tools
+        run: |
+          sw_vers
+          ls -d /Applications/Xcode*.app
+          xcode=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1 || true)
+          test -z "$xcode" || sudo xcode-select -s "$xcode"
+          xcrun -f metal || xcodebuild -downloadComponent MetalToolchain
+          swift --version
+          rustup toolchain install 1.100.0 --profile minimal
+          rustup default 1.100.0
+      - name: Only the needed tests
+        run: |
+          mkdir -p "$RUNNER_TEMP/kept"
+          { echo; sed -n '/^struct Seeded/,/^}/p' Tests/LoomUITests/TestSupport.swift; } > "$RUNNER_TEMP/seeded.swift"
+          find Tests/LoomUITests -type f ! -name 'Kit*' ! -name TextEditorLayoutsTests.swift ! -name TextEditorTypesetterComparisonTests.swift -delete
+          mv "$RUNNER_TEMP/seeded.swift" Tests/LoomUITests/KitSeeded.swift
+          echo 'package.targets.removeAll { $0.type == .test && $0.name != "LoomUITests" }' >> Package.swift
+          find Tests/LoomUITests -type f
+          cat Tests/LoomUITests/KitSeeded.swift
+      - name: Rust library
+        run: time bash Scripts/build-rust.sh 2>&1 | grep -vE "^ *(Compiling|Downloaded|Downloading|Updating) " | tail -20
+      - name: Swift package
+        run: |
+          log="$RUNNER_TEMP/build.log"
+          for round in 1 2 3 4 5; do
+            if time swift build --build-tests -Xswiftc -gnone > "$log" 2>&1; then echo "built in round $round"; exit 0; fi
+            echo "=== round $round"
+            grep -A3 -E "error:" "$log" | cut -c1-300 | head -80 | tee -a "$RUNNER_TEMP/kept/errors.txt"
+            bad=$(grep -oE "Tests/[A-Za-z0-9_/+.-]+\.swift:[0-9]+:[0-9]+: error" "$log" | cut -d: -f1 | sort -u)
+            test -n "$bad" || { tail -60 "$log"; exit 1; }
+            for file in $bad; do
+              case "$file" in *KitShaper*|*KitSeeded*) echo "the recorder itself does not compile"; exit 1;; esac
+              echo "left out, it does not compile here: $file" | tee -a "$RUNNER_TEMP/kept/errors.txt"
+              rm "$file"
+            done
+          done
+          exit 1
+      - name: Record and run both comparisons
+        run: |
+          bundle=$(ls -d .build/*/debug/LoomPackageTests.xctest | head -1)
+          export KIT_OUT="$RUNNER_TEMP/kept"
+          for name in KitLinesRecorderTests KitEditsRecorderTests TextEditorTypesetterComparisonTests TextEditorLayoutsTests; do
+            code=0
+            perl -e 'alarm 1200; exec @ARGV' xcrun xctest -XCTest "LoomUITests.$name" "$bundle" > "$KIT_OUT/$name.txt" 2>&1 < /dev/null || code=$?
+            echo "$name: passed $(grep -cE '^Test Case .* passed' "$KIT_OUT/$name.txt"), failed $(grep -cE '^Test Case .* failed' "$KIT_OUT/$name.txt"), exit $code"
+            grep -E "^Test Case .* (passed|failed)" "$KIT_OUT/$name.txt" | head -20 || true
+            grep -E "error:|Fatal" "$KIT_OUT/$name.txt" | cut -c1-300 | head -12 || true
+          done | tee "$KIT_OUT/summary.txt"
+          ls -la "$KIT_OUT"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kit-full-${{ matrix.os }}
+          path: ${{ runner.temp }}/kept
+          if-no-files-found: ignore
