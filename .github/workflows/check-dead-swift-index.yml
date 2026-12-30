@@ -1,0 +1,155 @@
+name: Index of the Swift code on the Mac
+
+on:
+  push:
+    branches: ["check-*"]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  index:
+    name: Index of the Mac build
+    runs-on: macos-26
+    timeout-minutes: 120
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: The commit and the tools
+        run: |
+          git log --oneline -3 | cat
+          sw_vers
+          xcrun -f metal || xcodebuild -downloadComponent MetalToolchain
+          swift --version
+          rustup toolchain install 1.100.0 --profile minimal
+          rustup default 1.100.0
+      - name: The reader of the index
+        run: |
+          cat > "$RUNNER_TEMP/dumpindex.c" <<'C'
+          #include <stdbool.h>
+          #include <stdint.h>
+          #include <stdio.h>
+          #include <stdlib.h>
+          typedef struct { const char *data; size_t length; } ref;
+          typedef void *any;
+          extern any indexstore_store_create(const char *path, any *error);
+          extern const char *indexstore_error_get_description(any);
+          extern bool indexstore_store_units_apply_f(any, unsigned sorted, void *context, bool (*)(void *, ref));
+          extern any indexstore_unit_reader_create(any, const char *, any *);
+          extern void indexstore_unit_reader_dispose(any);
+          extern bool indexstore_unit_reader_is_system_unit(any);
+          extern bool indexstore_unit_reader_has_main_file(any);
+          extern ref indexstore_unit_reader_get_main_file(any);
+          extern ref indexstore_unit_reader_get_module_name(any);
+          extern bool indexstore_unit_reader_dependencies_apply_f(any, void *, bool (*)(void *, any));
+          extern unsigned indexstore_unit_dependency_get_kind(any);
+          extern bool indexstore_unit_dependency_is_system(any);
+          extern ref indexstore_unit_dependency_get_filepath(any);
+          extern ref indexstore_unit_dependency_get_name(any);
+          extern any indexstore_record_reader_create(any, const char *, any *);
+          extern void indexstore_record_reader_dispose(any);
+          extern bool indexstore_record_reader_occurrences_apply_f(any, void *, bool (*)(void *, any));
+          extern any indexstore_occurrence_get_symbol(any);
+          extern uint64_t indexstore_occurrence_get_roles(any);
+          extern void indexstore_occurrence_get_line_col(any, unsigned *, unsigned *);
+          extern bool indexstore_occurrence_relations_apply_f(any, void *, bool (*)(void *, any));
+          extern uint64_t indexstore_symbol_relation_get_roles(any);
+          extern any indexstore_symbol_relation_get_symbol(any);
+          extern unsigned indexstore_symbol_get_kind(any);
+          extern unsigned indexstore_symbol_get_subkind(any);
+          extern ref indexstore_symbol_get_usr(any);
+          extern ref indexstore_symbol_get_name(any);
+          static any store;
+          static void put(ref s) { fwrite(s.data, 1, s.length, stdout); }
+          static bool on_rel(void *c, any r) {
+              printf("\t%llx:", (unsigned long long)indexstore_symbol_relation_get_roles(r));
+              put(indexstore_symbol_get_usr(indexstore_symbol_relation_get_symbol(r)));
+              return true;
+          }
+          static bool on_occ(void *c, any o) {
+              unsigned line = 0, col = 0;
+              indexstore_occurrence_get_line_col(o, &line, &col);
+              any s = indexstore_occurrence_get_symbol(o);
+              printf("O\t%u\t%u\t%llx\t%d\t%d\t", line, col, (unsigned long long)indexstore_occurrence_get_roles(o), (int)indexstore_symbol_get_kind(s), (int)indexstore_symbol_get_subkind(s));
+              put(indexstore_symbol_get_usr(s)); printf("\t"); put(indexstore_symbol_get_name(s));
+              indexstore_occurrence_relations_apply_f(o, NULL, on_rel);
+              printf("\n");
+              return true;
+          }
+          static bool on_dep(void *mod, any d) {
+              if (indexstore_unit_dependency_get_kind(d) != 2 || indexstore_unit_dependency_is_system(d)) return true;
+              ref path = indexstore_unit_dependency_get_filepath(d), name = indexstore_unit_dependency_get_name(d);
+              char record[4096]; snprintf(record, sizeof record, "%.*s", (int)name.length, name.data);
+              printf("R\t"); put(path); printf("\t%s\t%s\n", record, (const char *)mod);
+              any error = NULL, reader = indexstore_record_reader_create(store, record, &error);
+              if (!reader) { fprintf(stderr, "no record %s\n", record); return true; }
+              indexstore_record_reader_occurrences_apply_f(reader, NULL, on_occ);
+              indexstore_record_reader_dispose(reader);
+              return true;
+          }
+          static bool on_unit(void *c, ref name) {
+              char unit[4096]; snprintf(unit, sizeof unit, "%.*s", (int)name.length, name.data);
+              any error = NULL, reader = indexstore_unit_reader_create(store, unit, &error);
+              if (!reader) return true;
+              if (!indexstore_unit_reader_is_system_unit(reader) && indexstore_unit_reader_has_main_file(reader)) {
+                  ref m = indexstore_unit_reader_get_module_name(reader);
+                  char mod[1024]; snprintf(mod, sizeof mod, "%.*s", (int)m.length, m.data);
+                  printf("U\t%s\t", mod); put(indexstore_unit_reader_get_main_file(reader)); printf("\n");
+                  indexstore_unit_reader_dependencies_apply_f(reader, mod, on_dep);
+              }
+              indexstore_unit_reader_dispose(reader);
+              return true;
+          }
+          int main(int argc, char **argv) {
+              any error = NULL;
+              store = indexstore_store_create(argv[1], &error);
+              if (!store) { fprintf(stderr, "%s\n", indexstore_error_get_description(error)); return 1; }
+              indexstore_store_units_apply_f(store, 1, NULL, on_unit);
+              return 0;
+          }
+          C
+          lib="$(dirname "$(xcrun -f swift)")/../lib"
+          ls -la "$lib/libIndexStore.dylib"
+          clang -O1 -w "$RUNNER_TEMP/dumpindex.c" -L"$lib" -lIndexStore -Wl,-rpath,"$lib" -o "$RUNNER_TEMP/dumpindex"
+      - name: Rust library
+        run: bash Scripts/build-rust.sh 2>&1 | grep -vE "^ *(Compiling|Downloaded|Downloading|Updating) " | tail -20
+      - name: Swift package with its tests
+        run: |
+          log="$RUNNER_TEMP/build.log"
+          mkdir -p "$RUNNER_TEMP/kept"
+          for round in 1 2 3 4 5 6 7 8; do
+            if swift build --build-tests --enable-index-store -Xswiftc -gnone > "$log" 2>&1; then echo "built in round $round"; exit 0; fi
+            echo "=== round $round"
+            grep -E "error:" "$log" | sort -u | cut -c1-240 | head -30
+            bad=$(grep -oE "(Tests|Benchmarks)/[A-Za-z0-9_/+.-]+\.swift:[0-9]+:[0-9]+: error" "$log" | cut -d: -f1 | sort -u)
+            test -n "$bad" || { tail -40 "$log"; exit 0; }
+            for file in $bad; do
+              echo "left out, it does not compile here: $file" | tee -a "$RUNNER_TEMP/kept/left-out.txt"
+              rm "$file"
+            done
+          done
+      - name: The index as text
+        run: |
+          store=$(find .build -type d -path "*index/store" | head -1)
+          echo "store $store"; du -sh "$store"
+          "$RUNNER_TEMP/dumpindex" "$store" | sed "s#$PWD/##g" > "$RUNNER_TEMP/idx-mac.txt"
+          wc "$RUNNER_TEMP/idx-mac.txt"
+          grep -c '^U' "$RUNNER_TEMP/idx-mac.txt"
+          xz -T0 -6 -c "$RUNNER_TEMP/idx-mac.txt" > "$RUNNER_TEMP/kept/idx-mac.txt.xz"
+          ls -la "$RUNNER_TEMP/kept"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mac-index
+          path: ${{ runner.temp }}/kept
+          if-no-files-found: ignore
