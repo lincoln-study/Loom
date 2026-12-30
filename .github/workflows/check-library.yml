@@ -1,0 +1,186 @@
+name: Check the library of functions on the Mac
+
+on:
+  push:
+    branches: ["check-*"]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  tests:
+    name: Formats and the library on the Mac (${{ matrix.at }})
+    runs-on: macos-26
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        at: [after, before]
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 6
+          persist-credentials: false
+      - name: The commit and the tools
+        run: |
+          change=$(git log --format=%H --grep='^The library of functions' | head -1)
+          test -n "$change"
+          test "${{ matrix.at }}" = after || change=$(git rev-parse "$change~1")
+          git checkout -q --detach "$change"
+          git log --oneline -1 | cat
+          sw_vers
+          xcrun -f metal || xcodebuild -downloadComponent MetalToolchain
+          swift --version
+          rustup toolchain install 1.100.0 --profile minimal
+          rustup default 1.100.0
+      - name: Rust library
+        run: bash Scripts/build-rust.sh 2>&1 | grep -vE "^ *(Compiling|Downloaded|Downloading|Updating) " | tail -20
+      - name: The texts to compare
+        run: |
+          cat >> Package.swift <<'SWIFT'
+
+          package.targets.removeAll { $0.type == .test && $0.name != "LoomTests" }
+          SWIFT
+          cat > Tests/LoomTests/ZProbeFormatsTests.swift <<'SWIFT'
+          import Foundation
+          import XCTest
+          @testable import LoomCompiler
+          @testable import LoomCore
+
+          final class ZProbeFormatsTests: XCTestCase {
+              func testProbe() throws {
+                  let whole: [Value] = [0, 1, -1, 7, 999, 1000, 12_345, 1_234_567, -9_876_543_210, 9_007_199_254_740_993, Int.max].map(Value.int)
+                  let parts: [Value] = [0.5, 1.005, -0.4, 1234.5678, 12_345_678.9, 2.5, 1e15].map(Value.double)
+                  let dates: [Value] = [0, 1_700_000_000, 1_719_817_500, 1_704_067_199, 1_711_846_800, -3_155_760_000, -12_219_292_801, 4_102_444_800].map(Value.int)
+                  let near: [Value] = [1, -1, 59, 61, 3600, -7200, 86_400, -172_800, 2_678_400, -31_536_000].map(Value.int)
+                  let spans: [Value] = [0, 1, 59, 60, 61, 3599, 3600, 3661, 86_369, 86_370, 86_400, 90_061, 1_000_000].map(Value.int)
+                  let sizes: [Value] = [0, 1, 512, 999, 1000, 1234, 1250, 1_500_000, 999_950, 2_500_000_000, 5_000_000_000_000_000].map(Value.int)
+                  let codes: [Value] = ["USD", "EUR", "JPY", "UAH", "XXX", "usd", "toolong"].map(Value.string)
+                  let hours: [Value] = [0, 9, 12, 15, 23].map(Value.int)
+                  let names: [Value] = ["de", "en-GB", "zh-Hant", "Latn", "DE", "xx", ""].map(Value.string)
+                  let groups: [([Value], [String])] = [
+                      (whole, ["formatNumber(n)", "formatNumber(n, 0)", "formatNumber(n, 2)", "formatCurrency(n, \"USD\")", "formatCurrency(n, \"JPY\")", "formatCompactNumber(n)", "formatUnits(n, 2)", "format.number(n)",
+                               "format.currency(n, \"EUR\")", "format.bytes(n)", "format.duration(n)"]),
+                      (parts, ["formatNumber(n)", "formatNumber(n, 0)", "formatNumber(n, 1)", "formatNumber(n, 3)", "formatCurrency(n, \"USD\")", "formatPercent(n)", "formatPercent(n, 1)", "formatPercent(n, 2, \"fr_FR\")", "formatCompactNumber(n)", "format.percent(n, 1)"]),
+                      (dates, ["formatDate(n)", "formatDate(n, \"short\")", "formatDate(n, \"medium\")", "formatDate(n, \"long\")", "formatDate(n, \"full\")", "formatDate(n, \"time\")", "formatDate(n, \"dateTime\")", "formatDate(n, \"shortDateTime\")",
+                               "formatDate(n, \"longDateTime\")", "formatDate(n, \"mediumDateTime\")", "formatDate(n, \"dMMM\")", "formatDate(n, \"yMMMEd\")", "formatDate(n, \"Hmmz\")", "formatDate(n, \"jmm\")", "formatDate(n, \"Yw\")",
+                               "formatDate(n, [\"pattern\": \"EEEE d MMMM yyyy HH:mm z\"])", "formatDate(n, [\"style\": \"long\", \"calendar\": \"gregorian\"])", "formatDate(n, \"full\", \"de_DE\", \"America/New_York\")",
+                               "formatDatePattern(n, \"yyyy-MM-dd HH:mm zzzz VV\")", "formatDatePattern(n, \"HH:mm z\", \"fr_FR\", \"America/New_York\")", "formatDatePattern(n, \"LLLL\")",
+                               "dateFormat([\"seconds\": n])", "dateFormat([\"seconds\": n], \"Asia/Kolkata\")", "jsonEncode(dateDayRange([\"seconds\": n], \"Europe/Kyiv\"))", "jsonEncode(dateParts(n))", "jsonEncode(dateParts(n, \"Asia/Kathmandu\"))",
+                               "format.time(n)", "format.dateTime(n)", "jsonEncode(time.dateParts(n))", "time.tzOffset(n)"]),
+                      (near, ["relativeDate(1700000000 + n, 1700000000)"]),
+                      (spans, ["formatDuration(n)", "formatDuration(n, \"full\")"]),
+                      (sizes, ["formatFileSize(n)"]),
+                      (codes, ["currencyName(n)", "currencyName(n, \"fr\")", "formatCurrency(5, n)", "format.currency(5, n)"]),
+                      (hours, ["shortTime(n, 5)", "shortTime(n, 30, \"en_US\")", "uses12HourClock()", "uses12HourClock(\"en_GB\")", "datePattern(\"MMMd\")", "datePattern(\"yMMMMd\", \"ja\")", "time.dayStart(2026, n, 1)", "time.dayStart(2026, 2, n)"]),
+                      (names, ["format.languageName(n)", "format.languageName(n, \"de\")", "format.regionName(n)", "format.scriptName(n)", "format.scriptName(n, \"ru\")"]),
+                  ]
+                  let zones = ["UTC", "Europe/Kyiv", "Asia/Kolkata", "America/New_York"]
+                  var pages: [(String, [Value], Document)] = []
+                  var lines: [String] = []
+                  for (values, expressions) in groups {
+                      for expression in expressions {
+                          do {
+                              pages.append((expression, values, try LoomCompiler.compile("import format\nimport time\nstate items = []\nstate out = nil\non run { out = map(items, n => \(expression)) }\nText(\"\")")))
+                          } catch { lines.append("PROBE-ERROR \(expression) \(error)") }
+                      }
+                  }
+                  for (index, locale) in ["en_US", "en_GB", "ru_RU", "uk_UA", "de_DE", "de_CH", "fr_FR", "es_ES", "hi_IN", "ar_EG", "ar_SA", "fa_IR", "ja_JP", "zh-Hans_CN", "th_TH", "he_IL", "pl_PL", "en_US@numbers=arab", "en-US-u-hc-h23"].enumerated() {
+                      let environment = FixedEnvironment(locale: locale, zone: zones[index % zones.count])
+                      for (expression, values, document) in pages {
+                          let page = LoomTestPage(document: document, environment: environment, initialState: ["items": .list(values)])
+                          _ = page.handle("run")
+                          let shown = page.value(of: "out")?.asList?.map { $0 == .null ? "null" : $0.text }.joined(separator: " ¦ ") ?? "-"
+                          lines.append("PROBE \(locale) | \(expression) | \(shown.replacingOccurrences(of: "\u{A0}", with: "~").replacingOccurrences(of: "\u{202F}", with: "^").replacingOccurrences(of: "\n", with: " "))")
+                      }
+                  }
+                  let numbers = whole + parts + [.null, "12", .double(.nan), .double(1e300)]
+                  let days = [2024, 2025, 2026, 1970, 1582, 1500, 0, -1].flatMap { year in [0, 1, 2, 3, 6, 10, 11, 12, 13].flatMap { month in [0, 1, 15, 28, 29, 31, 32].map { [.int(year), .int(month), .int($0)] as [Value] } } }
+                  let calls: [(String, [[Value]])] = [
+                      ("format.number", numbers.map { [$0] }), ("format.double", numbers.map { [$0] }), ("format.bytes", (numbers + sizes).map { [$0] }), ("format.duration", (numbers + spans).map { [$0] }),
+                      ("format.percent", numbers.map { [$0] } + parts.map { [$0, 1] } + parts.map { [$0, 9] }), ("format.time", (dates + numbers).map { [$0] }), ("format.dateTime", (dates + numbers).map { [$0] }),
+                      ("format.currency", whole.flatMap { amount in codes.map { [amount, $0] } } + whole.map { [$0, "USD", true] } + [["x", "USD"], [.null, .null]]),
+                      ("format.languageName", names.flatMap { [[$0], [$0, "de"], [$0, "ja_JP"], [$0, .null]] }), ("format.regionName", names.flatMap { [[$0], [$0, "de"], [$0, "ja_JP"], [$0, .null]] }),
+                      ("format.scriptName", names.flatMap { [[$0], [$0, "de"], [$0, "ja_JP"], [$0, .null]] }), ("time.dateParts", (dates + numbers).map { [$0] } + dates.map { [$0, 3600] }), ("time.tzOffset", [[]] + (dates + numbers).map { [$0] }),
+                      ("time.dayStart", days),
+                  ]
+                  for (name, arguments) in calls {
+                      for part in stride(from: 0, to: arguments.count, by: 28) {
+                          let shown = arguments[part ..< min(part + 28, arguments.count)].map { let value = LoomLibraries.standard.callPure(name, $0); return value == .null ? "null" : value.text }.joined(separator: " ¦ ")
+                          lines.append("PROBE library | \(name) \(part) | \(shown.replacingOccurrences(of: "\u{A0}", with: "~").replacingOccurrences(of: "\u{202F}", with: "^"))")
+                      }
+                  }
+                  try lines.joined(separator: "\n").write(toFile: ProcessInfo.processInfo.environment["PROBE_OUT"] ?? "probe.txt", atomically: true, encoding: .utf8)
+              }
+          }
+          SWIFT
+      - name: Swift package with its tests
+        run: |
+          log="$RUNNER_TEMP/build.log"
+          for round in 1 2 3 4 5 6; do
+            if swift build --build-tests -Xswiftc -gnone > "$log" 2>&1; then echo "built in round $round"; exit 0; fi
+            echo "=== round $round"
+            grep -E "error:" "$log" | sort -u | cut -c1-260 | head -40
+            bad=$(grep -oE "Tests/[A-Za-z0-9_/+.-]+\.swift:[0-9]+:[0-9]+: error" "$log" | cut -d: -f1 | sort -u)
+            test -n "$bad" || { tail -40 "$log"; exit 1; }
+            for file in $bad; do
+              case "$file" in *ZProbe*|*TestSupport*|*Format*|*Locale*|*Librar*|*HostDependent*) echo "a file of this check does not compile"; exit 1;; esac
+              echo "left out, it does not compile here: $file"
+              rm "$file"
+            done
+          done
+          exit 1
+      - name: Classes, each in a process of its own
+        run: |
+          out="$RUNNER_TEMP/library/out"
+          mkdir -p "$out"
+          bundle=$(ls -d .build/*/debug/LoomPackageTests.xctest | head -1)
+          for name in FormatBuiltinTests FormatLocaleAndZoneTests FormatNumberIntegerTests FormatDatePatternTests LocaleTextTests DatePartsTests StandardLibraryTests LibraryStandardHelpersTests HostDependentBuiltinTests NumericBoundsHardeningTests UnimplementedFunctionsTests UnicodeBuiltinsTests TextFindProjectionTests TimeSourceTests AlignedClockTests IdleClockLintTests AsyncRuntimeTests HostModuleTests ActionInterningTests DataParsingTests LanguageFeaturesTests LocalizedFormatStyleTests KeyframeTrackTests; do
+            code=0
+            perl -e 'alarm 900; exec @ARGV' xcrun xctest -XCTest "LoomTests.$name" "$bundle" > "$out/$name.txt" 2>&1 < /dev/null || code=$?
+            echo "$name: passed $(grep -cE '^Test Case .* passed' "$out/$name.txt"), failed $(grep -cE '^Test Case .* failed' "$out/$name.txt"), exit $code"
+          done | tee "$RUNNER_TEMP/library/summary.txt"
+          echo "=== what failed"
+          grep -hE "error:|^Test Case .* failed|Fatal error" "$out"/*.txt | cut -c1-400 | head -80 || true
+          echo "=== all: passed $(cat "$out"/*.txt | grep -cE '^Test Case .* passed'), failed $(cat "$out"/*.txt | grep -cE '^Test Case .* failed')"
+      - name: Texts of every format in 19 languages
+        run: |
+          bundle=$(ls -d .build/*/debug/LoomPackageTests.xctest | head -1)
+          kept="$RUNNER_TEMP/library"
+          PROBE_OUT="$kept/probe1.txt" xcrun xctest -XCTest LoomTests.ZProbeFormatsTests "$bundle" 2>&1 < /dev/null | tail -3 || true
+          TZ=America/New_York LOOM_CLOCK_LOCALE=de_DE PROBE_OUT="$kept/probe2.txt" xcrun xctest -XCTest LoomTests.ZProbeFormatsTests "$bundle" 2>&1 < /dev/null | tail -3 || true
+          TZ=Asia/Kolkata LOOM_LOCALE=ar_EG PROBE_OUT="$kept/probe3.txt" xcrun xctest -XCTest LoomTests.ZProbeFormatsTests "$bundle" 2>&1 < /dev/null | tail -3 || true
+          wc -l "$kept"/probe*.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: library-${{ matrix.at }}
+          path: ${{ runner.temp }}/library
+          if-no-files-found: ignore
+  compare:
+    name: Texts before and after
+    needs: tests
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: kept
+      - name: What differs
+        run: |
+          ls -R kept | head -80
+          for i in 1 2 3; do
+            for at in before after; do grep -vE '\| (jsonEncode\()?(format|time)\.' "kept/library-$at/probe$i.txt" > "$at$i.txt" || true; done
+            echo "=== run $i: $(wc -l < before$i.txt) lines before, $(wc -l < after$i.txt) after, $(diff before$i.txt after$i.txt | grep -c '^<') differ"
+            diff before$i.txt after$i.txt | cut -c1-600 | head -60 || true
+          done
+          echo "=== classes that differ"
+          diff kept/library-before/summary.txt kept/library-after/summary.txt || true
