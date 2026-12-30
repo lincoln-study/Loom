@@ -1,4 +1,5 @@
 import AppKit
+import CLoomBridge
 import LoomCore
 import LoomCompiler
 @_spi(LoomTools) import LoomUI
@@ -28,7 +29,7 @@ struct EditorPalette {
 }
 
 final class CodeMinimapView: NSView {
-    static let defaultWidth = EditorMinimap.defaultWidth
+    static let defaultWidth = CGFloat(LOOM_CODE_MAP_WIDTH)
 
     weak var textView: LoomCodeTextView?
     weak var scrollView: NSScrollView?
@@ -91,40 +92,36 @@ final class CodeMinimapView: NSView {
         guard !isHidden, let tv = textView else { return }
         let dark = isDark
         renderedDark = dark
-        let raster = EditorMinimap.Raster(text: tv.string, boundsWidth: bounds.width)
-        renderedLines = raster.lineCount
-        guard let ctx = CGContext(data: nil, width: raster.pixelWidth, height: raster.pixelHeight,
-                                  bitsPerComponent: 8, bytesPerRow: raster.pixelWidth * 4,
+        let text = tv.string
+        var bars = [LoomCodeMapBar](repeating: LoomCodeMapBar(), count: Int(LOOM_CODE_MAP_ROWS))
+        let map = loom_code_map(text, text.utf8.count, bounds.width, &bars, bars.count)
+        renderedLines = map.lines
+        guard let ctx = CGContext(data: nil, width: map.pixelWidth, height: map.pixelHeight,
+                                  bitsPerComponent: 8, bytesPerRow: map.pixelWidth * 4,
                                   space: EditorDesign.sRGBColorSpace,
                                   bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
-        ctx.scaleBy(x: raster.scaleX, y: raster.scaleY)
-        ctx.translateBy(x: 0, y: CGFloat(raster.logicalHeight))
+        ctx.scaleBy(x: map.scaleX, y: map.scaleY)
+        ctx.translateBy(x: 0, y: CGFloat(map.height))
         ctx.scaleBy(x: 1, y: -1)
         let palette = EditorPalette.current(dark: dark)
-        let normalColor = palette.text.withAlphaComponent(0.32).cgColor
-        let keywordColor = palette.keyword.withAlphaComponent(0.55).cgColor
-        let viewColor = palette.view.withAlphaComponent(0.58).cgColor
-        let stringColor = palette.string.withAlphaComponent(0.52).cgColor
-        let commentColor = palette.comment.withAlphaComponent(0.35).cgColor
-
-        raster.forEachRow { rect, role in
-            let color: CGColor
-            switch role {
-            case .normal: color = normalColor
-            case .keyword: color = keywordColor
-            case .view: color = viewColor
-            case .string: color = stringColor
-            case .comment: color = commentColor
-            }
-            ctx.setFillColor(color)
-            ctx.fill(rect)
+        let colors = [palette.text.withAlphaComponent(0.32), palette.keyword.withAlphaComponent(0.55), palette.view.withAlphaComponent(0.58),
+                      palette.string.withAlphaComponent(0.52), palette.comment.withAlphaComponent(0.35)].map(\.cgColor)
+        for bar in bars.prefix(map.bars) {
+            ctx.setFillColor(colors[Int(bar.role)])
+            ctx.fill(bar.frame.rect)
         }
         renderedImage = ctx.makeImage()
         needsDisplay = true
     }
 
-    private var minimapLayout: EditorMinimap.Layout {
-        EditorMinimap.Layout(renderedLines: renderedLines, bounds: bounds.size)
+    private func mapLayout(pointer: CGFloat = 0) -> (map: LoomCodeMapLayout, marks: [LoomCodeFrame]) {
+        let visible = scrollView?.documentVisibleRect ?? .zero
+        let view = LoomCodeMapView(lines: renderedLines, width: bounds.width, height: bounds.height,
+                                   document: scrollView?.documentView?.bounds.height ?? 0, pointer: pointer,
+                                   visible: LoomCodeFrame(x: visible.minX, y: visible.minY, width: visible.width, height: visible.height))
+        var marks = [LoomCodeFrame](repeating: LoomCodeFrame(), count: diagnostics.count)
+        let map = loom_code_map_layout(view, diagnostics.map { max(0, $0.line) }, &marks, marks.count)
+        return (map, marks)
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -135,25 +132,24 @@ final class CodeMinimapView: NSView {
         EditorDesignPalette.separator(dark: dark).color.setFill()
         NSRect(x: 0, y: 0, width: 1, height: bounds.height).fill()
 
-        let layout = minimapLayout
+        let (map, marks) = mapLayout()
         if let image = renderedImage, let ctx = NSGraphicsContext.current?.cgContext {
             ctx.saveGState()
             ctx.interpolationQuality = .low
-            let target = CGRect(x: 0, y: 0, width: bounds.width, height: layout.contentHeight)
+            let target = CGRect(x: 0, y: 0, width: bounds.width, height: map.height)
             ctx.translateBy(x: 0, y: target.maxY)
             ctx.scaleBy(x: 1, y: -1)
             ctx.draw(image, in: CGRect(x: 0, y: 0, width: target.width, height: target.height))
             ctx.restoreGState()
         }
 
-        for mark in diagnostics {
-            guard let rect = layout.diagnosticRect(line: mark.line) else { continue }
+        for (mark, frame) in zip(diagnostics, marks) {
             (mark.isError ? EditorDesignPalette.error(dark: dark).color : EditorDesignPalette.warning(dark: dark).color).withAlphaComponent(0.85).setFill()
-            rect.fill()
+            frame.rect.fill()
         }
 
-        guard let scroll = scrollView, let doc = scroll.documentView else { return }
-        let sliderRect = layout.sliderRect(documentHeight: doc.bounds.height, visible: scroll.documentVisibleRect)
+        guard scrollView?.documentView != nil else { return }
+        let sliderRect = map.slider.rect
         EditorDesignPalette.accent(dark: dark).color.withAlphaComponent(dark ? 0.18 : 0.12).setFill()
         NSBezierPath(roundedRect: sliderRect, xRadius: 3, yRadius: 3).fill()
         EditorDesignPalette.accent(dark: dark).color.withAlphaComponent(dark ? 0.36 : 0.28).setStroke()
@@ -163,10 +159,8 @@ final class CodeMinimapView: NSView {
     }
 
     private func scrollTo(point: NSPoint) {
-        guard let scroll = scrollView, let doc = scroll.documentView else { return }
-        let targetY = minimapLayout.scrollOffset(pointY: point.y, documentHeight: doc.bounds.height,
-                                                 visibleHeight: scroll.documentVisibleRect.height)
-        doc.scroll(NSPoint(x: 0, y: targetY))
+        guard let doc = scrollView?.documentView else { return }
+        doc.scroll(NSPoint(x: 0, y: mapLayout(pointer: point.y).map.offset))
         needsDisplay = true
     }
 

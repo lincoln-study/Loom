@@ -30,7 +30,7 @@ pub use scan::{imports, is_in_string};
 pub use typing::{BracketSearch, CodeEdit, CodeTyping, Syntax};
 pub use geometry::{Point, Rect, Size};
 pub use layout::{CodeLayout, Row};
-pub use minimap::{DEFAULT_WIDTH, Layout as MinimapLayout, Raster, Role};
+pub use minimap::{DEFAULT_WIDTH, Layout as MinimapLayout, MAXIMUM_LINES, Raster, Role};
 pub use popup::{
     Access, CompletionItem, CompletionList, DocEntry, EditorEntryRow, EditorPopupLayout, ItemKind, ParameterDoc, Title, popup_summary,
 };

@@ -10,7 +10,8 @@ pub enum Role {
     Comment,
 }
 
-const MAXIMUM_LINES: usize = 2400;
+/// The lines that a minimap shows at most.
+pub const MAXIMUM_LINES: usize = 2400;
 const ROW_STEP: usize = 3;
 const RASTER_SCALE: usize = 2;
 

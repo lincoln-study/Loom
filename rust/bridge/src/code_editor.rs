@@ -482,17 +482,32 @@ mod tests {
         assert_eq!((act(id, 5, 0, 0, false, "x").length, brackets(id, Brackets::default(), false).step), (0, 3));
         assert!([layout(id, 9.0, 1.0), matches(id, "x"), text(id, 0, 0)].iter().all(|answer| answer.state != DONE));
     }
-}
 
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-pub struct MapInfo {
-    lines: usize,
-    height: usize,
-    pixel_width: usize,
-    pixel_height: usize,
-    scale_x: f64,
-    scale_y: f64,
+    #[test]
+    fn a_minimap_is_drawn_from_two_answers() {
+        let header = include_str!("../include/loom_code_editor.h");
+        let sizes = [("WIDTH", loom_code_editor::DEFAULT_WIDTH as usize), ("ROWS", loom_code_editor::MAXIMUM_LINES)];
+        for (name, size) in sizes {
+            let named = format!("#define LOOM_CODE_MAP_{name} {size}");
+            assert!(header.lines().any(|line| line == named), "{named}");
+        }
+        let place = |frame: Frame| [frame.x, frame.y, frame.width, frame.height].map(|value| (value * 100.).round() / 100.);
+        let text = "state x = 1\n\n  // end\n";
+        let mut bars = [MapBar::default(); 4];
+        let drawn = map(text, 0., &mut bars);
+        assert_eq!((drawn.lines, drawn.bars, drawn.height, drawn.pixel_width, drawn.pixel_height), (4, 2, 24, 136, 48));
+        assert_eq!((drawn.scale_x, drawn.scale_y), (2., 2.));
+        assert_eq!(bars.map(|bar| bar.role), [1, 4, 0, 0]);
+        assert_eq!((place(bars[0].frame), place(bars[1].frame)), ([7., 6., 7.15, 1.5], [8.3, 12., 3.9, 1.5]));
+        assert_eq!((map(text, 20., &mut bars[..1]).bars, map(text, 20., &mut []).pixel_width), (1, 96));
+
+        let visible = Frame { x: 0., y: 250., width: 100., height: 200. };
+        let view = MapView { lines: 100, width: 68., height: 156., document: 1000., pointer: 78., visible };
+        let mut marks = [visible; 3];
+        let shown = view.layout(&[0, 1, 1000], &mut marks);
+        assert_eq!(marks.map(place), [[0.; 4], [2., 3., 64., 2.], [2., 153., 64., 2.]]);
+        assert_eq!((shown.height, shown.offset, place(shown.slider)), (156., 400., [2., 39., 64., 31.2]));
+    }
 }
 
 #[repr(C)]
@@ -504,12 +519,33 @@ pub struct MapBar {
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
-pub struct MapLayout {
+pub struct Map {
+    lines: usize,
+    bars: usize,
+    height: usize,
+    pixel_width: usize,
+    pixel_height: usize,
+    scale_x: f64,
+    scale_y: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct MapView {
     lines: usize,
     width: f64,
     height: f64,
-    scale: f64,
-    content: f64,
+    document: f64,
+    pointer: f64,
+    visible: Frame,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct MapLayout {
+    height: f64,
+    offset: f64,
+    slider: Frame,
 }
 
 impl From<loom_code_editor::Rect> for Frame {
@@ -518,10 +554,18 @@ impl From<loom_code_editor::Rect> for Frame {
     }
 }
 
-pub fn map_info(text: &str, width: f64) -> MapInfo {
+pub fn map(text: &str, width: f64, bars: &mut [MapBar]) -> Map {
     let raster = loom_code_editor::Raster::new(text, width);
-    MapInfo {
+    let mut count = 0;
+    raster.for_each_row(|rect, role| {
+        if let Some(bar) = bars.get_mut(count) {
+            *bar = MapBar { frame: rect.into(), role: role as u8 };
+            count += 1;
+        }
+    });
+    Map {
         lines: raster.line_count,
+        bars: count,
         height: raster.logical_height,
         pixel_width: raster.pixel_width,
         pixel_height: raster.pixel_height,
@@ -530,38 +574,20 @@ pub fn map_info(text: &str, width: f64) -> MapInfo {
     }
 }
 
-pub fn map_rows(text: &str, width: f64, bars: &mut [MapBar]) -> usize {
-    let raster = loom_code_editor::Raster::new(text, width);
-    if bars.len() < raster.line_count { return 0; }
-    let mut count = 0;
-    raster.for_each_row(|rect, role| {
-        bars[count] = MapBar { frame: rect.into(), role: role as u8 };
-        count += 1;
-    });
-    count
-}
-
-impl MapLayout {
-    pub fn new(lines: usize, width: f64, height: f64) -> Self {
-        let layout = loom_code_editor::MinimapLayout::new(lines, loom_code_editor::Size { width, height });
-        Self { lines, width, height, scale: layout.scale_y, content: layout.content_height }
-    }
-
-    fn layout(self) -> loom_code_editor::MinimapLayout {
+impl MapView {
+    pub fn layout(self, lines: &[usize], marks: &mut [Frame]) -> MapLayout {
+        let Self { visible, .. } = self;
         let bounds = loom_code_editor::Size { width: self.width, height: self.height };
-        loom_code_editor::MinimapLayout::new(self.lines, bounds)
-    }
-
-    pub fn diagnostic(self, line: usize) -> Frame {
-        self.layout().diagnostic_rect(line).map(Frame::from).unwrap_or_default()
-    }
-
-    pub fn slider(self, height: f64, rect: Frame) -> Frame {
-        self.layout().slider_rect(height, loom_code_editor::Rect::new(rect.x, rect.y, rect.width, rect.height)).into()
-    }
-
-    pub fn offset(self, y: f64, height: f64, visible: f64) -> f64 {
-        self.layout().scroll_offset(y, height, visible)
+        let layout = loom_code_editor::MinimapLayout::new(self.lines, bounds);
+        for (mark, &line) in marks.iter_mut().zip(lines) {
+            *mark = layout.diagnostic_rect(line).map(Frame::from).unwrap_or_default();
+        }
+        let rect = loom_code_editor::Rect::new(visible.x, visible.y, visible.width, visible.height);
+        MapLayout {
+            height: layout.content_height,
+            offset: layout.scroll_offset(self.pointer, self.document, visible.height),
+            slider: layout.slider_rect(self.document, rect).into(),
+        }
     }
 }
 
