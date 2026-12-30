@@ -1495,11 +1495,6 @@ extern "C" fn loom_nav_grid_new(frame: LoomNavFrame) -> LoomBridgeAnswer {
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn loom_nav_grid_frame(id: u64) -> LoomNavFrame {
-    guard(LoomNavFrame::default(), || nav_grid::frame(id))
-}
-
-#[unsafe(no_mangle)]
 extern "C" fn loom_nav_grid_update(
     id: u64,
     shapes: *const f32,
@@ -1511,11 +1506,6 @@ extern "C" fn loom_nav_grid_update(
             nav_grid::update(id, shapes, blocked)
         })
     })
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn loom_nav_grid_shapes(id: u64, open: bool) -> LoomBridgeAnswer {
-    guard(FAILED_ANSWER, || nav_grid::shapes(id, open))
 }
 
 #[unsafe(no_mangle)]

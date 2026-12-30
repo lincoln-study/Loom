@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
-use crate::{DONE, FAILED, LoomBridgeAnswer, REFUSED, bytes, find, keep};
-use loom_game::{NavGrid, NavShape, NavShapeKind, Point};
+use crate::{DONE, FAILED, LoomBridgeAnswer, REFUSED, find, keep};
+use loom_game::{NavGrid, NavShape, Point};
 use std::sync::Mutex;
 
 #[repr(C)]
@@ -13,26 +13,6 @@ pub struct LoomNavFrame {
     pub(crate) cell: f32,
     pub(crate) max_cells: i64,
     pub(crate) shape_cells: i64,
-    pub(crate) columns: i64,
-    pub(crate) rows: i64,
-    pub(crate) state: u32,
-}
-
-impl Default for LoomNavFrame {
-    fn default() -> Self {
-        Self {
-            origin_x: 0.0,
-            origin_z: 0.0,
-            size_x: 0.0,
-            size_z: 0.0,
-            cell: 0.0,
-            max_cells: 0,
-            shape_cells: 0,
-            columns: 0,
-            rows: 0,
-            state: FAILED,
-        }
-    }
 }
 
 #[repr(C)]
@@ -53,10 +33,7 @@ impl LoomNavSegment {
 #[repr(C)]
 pub struct LoomNavAnswer {
     pub(crate) work: i64,
-    pub(crate) expanded: i64,
-    pub(crate) version: i64,
     pub(crate) updated: i64,
-    pub(crate) ignored: i64,
     pub(crate) count: usize,
     pub(crate) x: f32,
     pub(crate) z: f32,
@@ -70,10 +47,7 @@ impl Default for LoomNavAnswer {
     fn default() -> Self {
         Self {
             work: 0,
-            expanded: 0,
-            version: 0,
             updated: 0,
-            ignored: 0,
             count: 0,
             x: 0.0,
             z: 0.0,
@@ -104,10 +78,6 @@ fn ask(id: u64, work: impl FnOnce(&mut Kept, &mut LoomNavAnswer)) -> LoomNavAnsw
         };
         work(kept, &mut answer);
         answer.work = kept.grid.work();
-        answer.expanded = kept.grid.last_expanded();
-        answer.version = kept.grid.version() as i64;
-        answer.updated = kept.grid.last_updated_cells();
-        answer.ignored = kept.grid.ignored_shapes() as i64;
         answer
     });
     answer.unwrap_or_default()
@@ -135,23 +105,9 @@ pub(crate) fn new(frame: &LoomNavFrame) -> LoomBridgeAnswer {
     )
 }
 
-pub(crate) fn frame(id: u64) -> LoomNavFrame {
-    let frame = with(id, |Kept { grid, .. }| {
-        let ([origin_x, origin_z], [size_x, size_z]) = (grid.origin(), grid.size());
-        LoomNavFrame {
-            origin_x,
-            origin_z,
-            size_x,
-            size_z,
-            cell: grid.cell(),
-            shape_cells: grid.shape_cell_budget(),
-            columns: grid.columns() as i64,
-            rows: grid.rows() as i64,
-            state: DONE,
-            ..Default::default()
-        }
-    });
-    frame.unwrap_or_default()
+#[cfg(test)]
+pub(crate) fn inspect<R>(id: u64, read: impl FnOnce(&NavGrid) -> R) -> Option<R> {
+    with(id, |kept| read(&kept.grid))
 }
 
 fn shape(&[kind, x, z, half_width, half_depth, degrees]: &[f32; 6]) -> Option<NavShape> {
@@ -178,22 +134,8 @@ pub(crate) fn update(id: u64, shapes: Option<&[f32]>, blocked: usize) -> LoomNav
             ..Default::default()
         };
     };
-    ask(id, |kept, _| {
-        kept.grid.update(blocked, open);
-    })
-}
-
-pub(crate) fn shapes(id: u64, open: bool) -> LoomBridgeAnswer {
-    let numbers = |shape: &NavShape| {
-        let kind = f32::from(shape.kind() == NavShapeKind::Box);
-        let ([x, z], [half_width, half_depth]) = (shape.center(), shape.half_size());
-        [kind, x, z, half_width, half_depth, shape.degrees()].map(f32::to_le_bytes)
-    };
-    bytes(|| {
-        with(id, |Kept { grid, .. }| {
-            let shapes = if open { grid.open() } else { grid.blocked() };
-            shapes.iter().flat_map(numbers).flatten().collect()
-        })
+    ask(id, |kept, answer| {
+        answer.updated = kept.grid.update(blocked, open);
     })
 }
 

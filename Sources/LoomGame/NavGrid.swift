@@ -1,5 +1,4 @@
 import CLoomBridge
-import Foundation
 import LoomBridge
 
 public struct LoomNavShape: Hashable {
@@ -14,8 +13,6 @@ public struct LoomNavShape: Hashable {
     public let halfWidth: Float
     public let halfDepth: Float
     public let degrees: Float
-    let cosine: Float
-    let sine: Float
 
     public init?(circleX x: Float, z: Float, radius: Float) {
         guard Self.valid(x, z), radius.isFinite, radius > 0, radius <= Self.sizeLimit else { return nil }
@@ -25,8 +22,6 @@ public struct LoomNavShape: Hashable {
         halfWidth = radius
         halfDepth = radius
         degrees = 0
-        cosine = 1
-        sine = 0
     }
 
     public init?(boxX x: Float, z: Float, width: Float, depth: Float, degrees turn: Float = 0) {
@@ -40,42 +35,10 @@ public struct LoomNavShape: Hashable {
         halfWidth = width * 0.5
         halfDepth = depth * 0.5
         degrees = angle
-        switch angle {
-        case 0: (cosine, sine) = (1, 0)
-        case 90: (cosine, sine) = (0, 1)
-        case 180: (cosine, sine) = (-1, 0)
-        case 270: (cosine, sine) = (0, -1)
-        default:
-            let radians = Double(angle) * .pi / 180
-            (cosine, sine) = (Float(cos(radians)), Float(sin(radians)))
-        }
     }
 
     static func valid(_ x: Float, _ z: Float) -> Bool {
         x.isFinite && z.isFinite && abs(x) <= coordinateLimit && abs(z) <= coordinateLimit
-    }
-
-    public static func == (a: LoomNavShape, b: LoomNavShape) -> Bool {
-        a.kind == b.kind && a.x == b.x && a.z == b.z && a.halfWidth == b.halfWidth && a.halfDepth == b.halfDepth && a.degrees == b.degrees
-    }
-
-    public func hash(into hasher: inout Hasher) {
-        hasher.combine(kind)
-        hasher.combine(x)
-        hasher.combine(z)
-        hasher.combine(halfWidth)
-        hasher.combine(halfDepth)
-        hasher.combine(degrees)
-    }
-
-    @inline(__always)
-    public func distance(x px: Float, z pz: Float) -> Float {
-        let dx = px - x, dz = pz - z
-        if kind == .circle { return (dx * dx + dz * dz).squareRoot() - halfWidth }
-        let lx = abs(dx * cosine - dz * sine) - halfWidth
-        let lz = abs(dx * sine + dz * cosine) - halfDepth
-        let ox = max(lx, 0), oz = max(lz, 0)
-        return (ox * ox + oz * oz).squareRoot() + min(max(lx, lz), 0)
     }
 }
 
@@ -85,51 +48,27 @@ public struct LoomNavPath: Equatable {
 }
 
 public final class LoomNavGrid {
-    public static let radiusCells: Float = 4
-
     public let originX: Float
     public let originZ: Float
     public let sizeX: Float
     public let sizeZ: Float
     public let cell: Float
-    public let columns: Int
-    public let rows: Int
-    public let shapeCellBudget: Int
     private let object: LoomBridgeObject
 
-    public private(set) var ignoredShapes = 0
-    public private(set) var version = 0
-    public private(set) var lastUpdatedCells = 0
-    public private(set) var lastExpanded = 0
     public private(set) var work = 0
 
     public init?(originX: Float, originZ: Float, sizeX: Float, sizeZ: Float, cell: Float, maxCells: Int = 1 << 20, shapeCellBudget: Int? = nil) {
         guard maxCells > 0 else { return nil }
         let budget = max(0, shapeCellBudget ?? min(maxCells, .max / 16) * 16)
         let wanted = LoomNavFrame(origin_x: originX, origin_z: originZ, size_x: sizeX, size_z: sizeZ, cell: cell,
-                                  max_cells: Int64(maxCells), shape_cells: Int64(budget), columns: 0, rows: 0, state: 0)
+                                  max_cells: Int64(maxCells), shape_cells: Int64(budget))
         guard let object = try? LoomBridgeObject(loom_nav_grid_new(wanted)) else { return nil }
-        let frame = object.use { loom_nav_grid_frame($0) }
-        guard frame.state == LOOM_BRIDGE_DONE else { return nil }
         self.object = object
         self.originX = originX
         self.originZ = originZ
         self.sizeX = sizeX
         self.sizeZ = sizeZ
         self.cell = cell
-        columns = Int(frame.columns)
-        rows = Int(frame.rows)
-        self.shapeCellBudget = budget
-    }
-
-    public var cellCount: Int { columns * rows }
-    public var maxRadius: Float { cell * Self.radiusCells }
-
-    public var blocked: [LoomNavShape] { shapes(open: false) }
-    public var open: [LoomNavShape] { shapes(open: true) }
-
-    public func clamp(_ p: SIMD2<Float>) -> SIMD2<Float> {
-        SIMD2(min(max(p.x, originX), originX + sizeX), min(max(p.y, originZ), originZ + sizeZ))
     }
 
     @discardableResult
@@ -147,11 +86,7 @@ public final class LoomNavGrid {
             }
         }
         let answer = ask { loom_nav_grid_update($0, numbers, numbers.count, blocked.count) }
-        guard answer.state == LOOM_BRIDGE_DONE else { return 0 }
-        version = Int(answer.version)
-        ignoredShapes = Int(answer.ignored)
-        lastUpdatedCells = Int(answer.updated)
-        return lastUpdatedCells
+        return answer.state == LOOM_BRIDGE_DONE ? Int(answer.updated) : 0
     }
 
     public func path(from: SIMD2<Float>, to: SIMD2<Float>, radius: Float, maxExpanded: Int = 20_000, smoothingWork: Int = 50_000) -> LoomNavPath? {
@@ -180,19 +115,7 @@ public final class LoomNavGrid {
 
     private func ask(_ call: (UInt64) -> LoomNavAnswer) -> LoomNavAnswer {
         let answer = object.use(call)
-        if answer.state != LOOM_BRIDGE_FAILED {
-            work = Int(answer.work)
-            lastExpanded = Int(answer.expanded)
-        }
+        if answer.state != LOOM_BRIDGE_FAILED { work = Int(answer.work) }
         return answer
-    }
-
-    private func shapes(open: Bool) -> [LoomNavShape] {
-        guard let numbers = try? object.use({ try loom_nav_grid_shapes($0, open).numbers() }).map(Float.init(bitPattern:)) else { return [] }
-        return stride(from: 0, to: numbers.count - 5, by: 6).compactMap { at in
-            let x = numbers[at + 1], z = numbers[at + 2], halfWidth = numbers[at + 3]
-            if numbers[at] == 0 { return LoomNavShape(circleX: x, z: z, radius: halfWidth) }
-            return LoomNavShape(boxX: x, z: z, width: halfWidth * 2, depth: numbers[at + 4] * 2, degrees: numbers[at + 5])
-        }
     }
 }

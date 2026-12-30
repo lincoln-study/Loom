@@ -32,9 +32,9 @@ final class LoomPathBridgeTests: XCTestCase {
             gone = grid
         }
         XCTAssertNil(gone)
-        let last = loom_nav_grid_new(LoomNavFrame(origin_x: 0, origin_z: 0, size_x: 1, size_z: 1, cell: 1, max_cells: 1, shape_cells: 1, columns: 0, rows: 0, state: 0))
+        let last = loom_nav_grid_new(LoomNavFrame(origin_x: 0, origin_z: 0, size_x: 1, size_z: 1, cell: 1, max_cells: 1, shape_cells: 1))
         XCTAssertTrue(loom_bridge_free(last.id))
-        for id in last.id - 200 ..< last.id { XCTAssertEqual(loom_nav_grid_frame(id).state, LOOM_BRIDGE_FAILED) }
+        for id in last.id - 200 ..< last.id { XCTAssertEqual(loom_nav_grid_nearest_free(id, 0, 0, 0).state, LOOM_BRIDGE_FAILED) }
     }
 
     func testGridsOfManyThreadsStayApart() throws {

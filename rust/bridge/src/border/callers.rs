@@ -1,5 +1,5 @@
 use super::*;
-use crate::nav_grid::{LoomNavFrame, LoomNavSegment};
+use crate::nav_grid::{LoomNavFrame, LoomNavSegment, inspect};
 use std::ptr::NonNull;
 
 const MODEL: usize = loom_motion::RadialProgress::NUMBERS;
@@ -247,7 +247,15 @@ fn dictionary_open_check_and_free_cross_the_border_cleanly() {
 }
 
 fn frame(size: f32, cell: f32, max_cells: i64) -> LoomNavFrame {
-    LoomNavFrame { origin_x: 0.0, origin_z: 0.0, size_x: size, size_z: size, cell, max_cells, shape_cells: 1024, columns: 0, rows: 0, state: 0 }
+    LoomNavFrame {
+        origin_x: 0.0,
+        origin_z: 0.0,
+        size_x: size,
+        size_z: size,
+        cell,
+        max_cells,
+        shape_cells: 1024,
+    }
 }
 
 fn segment(from_x: f32, from_z: f32, to_x: f32, to_z: f32, radius: f32) -> LoomNavSegment {
@@ -280,8 +288,10 @@ fn a_grid_with_broken_numbers_or_too_many_cells_is_refused() {
         assert!(is_refused(loom_nav_grid_new(bad)));
     }
     let kept = grid(8.0, 64);
-    let known = loom_nav_grid_frame(kept);
-    assert_eq!([known.columns, known.rows, known.shape_cells], [8, 8, 1024]);
+    let dimensions = inspect(kept, |grid| {
+        (grid.columns(), grid.rows(), grid.shape_cell_budget())
+    });
+    assert_eq!(dimensions, Some((8, 8, 1024)));
     assert!(loom_bridge_free(kept));
 }
 
@@ -289,7 +299,9 @@ fn a_grid_with_broken_numbers_or_too_many_cells_is_refused() {
 fn broken_shapes_change_nothing() {
     let kept = grid(8.0, 64);
     let wall = [1.0, 4.0, 4.0, 0.5, 4.0, 0.0];
-    assert_eq!(update(kept, &wall, 1).version, 1);
+    let first = update(kept, &wall, 1);
+    assert_eq!((first.state, first.updated), (DONE, 64));
+    assert_eq!(inspect(kept, |grid| grid.version()), Some(1));
     let mut longer = wall.to_vec();
     longer.push(1.0);
     let broken: [(&[f32], usize); 7] = [
@@ -304,9 +316,18 @@ fn broken_shapes_change_nothing() {
     for (shapes, blocked) in broken {
         assert_eq!(update(kept, shapes, blocked).state, REFUSED);
     }
-    let shapes = numbers(loom_nav_grid_shapes(kept, false)).into_iter().map(f32::from_bits).collect::<Vec<f32>>();
-    assert_eq!(shapes, wall);
-    assert_eq!(loom_nav_grid_reachable(kept, segment(1.0, 4.0, 7.0, 4.0, 0.0)).version, 1);
+    let across = loom_nav_grid_reachable(kept, segment(1.0, 4.0, 7.0, 4.0, 0.0));
+    assert_eq!((across.state, across.is_true), (DONE, false));
+    let expected = loom_game::NavShape::rectangle(4.0, 4.0, 1.0, 8.0, 0.0).unwrap();
+    inspect(kept, |grid| {
+        assert_eq!(grid.blocked(), &[expected]);
+        assert!(grid.open().is_empty());
+        assert_eq!(grid.version(), 1);
+    })
+    .unwrap();
+    let repeated = update(kept, &wall, 1);
+    assert_eq!((repeated.state, repeated.updated), (DONE, 0));
+    assert_eq!(inspect(kept, |grid| grid.version()), Some(1));
     assert!(loom_bridge_free(kept));
 }
 
@@ -329,12 +350,12 @@ fn nav_answers_go_only_into_a_whole_buffer() {
 #[test]
 fn a_freed_object_or_one_of_another_kind_fails() {
     let freed = grid(8.0, 64);
-    assert_eq!(loom_nav_grid_frame(freed).state, DONE);
+    assert_eq!(loom_nav_grid_nearest_free(freed, 0.0, 0.0, 0.0).state, DONE);
     assert!(loom_bridge_free(freed));
     let other = crate::keep(|_| 0, || Some(0u8)).id;
     let ahead = || segment(0.0, 0.0, 1.0, 1.0, 0.0);
     for id in [freed, other, 0, u64::MAX] {
-        assert_eq!(loom_nav_grid_frame(id).state, FAILED);
+        assert_eq!(loom_nav_grid_nearest_free(id, 0.0, 0.0, 0.0).state, FAILED);
         assert_eq!(loom_nav_grid_path(id, ahead(), 1, 1).state, FAILED);
         assert_eq!(loom_nav_grid_reachable(id, ahead()).state, FAILED);
         assert_eq!(loom_nav_grid_update(id, NonNull::dangling().as_ptr(), 0, 0).state, FAILED);
