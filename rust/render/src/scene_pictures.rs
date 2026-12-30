@@ -278,6 +278,7 @@ pub struct ScenePictures {
     pub models: Vec<(String, Arc<ModelResource>)>,
     revision: Option<(Revision, u64)>,
     session: Option<u64>,
+    bound_empty: bool,
     has_scene3d: bool,
     asks_scenes: bool,
     native_3d: bool,
@@ -456,6 +457,7 @@ impl ScenePictures {
             self.fills = Default::default();
             self.effects.clear();
             self.session = Some(snapshot.session_id);
+            self.bound_empty = false;
             let document = snapshot.session.document();
             self.has_scene3d = document.tree.nodes.iter().any(|node| node.kind == Kind::Scene3D as u8);
             self.asks_scenes = self.has_scene3d
@@ -804,11 +806,13 @@ impl ScenePictures {
         let hosts: Vec<_> = self.retained.iter().chain(&self.unseen).map(|state| {
             (state.identity, Arc::downgrade(&state.world) as std::sync::Weak<dyn loom_runtime::host::SceneHost>)
         }).collect();
-        if !hosts.is_empty() {
+        let empty = hosts.is_empty();
+        if !empty || !self.bound_empty {
             snapshot
                 .session
                 .bind_scenes(hosts, !self.retained.is_empty())
                 .map_err(|_| Error::Resource)?;
+            self.bound_empty = empty;
         }
         if let Some((first, others)) = self.retained.split_first() {
             let more = self.refining() || others.iter().any(|other| {

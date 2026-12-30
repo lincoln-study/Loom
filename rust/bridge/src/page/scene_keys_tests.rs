@@ -242,3 +242,156 @@ VStack {
         }
     }
 }
+
+#[test]
+fn a_removed_scene_leaves_new_presses_alone_even_while_an_owner_keeps_it_alive() {
+    let source = r#"
+state shown = false
+on key(name, down) { }
+VStack {
+    Spinner()
+    if shown { Scene3D(shadows: false) { Mesh(.box) }.frame(height: 80).id("world") }
+}
+"#;
+    for restart in [false, true] {
+        let mut game = Game(Pointer::open(source), ScenePictures::default());
+        game.show(true);
+        let at = game.0.named("world") as usize;
+        let page = game.0.page.snapshot().unwrap();
+        let id = page.session.instances()[at].identity.0;
+        let kept = page.session.mounted_scene(id).unwrap();
+        if restart {
+            game.1 = ScenePictures::default();
+        }
+        game.show(false);
+        assert!(game.0.page.named_instance("world").is_none());
+        for mac in [false, true] {
+            assert_eq!(game.press(mac, (0, "a"), false), "left to the app");
+        }
+        let page = game.0.page.snapshot().unwrap();
+        assert!(page.session.mounted_scene(id).is_none());
+        assert!(!page.session.has_visible_scene());
+        assert!(page.session.scene_keys().unwrap()[1].names().is_empty());
+        drop(kept);
+        game.show(true);
+        assert_eq!(game.press(false, (0, "a"), false), "offered to the page");
+    }
+}
+
+#[test]
+fn keys_released_on_a_flat_page_stay_up_when_the_scene_returns() {
+    let source = r#"
+import g3d
+state shown = false
+state held = ""
+on key(name, down) { }
+on query() { held = join(g3d.keys(), " ") }
+VStack {
+    Text("terminal")
+    Scene3D(shadows: false) { Mesh(.box) }.frame(height: 80).hidden(!shown)
+}
+"#;
+    let mut game = Game(Pointer::open(source), ScenePictures::default());
+    let keys = |game: &mut Game| {
+        let surface = game.0.surface;
+        game.0
+            .page
+            .step(
+                &[Event::Handler("query", &[])],
+                &[],
+                surface,
+                &mut super::pointer_tests::Host,
+            )
+            .unwrap();
+        game.0.state()[1].clone()
+    };
+    let (a, s) = ((0, "a"), (1, "s"));
+    game.show(true);
+    for key in [a, s] {
+        assert_eq!(game.press(false, key, false), "offered to the page");
+    }
+    game.show(false);
+    assert!(game.0.page.snapshot().unwrap().display.drawing().is_none());
+    assert_eq!(
+        game.ask(&[Input::Text("a")]),
+        b"\x01\x03\0\0\0key\x02\0\0\0\x05\x01\0\0\0a\x01"
+    );
+    assert_eq!(game.ask(&[Input::Text("a")]), [0]);
+    game.show(true);
+    assert_eq!(keys(&mut game), "s");
+    assert_eq!(game.press(false, a, true), "left to the app");
+    assert_eq!(game.press(false, s, true), "taken");
+    game.show(false);
+    assert!(game.0.page.snapshot().unwrap().display.drawing().is_none());
+    assert_eq!(
+        game.ask(&[Input::Null]),
+        b"\x01\x03\0\0\0key\x02\0\0\0\x05\x01\0\0\0s\x01"
+    );
+    assert_eq!(game.ask(&[Input::Null]), [0]);
+    game.show(true);
+    assert_eq!(keys(&mut game), "");
+    for key in [a, s] {
+        assert_eq!(game.press(false, key, true), "left to the app");
+        assert_eq!(game.press(false, key, false), "offered to the page");
+    }
+}
+
+#[test]
+fn retrying_a_restarted_renderer_unmounts_the_removed_scene() {
+    use loom_render::{
+        list::Error,
+        scene_pictures::{FillPicture, ShownTexture},
+    };
+
+    let source = r##"
+state shown = false
+on key(name, down) { }
+VStack {
+    Rect().fill("#ffffff").frame(width: 8, height: 8).id("art")
+    MetalView("paint", textures: [["element": "art"]]).frame(width: 8, height: 8)
+    if shown { Scene3D(shadows: false) { Mesh(.box) }.frame(height: 80).id("world") }
+}
+shader paint """
+LOOM_FILL(paint) { return half4(inputs.sample0(position / u.size)); }
+"""
+"##;
+    let mut game = Game(Pointer::open(source), ScenePictures::default());
+    game.show(true);
+    let at = game.0.named("world") as usize;
+    let page = game.0.page.snapshot().unwrap();
+    let id = page.session.instances()[at].identity.0;
+    let kept = page.session.mounted_scene(id).unwrap();
+    game.0.set(0, Input::Bool(false));
+    game.1 = ScenePictures::default();
+    let page = game.0.page.snapshot().unwrap();
+    let mut attempts = 0;
+    let mut prepare = || {
+        game.1.prepare_with_sprites(
+            &page,
+            1.,
+            true,
+            |_, _| Ok(None),
+            |_| None,
+            |texture| {
+                assert_eq!(texture.id, "art");
+                attempts += 1;
+                if attempts == 1 {
+                    return Err(Error::Resource);
+                }
+                Ok(Some(ShownTexture {
+                    picture: Some(FillPicture::new(1, 1, &[255; 4], false).unwrap()),
+                    ..Default::default()
+                }))
+            },
+        )
+    };
+    assert!(matches!(prepare(), Err(Error::Resource)));
+    assert!(prepare().unwrap());
+    assert_eq!(attempts, 2);
+    assert!(page.session.mounted_scene(id).is_none());
+    assert!(!page.session.has_visible_scene());
+    for mac in [false, true] {
+        assert_eq!(game.press(mac, (0, "a"), false), "left to the app");
+    }
+    drop(kept);
+}

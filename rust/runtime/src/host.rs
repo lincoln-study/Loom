@@ -490,8 +490,18 @@ impl<'a> Hosts<'a> {
     }
 
     pub(crate) fn bind_scene(&self, scene: SceneLink) -> Result<()> {
-        let link = self.scene.get_or_init(|| std::sync::Mutex::new(scene.clone()));
-        *link.lock().map_err(|_| Error::PageFault)? = scene;
+        let empty = matches!(&scene, SceneLink::Mounted { hosts, .. } if hosts.is_empty());
+        let link = match self.scene.get() {
+            Some(link) => link,
+            None if empty => return Ok(()),
+            None => self
+                .scene
+                .get_or_init(|| std::sync::Mutex::new(scene.clone())),
+        };
+        let mut current = link.lock().map_err(|_| Error::PageFault)?;
+        if !empty || matches!(*current, SceneLink::Mounted { .. }) {
+            *current = scene;
+        }
         Ok(())
     }
 
@@ -866,6 +876,52 @@ mod tests {
             hosts.get(0, Kind::Action, 0, Trust::App),
             Err(Error::UnboundFunction(0))
         ));
+    }
+
+    #[test]
+    fn an_empty_frame_clears_only_mounted_worlds() {
+        use std::sync::Arc;
+
+        struct World;
+        impl LibraryHost for World {
+            fn resolve(&self, _: &str, _: &[Value], _: &mut LibraryCall<'_, '_>) -> Result<()> {
+                Ok(())
+            }
+        }
+        impl SceneHost for World {
+            fn advance(
+                &self,
+                _: f64,
+                _: Option<&mut dyn FnMut(f64) -> Result<()>>,
+            ) -> Result<Option<f64>> {
+                Ok(None)
+            }
+        }
+        let bytes = host_document();
+        let doc = decode(&bytes, DecodeProfile::Bundled).unwrap();
+        let hosts = Hosts::resolve(&doc, &[]).unwrap();
+        let empty = || SceneLink::Mounted {
+            hosts: Vec::new(),
+            visible: false,
+        };
+        hosts.bind_scene(empty()).unwrap();
+        assert!(hosts.scene.get().is_none());
+        let world: Arc<dyn SceneHost> = Arc::new(World);
+        hosts
+            .bind_scene(SceneLink::Opening(7, world.clone()))
+            .unwrap();
+        hosts.bind_scene(empty()).unwrap();
+        assert!(Arc::ptr_eq(&hosts.opening_scene(7).unwrap(), &world));
+        hosts
+            .bind_scene(SceneLink::Mounted {
+                hosts: vec![(7, Arc::downgrade(&world))],
+                visible: false,
+            })
+            .unwrap();
+        assert!(hosts.opening_scene(7).is_none());
+        assert!(hosts.scene_for(Some(7)).unwrap().is_some());
+        hosts.bind_scene(empty()).unwrap();
+        assert!(hosts.scene_for(Some(7)).unwrap().is_none());
     }
 
     #[test]
