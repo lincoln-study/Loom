@@ -329,13 +329,11 @@ final class SceneRuntime3D {
         return Self.eventArguments(target.id, target.point)
     }
 
-    func perform(_ name: String, _ args: [Value], beforeSculpt: () -> Void = {}, beforeModel: () -> Void = {}) -> (handled: Bool, pending: Bool, redraw: Bool) {
+    func perform(_ name: String, _ args: [Value]) -> (handled: Bool, pending: Bool, redraw: Bool) {
         if name == "g3d.sculpt" {
-            beforeSculpt()
             return scene.applySculpt(args, physics: physics, awake: &physicsAwake) ? (true, false, true) : (false, false, false)
         }
         if let command = ModelCommand3D(rawValue: name) {
-            beforeModel()
             return command.apply(args, in: scene) ? (true, true, true) : (false, false, false)
         }
         if let effect = game.applyCommand(name, args, in: scene, physics: physics) {

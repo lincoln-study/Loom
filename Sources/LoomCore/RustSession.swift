@@ -1368,6 +1368,7 @@ public final class LoomRustSession {
                 if value == nil { value = LoomStandardLibrary.environmentQueries[name]?(args, environment) }
                 if value == nil, LoomTextMeasure.standardQueryNames.contains(name) { value = LoomTextMeasure.query(name, args, environment: environment) }
                 if value == nil, name == "time.media" { value = .double(session.windowClock?.media() ?? LoomTraceClock.uptime()) }
+                if value == nil { value = LoomStandardLibrary.scopedPluginQueries[name]?(args, runtime?.delegate) }
                 answer = value.map { LoomRustPacket($0).bytes }
             } else if name.hasPrefix("expression.f"), let index = Int32(name.dropFirst("expression.f".count)) {
                 answer = LoomRustPacket(environment?.host(index, args) ?? .null).bytes

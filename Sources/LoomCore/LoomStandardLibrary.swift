@@ -48,7 +48,7 @@ public enum LoomStandardLibrary {
 
     static let maximumClockIntervalSeconds = 9_000_000_000.0
 
-    static func clock(intervalMs: Double, aligned: Bool, fire: @escaping () -> Bool) -> () -> Void {
+    package static func clock(intervalMs: Double, aligned: Bool, fire: @escaping () -> Bool) -> () -> Void {
         let milliseconds = max(minimumTickMs, intervalMs.isFinite ? intervalMs : 1000)
         let interval = min(milliseconds / 1000, maximumClockIntervalSeconds)
         if let clockFactory { return clockFactory(interval * 1000, aligned, fire) }

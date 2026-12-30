@@ -1,17 +1,13 @@
 #if LOOM_PORTABLE
 import Foundation
 import LoomAudio
-import LoomCore
 import LoomUI
 
 extension Screen: LoomAudioHost {
     public var bounds: CGRect { CGRect(origin: .zero, size: size) }
     public var sounds: LoomAudioAssetSource? { hostingView?.sounds ?? ownSounds }
-    public var spatialAudioSources: [LoomSpatialAudioSource] { scenes?.heard.map { [$0] } ?? [] }
-    public var audioPlugin: LoomAudioPlugin? { sound }
 
     func renderPageMedia(_ deliver: (Screen) -> Void) {
-        sound?.didRender()
         deliver(self)
         for child in nested.values where child.drawsRustPage { child.renderPageMedia(deliver) }
         for layer in raised.values where layer.presented?.isForeground == false && !layer.screen.isDrawn(with: frameRoot ?? self) { deliver(layer.screen) }

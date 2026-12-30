@@ -1,14 +1,11 @@
 import CLoomHost
 import Foundation
-import Loom3D
 import LoomCore
 import LoomUI
 
 final class Scenes {
     unowned let screen: Screen
     private var cancelFrames: (() -> Void)?
-    private var listener: SceneListener3D?
-    private weak var listened: Element?
     private weak var pressed: Element?
     private var isHeld = false
     private var pointer: CGPoint?
@@ -24,14 +21,8 @@ final class Scenes {
     func install(in libraries: LoomLibraries) -> LoomLibraries {
         let names = screen.document.functions.filter { $0.hasPrefix("g3d.") && libraries.function($0, kind: .action) != nil }
         guard !names.isEmpty else { return libraries }
-        let result = LoomLibraries().merged(with: libraries), isHeard = screen.document.uses(.sound)
-        for name in names {
-            result.implementAction(name) { [weak self] args, _ in
-                guard let self else { return }
-                if isHeard { heard?.perform(name, args) }
-                screen.asksForFrame()
-            }
-        }
+        let result = LoomLibraries().merged(with: libraries)
+        for name in names { result.implementAction(name) { [weak screen] _, _ in screen?.asksForFrame() } }
         return result
     }
 
@@ -41,18 +32,6 @@ final class Scenes {
         #else
         screen.hostingView?.models ?? screen.models
         #endif
-    }
-
-    var heard: SceneListener3D? {
-        guard let scene = SceneListener3D.container(in: screen.runtime.root, keeping: listened) else {
-            (listener, listened) = (nil, nil)
-            return nil
-        }
-        if listener == nil || listened !== scene {
-            (listener, listened) = (SceneListener3D(trust: screen.runtime.trust, models: models) { requestHostFrame(202) }, scene)
-        }
-        listener?.hear(scene)
-        return listener
     }
 
     private var shown: [Element] {

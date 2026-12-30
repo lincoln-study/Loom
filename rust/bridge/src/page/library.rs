@@ -6,7 +6,7 @@ use super::{
 use loom_runtime::{
     environment::{Answer, FactHost, FormatBatch, Query},
     host::{LibraryCall, LibraryHost},
-    model::Value,
+    model::{Trust, Value},
     session::Input,
     values::{Error, Result, Values},
 };
@@ -63,6 +63,7 @@ pub(super) struct Library {
     asker: Option<Asker>,
     lookup: bool,
     row: std::sync::Arc<std::sync::atomic::AtomicU8>,
+    sound: Option<std::sync::Arc<super::audio::Seat>>,
 }
 
 pub(super) fn input(w: &mut Writer, v: Input<'_>) -> Option<()> {
@@ -168,6 +169,22 @@ impl Library {
             lookup,
             ..Default::default()
         }
+    }
+
+    pub(super) fn with_sound(self, trust: Trust) -> Self {
+        let sound = self
+            .asker
+            .map(|asker| std::sync::Arc::new(super::audio::Seat::new(asker, trust)));
+        Self { sound, ..self }
+    }
+
+    pub(super) fn with_sound_of(self, page: &Self) -> Self {
+        let sound = page.sound.clone();
+        Self { sound, ..self }
+    }
+
+    pub(super) fn sound(&self) -> Option<&super::audio::Seat> {
+        self.sound.as_deref()
     }
 
     fn ask(
@@ -334,7 +351,17 @@ impl LibraryHost for Library {
         Ok(())
     }
 
+    fn perform(&self, name: &str, args: &[Value], values: Values<'_>) -> bool {
+        self.sound
+            .as_ref()
+            .is_some_and(|seat| seat.perform(name, args, values))
+    }
+
     fn resolve(&self, name: &str, args: &[Value], call: &mut LibraryCall<'_, '_>) -> Result<()> {
+        if let Some(seat) = self.sound.as_ref().filter(|_| name.starts_with("audio.")) {
+            note(&self.row, Some(()));
+            return seat.answer(name, args, call);
+        }
         if self.asker.is_some() {
             return self.ask(FUNCTION, |w| w.string(name), args, call);
         }
