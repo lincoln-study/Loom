@@ -293,13 +293,18 @@ mod tests {
     fn transparent_or_partly_covered_pixels_still_blend() {
         let plan = Bilinear::new(0..17, 0..1, [17, 1], [1., 1.], [0., 0.]);
         let mut pixels = [[100, 50, 25, 255]; 17];
-        for (alpha, opacity, mask) in [(255, 0.5, None), (255, 1., Some([128; 17])), (128, 1., None)] {
+        let mut mixed = pixels;
+        mixed[16] = [105, 70, 75, 255];
+        for (alpha, opacity, mask, expected) in [
+            (255, 0.5, None, [[55, 45, 63, 255]; 17]),
+            (255, 1., Some([128; 17]), [[55, 45, 62, 255]; 17]),
+            (128, 1., None, mixed),
+        ] {
             pixels[16][3] = alpha;
             let mut out = [[10, 40, 100, 255]; 17];
             let mut lines = Lines::default();
             plan.paint(&mut lines, 0, |_| &pixels, &mut out, opacity, mask.as_ref().map(|m| &m[..]));
-            assert_ne!(out[16], pixels[16]);
-            assert_eq!(out[16][3], 255);
+            assert_eq!(out, expected);
         }
     }
 

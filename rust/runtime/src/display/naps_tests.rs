@@ -1340,6 +1340,29 @@ fn time_repeating_frames() {
 }
 
 #[test]
+fn the_first_wheel_step_skips_rows_that_opened_outside_the_window() {
+    let bytes = page();
+    let mut pair = Pair::open(&bytes);
+    assert!(pair.quiet() > 0);
+    pair.go(Act::Wheel(0, 400.0));
+    pair.go(Act::Row("jump", 3));
+    pair.go(Act::Wheel(0, -400.5));
+}
+
+#[test]
+fn changing_the_scene_or_row_window_after_opening_visits_offscreen_rows_again() {
+    let bytes = page();
+    let mut pair = Pair::open(&bytes);
+    pair.skips.scene = Scene::default();
+    pair.never.scene = Scene::default();
+    assert_eq!(pair.quiet(), 0);
+
+    let mut pair = Pair::open(&bytes);
+    pair.go(Act::Wheel(0, 40.0));
+    assert_eq!(pair.skips.page.movers.naps.skipped, 0);
+}
+
+#[test]
 fn an_animation_that_starts_outside_is_seen_in_its_middle() {
     let bytes = page();
     let mut pair = Pair::open(&bytes);

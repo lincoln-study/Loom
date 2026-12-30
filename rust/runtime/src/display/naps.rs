@@ -66,10 +66,16 @@ impl Naps {
 }
 
 impl PageLayout {
-    pub(super) fn begin_naps(&mut self, stage: Option<Stage>) {
+    pub(super) fn begin_naps(&mut self, stage: Option<Stage>, same_scene: bool) {
         let stage = stage.filter(|_| {
             let movers = &self.movers;
-            !movers.motions.is_empty() && movers.clocks.is_empty() && !movers.lending && movers.updates.is_quiet() && !self.flies()
+            let opening =
+                self.scene_turn == 0 && !self.lists.is_empty() && !self.effects.is_empty();
+            (opening || !movers.motions.is_empty())
+                && movers.clocks.is_empty()
+                && !movers.lending
+                && movers.updates.is_quiet()
+                && !self.flies()
         });
         let key = stage.map(|stage| {
             let pause = match stage.pause_loops {
@@ -85,7 +91,10 @@ impl PageLayout {
         std::mem::swap(&mut naps.now, &mut naps.last);
         naps.now.movers.clear();
         naps.now.naps.clear();
-        naps.skips = key.is_some() && naps.key == key && naps.time <= time;
+        naps.skips = key.is_some()
+            && naps.key == key
+            && naps.time <= time
+            && (self.scene_turn != 1 || same_scene);
         (naps.key, naps.time, naps.listens) = (key, time, key.is_some());
         naps.now.listened = naps.listens;
         naps.skipped = 0;

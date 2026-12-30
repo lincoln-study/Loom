@@ -1728,7 +1728,7 @@ impl PageLayout {
         if stage.is_some() {
             self.begin_motion([viewport.width, viewport.height], grid, self.layout.right_to_left);
         }
-        self.begin_naps(stage);
+        self.begin_naps(stage, same && !renumbered);
         self.tilts.begin();
         self.cubes.begin();
         if self.follow_tabs(stage, grid, into.allows_lenses()) {
