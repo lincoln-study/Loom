@@ -8746,12 +8746,7 @@ control_calls! {
     fn loom_format_builtin(op:u8) -> bool = false, matches!(op,81..=87 | 102 | 103);
     fn loom_format_locale(name:*const u8,n:usize) -> u8 = 0, code_text(name,n,0,crate::page::library::locale_flags);
     fn loom_format_names_zone(name:*const u8,n:usize) -> bool = false, code_text(name,n,false,|s|s.contains(['z','v','V']));
-    fn loom_format_digits(digits:isize) -> isize = 0, digits.clamp(0,12);
     fn loom_format_degrees(celsius:f64,fahrenheit:bool) -> f64 = 0.0, (if fahrenheit { celsius*9.0/5.0+32.0 } else { celsius }).round_ties_even()+0.0;
-    fn loom_format_lms(r:f64,g:f64,b:f64) -> crate::page::color::Components = crate::page::color::Components([0.0;4]), {
-        let [x,y,z] = loom_runtime::environment::lms([r,g,b]);
-        crate::page::color::Components([x,y,z,0.0])
-    };
     fn loom_format_fields(name:*const u8,n:usize) -> LoomBridgeAnswer = FAILED_ANSWER, code_text(name,n,FAILED_ANSWER,crate::page::library::fields);
     fn loom_format_replacing(name:*const u8,n:usize,fields:*const u8,len:usize) -> LoomBridgeAnswer = FAILED_ANSWER, code_text(name,n,FAILED_ANSWER,|s|lend(fields,len,|d|d.map_or(FAILED_ANSWER,|values|crate::page::library::replace(s,values))));
     fn loom_format_zone_field(name:*const u8,n:usize) -> u8 = 0, code_text(name,n,0,crate::page::library::zone_field);

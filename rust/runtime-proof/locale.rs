@@ -173,7 +173,7 @@ impl FactHost for LocaleHost {
                 request.push(',');
             }
             write!(&mut request, "[{}", query.opcode).unwrap();
-            for &arg in query.arguments {
+            for &arg in query.formatter_arguments(values)?.iter() {
                 request.push(',');
                 encode(values, arg, &mut request, 0)?;
             }

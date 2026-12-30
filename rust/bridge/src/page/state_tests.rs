@@ -1005,6 +1005,43 @@ fn raw_currency_percent_sizes_and_days_use_fields_on_open_and_update() {
 }
 
 #[test]
+fn the_host_gets_ready_digits_and_the_numbers_of_a_color() {
+    extern "C" fn locale(_: u64, kind: u32, request: u64, _: usize) {
+        if kind != host::LOCALE_FIELDS { return }
+        let fields = host::with_fast_request(request, |bytes| match bytes {
+            [75, 3, 0, 0, 0, numbers @ ..] => {
+                let numbers = numbers.chunks(9).map(|n| f64::from_le_bytes(n[1..].try_into().unwrap()));
+                numbers.clone().chain(numbers.map(f64::cbrt)).map(num).collect()
+            }
+            [55 | 85, _, 0, 0, 0, _, _, _, _, _, _, _, _, _, 3, digits, 0, 0, 0, 0, 0, 0, 0, ..] => {
+                vec![text(&digits.to_string())]
+            }
+            _ => vec![text("free")],
+        });
+        if let Some(fields) = fields {
+            host::answer(request, Some(&[b"LPI1".to_vec(), list(&fields)].concat()));
+        }
+    }
+    let document = motion_tests::test_document(r#"
+        state n = 0.5
+        VStack {
+            Rect().height(formatNumber(n, 20) == "12" ? 10 : 0)
+            Rect().height(formatNumber(n, -5) == "0" ? 11 : 0)
+            Rect().height(formatNumber(n, "7") == "7" ? 12 : 0)
+            Rect().height(formatNumber(n) == "free" ? 13 : 0)
+            Rect().height(formatPercent(n, 99, "en") == "12" ? 14 : 0)
+            Rect().height(formatPercent(n, nil, "en") == "free" ? 15 : 0)
+            Rect().height(abs(oklch([n, n, n])[0] - 0.598) < 0.001 ? 16 : 0)
+        }
+    "#);
+    let config = commands(&[list(&[]), vec![7, 0, 0, 0, 0], vec![0], vec![2], text("rawInputs")]);
+    let page = open_hosted(Some(&document), 2, Some(&config), host::Asker::new(0, locale));
+    assert_eq!(page.state, crate::DONE);
+    assert_eq!(heights(page.id), [10., 11., 12., 13., 14., 15., 16.]);
+    assert!(crate::free(page.id));
+}
+
+#[test]
 fn raw_durations_and_local_times_survive_a_theme_change_without_host_builtins() {
     extern "C" fn locale(_: u64, kind: u32, request: u64, _: usize) {
         if kind != host::LOCALE_FIELDS { return }

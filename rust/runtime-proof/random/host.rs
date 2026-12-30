@@ -319,7 +319,7 @@ impl FactHost for CombinedFactHost {
                 request.push(',');
             }
             write!(&mut request, "[{}", query.opcode).unwrap();
-            for &arg in query.arguments {
+            for &arg in query.formatter_arguments(values)?.iter() {
                 request.push(',');
                 encode_locale_arg(values, arg, &mut request, 0)?;
             }

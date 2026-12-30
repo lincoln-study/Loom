@@ -8,7 +8,7 @@ use crate::builtins::{
 use crate::model::Value;
 use crate::session::Input;
 use crate::values::{Arena, COLLECTION_LIMIT, Error, Result, STATE_BYTES, STRING_BYTES, Values};
-use std::collections::HashMap;
+use std::{borrow::Cow, collections::HashMap};
 
 #[derive(Clone, Copy, Debug)]
 pub enum Answer<'a> {
@@ -39,7 +39,24 @@ pub struct Query<'a> {
     pub arguments: &'a [Value],
 }
 
-pub use crate::builtins::color::{Adjustment, Blend, Color, cube_root_inputs, hsl, lms, pack_components};
+impl<'a> Query<'a> {
+    pub fn formatter_arguments(&self, values: Values<'_>) -> Result<Cow<'a, [Value]>> {
+        let at = |i: usize| self.arguments.get(i).copied().unwrap_or(Value::Null);
+        Ok(match (self.opcode, values.integer(at(1))) {
+            (55 | 85, Some(digits)) => {
+                let mut arguments = self.arguments.to_vec();
+                arguments[1] = Value::Int(digits.clamp(0, 12));
+                arguments.into()
+            }
+            (75, _) => cube_root_inputs(values, at(0))?.map(Value::Double).to_vec().into(),
+            (87, _) => Cow::Borrowed(&[]),
+            (102, _) => vec![Value::Null, at(1)].into(),
+            _ => self.arguments.into(),
+        })
+    }
+}
+
+pub use crate::builtins::color::{Adjustment, Blend, Color, cube_root_inputs, hsl, pack_components};
 pub use crate::builtins::locale::locale_name;
 pub use crate::builtins::format_batch::FormatBatch;
 pub use crate::builtins::locale_integer::LocaleInteger;

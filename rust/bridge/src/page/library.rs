@@ -383,14 +383,9 @@ fn locale_fields(
             return Err(Error::Unsupported("missing native formatter"));
         }
         let mut request = Writer(vec![query.opcode]);
-        let language = [Value::Null, query.arguments.get(1).copied().unwrap_or(Value::Null)];
-        let args = match query.opcode {
-            87 => &[][..],
-            102 => &language[..],
-            _ => query.arguments,
-        };
+        let args = query.formatter_arguments(values)?;
         request.count(args.len()).ok_or_else(limit)?;
-        for &arg in args {
+        for &arg in args.iter() {
             request.value(values, arg, 0).ok_or_else(limit)?;
         }
         asker.ask_with(super::host::LOCALE_FIELDS, &mut request.0, |reply| {

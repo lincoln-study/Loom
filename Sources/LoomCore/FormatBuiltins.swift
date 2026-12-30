@@ -305,8 +305,7 @@ public enum LoomLocaleFormatters {
                   let locale = Self.locale(argument(2), fallback: environmentLocale) else { return .null }
             let option = argument(1) ?? .null
             guard option.isNull || option.asInt != nil else { return .null }
-            let digits = option.asInt.map(loom_format_digits)
-            return Self.percent(fraction, maxFractionDigits: digits, locale: locale).map(VM.string) ?? .null
+            return Self.percent(fraction, maxFractionDigits: option.asInt, locale: locale).map(VM.string) ?? .null
         case .formatDatePattern:
             guard let seconds = argument(0)?.asDouble,
                   let pattern = argument(1)?.asString,
@@ -324,14 +323,14 @@ public enum LoomLocaleFormatters {
         let first = arg(0)
         switch fn {
         case .oklch:
-            return cubeRoots(first)
+            return arguments + arguments.compactMap(\.asFiniteDouble).map { .double(cbrt($0)) }
         case .formatNumber, .formatCurrency:
             let number: NSNumber
             if case let .int(i) = first { number = LoomFormatters.exactNumber(Int64(i)) }
             else if let n = first.asFiniteDouble { number = NSNumber(value: n) }
             else { return [.null] }
             let code = fn == .formatCurrency ? arg(1).asString : nil
-            let digits = fn == .formatNumber ? arg(1).asInt.map(loom_format_digits) : nil
+            let digits = fn == .formatNumber ? arg(1).asInt : nil
             return [LoomFormatters.formatNumber(number, locale: locale, currencyCode: code, maxFractionDigits: digits).map(Value.string) ?? .null]
         case .formatDate, .relativeDate:
             guard let n = first.asFiniteDouble else { return [.null] }
@@ -375,13 +374,5 @@ public enum LoomLocaleFormatters {
             return [.double(range.start.timeIntervalSince1970), .double(range.end.timeIntervalSince1970)]
         default: return nil
         }
-    }
-
-    private static func cubeRoots(_ value: Value) -> [Value]? {
-        guard let items = value.asList, items.count == 3 else { return nil }
-        let rgb = items.compactMap(\.asFiniteDouble)
-        guard rgb.count == 3 else { return nil }
-        let lms = loom_format_lms(rgb[0], rgb[1], rgb[2])
-        return [lms.r, lms.g, lms.b, cbrt(lms.r), cbrt(lms.g), cbrt(lms.b)].map(Value.double)
     }
 }
