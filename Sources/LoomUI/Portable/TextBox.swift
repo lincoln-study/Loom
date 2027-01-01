@@ -251,7 +251,7 @@ package final class TextBox {
     }
 
     private func computeServingLimit() -> CGFloat {
-        var asked: [(line: LoomShapedLine, range: NSRange)] = [], widths: [CGFloat] = []
+        var asked: [(line: LoomShapedLine, range: NSRange, ink: Bool)] = [], widths: [CGFloat] = []
         let totalLength = string.length
         for i in 0 ..< lines.count - 1 {
             let r0 = lines[i].characterRange
@@ -276,11 +276,12 @@ package final class TextBox {
                 }
             }
             guard p > r1.location else { return width }
-            asked.append((lines[i + 1], NSRange(location: r1.location, length: p - r1.location)))
+            asked.append((lines[i + 1], NSRange(location: r1.location, length: p - r1.location), false))
             widths.append(lines[i].metrics.width)
         }
         var limit = CGFloat.greatestFiniteMagnitude
-        for (((next, range), lineFull), (x0, x1)) in zip(zip(asked, widths), LoomShapedLine.offsets(asked, in: string)) {
+        for (((next, range, _), lineFull), spot) in zip(zip(asked, widths), LoomShapedLine.spots(asked)) {
+            let x0 = spot.start.primary, x1 = spot.end.primary
             if next.mixesDirections, let first = next.directionRuns.first(where: { $0.range.location == range.location })?.extent, first.minX >= 1 { return width }
             guard abs(x0) < 0.5, x1 > x0 else { return width }
             let needed = floor(lineFull + (x1 - x0) - 2)
