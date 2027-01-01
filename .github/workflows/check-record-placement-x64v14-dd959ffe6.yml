@@ -1,0 +1,159 @@
+name: Record native Intel Mac text placement
+on:
+  push:
+    branches: ['check-record-placement-*']
+permissions:
+  contents: read
+jobs:
+  mac:
+    if: github.repository == 'lincoln-study/Loom' && github.event.repository.fork == true
+    runs-on: macos-26-intel
+    timeout-minutes: 110
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      SWIFT_DETERMINISTIC_HASHING: '1'
+      TZ: UTC
+      ORIGINAL: '58d1b433453714472a1d4e2266f307c7c03eb904'
+      CANDIDATE: 'dd959ffe6dd89bf715a6e3466bf24b2a335158f9'
+      MACOSX_DEPLOYMENT_TARGET: '14.0'
+      CARGO_BUILD_JOBS: '8'
+      SUITES: 'TextFlowTests|CoreTextBackendTests|CoreTextBackendQuotesTests|PreparedTextSharingTests|SharedTypesetterTests|SharedTextBoxTests|TextCacheLRUTests|TextWidthTests|WidenedTextTests|NarrowTextTests|TextBoxHeightTests|DrawnTextBoxTests|HostTextTests|LabelLayoutOptionsTests|HostTextActionTests|HostTextRichTests|HostTextSpanTests|SpoilerTests|CaretOffsetTests|LoomShownTextSelectionTests|AccessibilityGroupRefreshTests'
+    steps:
+      - name: Check host and unpack original test inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(uname -m)" = x86_64
+          mkdir -p record-mac/check
+          cd record-mac
+          { sw_vers; xcodebuild -version; swift --version; uname -m; echo 'Swift target x86_64-apple-macosx14.0'; } | tee host.txt
+          printf '%s' 'H4sIAAAAAAAC/+1ZS2/c1hX2Wr/ilgkKEh0xM6OHlUEd1VatxI0TCZbcpJAHBsW5o6HFIWmSY0k2BKSF3QIF0iIFimySCgic2imSRVZNUBT9GZZ2QhdBl/4J/c65lxQ5Q0qKEXRTE5gheR/nfc+Lq77jyqEM0hvSDeOeF2ytyyRN7GTH66cXfpiriWt+dpbvuMbu7WZ7biYbU+OtmfnW3AXRvPA/uEZJ6sRAf+H/8/KGURinYjkcBT0n9cJgSo+8v0SGMPWK1xeuE1zjQXMpjOW63E2tbFU2MPWKDHpef+pnKTY5m74UesH1MBzSouqZm9empvpe4PjC9Z0kEavV1tjR1Cw5iRQPpgSu/ihwBYFUK2Uv32paIh3E4U6iV9Lly1TI4J64JFbj0JVJci3oh3ZUeMasF4cBASjtipx0gG1pvEc03Ax2YicysXjDuL6y8s7t1euXl66+c/Xd9dsrN9eNrpXvvefEImbSEmzfWEtjMNM1TxYwA5tempi3xW5HLL257IdOaonpN4RaLB7oB/Pn4QhyM3ctG+tXnTSVcdAQsdPzsLE1b4n9MtQo9CCG2yIisKv0wmAzIgB4gxFH9q7VEPpxz+qOwwH9BCYmMBDzBBSFJ7bD2NvyAkv8RMON7R2vlw4y2LE9kN7WIJ1EMAoU/8Dw7toNJ9iSCsW1IGUqY9sPXbZKsGv7MthKB0UgpKAEGpOBKyFl4z0Wd6s9I5ygJ45+c/j10e8Pn4qjR0e/FYdPjh4ePTr86vDvh1+I7z7+/LtPvvzP3/4ijh9/e/z4X8ePnx5//uHx478ef/6BOP724fE3Hx9/85l4fvDko+cHf/znvz/48PnBn/4h5K3Rg5lma188++LZJ8/+/OxTWxhljhIZe5JYCpyh7GgFNsRtmOpuWnxnCcGwN7Tiuw3h+N5W0BGX6QZubHJMaQOQ0lHs+B1xJQx9jPcdP5GNHG3x8oIepJEbExY3ITiS/dhu0fd2ZS9fuIiJwPMbwveGHtZC/mqvO8LbTbwu8Hsl0i2cNTA1jiH23EF5rOJc5krcS1I5xELyJWv8YqYDSSK0fbad0ha13E4GTix7V8JdmSgGSovoBEaxvOeFI8iZAGPlYmlJP4yFCVBRQ+nDggS1ZuAQRkMZO6nswaE8mOCcqPaCaESC0hIQi6xlHAN9bmMZSVgvySazUogUnhZCJayW6PCOCeBEej9kJSzjthZJ10y8+5BGa9aaWA0PTdSwSnFqaCOEFsi3+NTx+Sf5qPn9SmTbck8L/225ZypbZe4aDK7D/2QegbyuTIQtJbdZvjXAVOxtg0ptAggpMqY9ndOMtnylMY4RH/kOWR9Zapyk1wHkmjZuZeQNfU+W43B4Q5k4W3p+YPgcDXmLHqkUXaa8B5XEQTA2KxXexahdkUROQCKG2JPU3LCV4zc3DNpqdOgos0GwSK2u1Z2kZL+KNjpDPyRhtfKvpdhYiWRAet8WBvy5QU/F6UGaRknntdfkrjOMfIlQsGWAvcYLYBp4PShUoUkQWnwZ0/QmPIgJq5AvCPb5wR9+zTDlMLzjFWdmXpTSW4GBQ66UCcB3R2EqaT7f4PWKy+8yejf0w7g47LgujNNgc6im4lxmQkd/M9ydyFG0j8SUCTfXIXPQXq4jsvBMQWoSB2BcThDI0qt3R45vAgK7k8Rm19UgbDrk50PVgDgHIoePBEinDQhvwV63mAeVfLGnfAz74RO8Z7jiTAoxJRDARZtsF7HBcZEpcVpRu0fxgU0Fpja8bu36gce+NIva5nQLYmwqqu2hBI9uYuOMvEcSFq+J9tgUS75qDAbV6tpDJ6phkAkoMWY6aZ7fmUgEXwUZex3RtKxKAPuVo1pFHVHSD3FYS4XBcoYlq+yN38jAlfQwrtJCnRRiAjLDKEkOL3HqGx3NCWKKA3mz914Pr8t+Wn8aDZYStnJKOSk/QqR80+SCTB+nHHZjW0ZEZZYwLOYmr2g0dwYyRhx7ADGLS5eUkYl9SywunhXbDES0JOO551FSjeh2A4NK3WJjTKKvNu1cqEpcGPFKYhJGGm7LIJtap5eucJIxNe7X+JXq5LGvTlCec4s3VP5YHvypOivKi+mcPF/Eb5VLxPQ4oHo7h0Fqp9sVJVDJaFN7zx2P/JgS0/cw97pqtu5obPl70YAPPJUkJjQShYlH5BedWpdnkI94riwsroRKbg4GQQ5uaZ3Smjdl+iZhIYMwlfNzkh/Bw6xjpHuaN4A7YvcLjLw4g7REgyaQWLV7SQxqK1QMEyQz94KRrBFbJg6vp50f4+kWE9xmntnyzToVDoSo4LDzKsGx78s4/D6wwn4/kdopL1OOuPtidJE4HZ+KlaVljhlmZqkMRFnxmVBKikhICZQjo7L6MWR39rbVzLqKOyGts3cqS7ymbLC4W8unHoKycduJkOn1TLIESqtX+h1St3ZRMGi4JQsOrxZMfjCqIGGSIJkcGqxT7FLRXwXiVD6qzZb9iGKPPYl6rF+as8Cr87f6DZpcXq6fq92ORIQ4F4kcJLRGlOjHYsJprJbpnwSlujMAlbd98Oz07jkoTEvNmTLt3NirQZqrCs/nzVaphki0Y6domKgEVed728pSbml+rUoQKtM+b9ZiuE5C4ZWyVCouUHobqgLnpAFpvJGXu+U8I08tqP41qPyujqgGF8AGd05Mfgb5O790/BFHcV1/GnklynipfM0QqTeO+BTmjayYrcbGpTzW8J3FRUA4GTGCMJAGV2pDzrt0oW64zCXR56qyRRe+GNRPjNwdMG53UINaxV+jUwjLlHdkjS2D2hSYVabGazBQ7gfmo1lbsAaVbgUwp7QnfyctxWR32Yx+IwZgksQAbnUMhKPYlWWQODNrPDx+5spVBA4fiXijjmC2XpXpaSsm887K5rcAszgJPJnJT6by9tDrvc/5vHr+laW0a9TldFnJnGSqUa83+HxZJWK4Xs3WqRdNDzd8gbAfUz1Xi4or6QwAvxTQFMAwwioo3cpD3XNSR5exv1hbeXdNxh6O0n1Wj02TnPXR1MrmHYDuaDfQEGHEbg9mZydI7GTvbbmHYsOm9eEovZq4TgTzXPOdZCCTirJad+ozZ6b7dz2M9ti9EHYEVGC4ub68YCfS71d4pqx4UL5tqtoTjnWvuW2CDedoGRZaf7R1ooNM/m9mHrlK63X+azVEuz2Hv4V5vM7iCbMnoic563a1Ecu+H+7AbSh6dKOgEGyLi6lUmlYLCjs22rOEcGaB/oBQvRLW9uzr+Jubob+L+JtvnTS7beqByLgakY9SZ4Km8a2NvOvdnrXnqgEpn1oPCTovg8m75tR4yrvlrdftmYt1KFCo4WwdPTr8+vCrw6eHT/gzBD0cPTz8Vn18uBVk3w3Es89w++TZp6qVNE5X3vJX6DPKWhdLdFUTomJD4yyYmqV2027XcERRISgquHURKiz9dSfA5h8D6glkuNMZmeew+3bbIvNaINvRf91JK8h0tGBfnDsXHdoNNgoIN9ozdHLa+JtpNbvZR4x6GIETx3xujOcHHz0tfCrKvhQ9P/jdl/g9uWKQAAEW4AF9rt2tsb7WQjUmOYzSPUJksCwKPowqysJ3GhSWG8REg3pPQDc7XkMWoWLf9C1OCAj0MrXaOW/UZnkimPlZkguf7WaF8PV3I3fEFeWMWERV2SECmDCCX+P/4J3VN5TMA99BDJQ9M5ERIm9KeSG1W+nbIt1LolF7Efy9VJppuIx41+HvtaAvDYeeiwJoLzNM8KF9uT1K+wUh668nm0gRuadzSVR93b1yee2q0a34ciV3I4Qi2dOBS5vzSeGiqMqgT9KBQO176QS/U6c0ZDNR6d5rRoFdUZqqpioVxQ1Ixou5sXrfizIYJ7uts7qsORHrkKdJwOwms2BLn7+7J4o6nmkp5mBT+Wd5gSqij/wEutHKFrcUadT6tMZYHo+X+1P7UxdeXi+vl9fL6+X1w13/BSdknVoAKAAA' | base64 -D | tar -xzf - PlacementRecordingTests.swift
+          printf '%s' 'H4sIAAAAAAAC/+1YT2/bNhTP2Z+C1dpUmuXEdp00Q+IBgZcUBdIeknQbMOdASVQsWKI0imocFAHyBYr2MmA75ZLtMgy7bbts+xjrMcgXWD7CHkXLkvwndlCsO4y/gyw+Pv4e+d7jI2XMOfOshJN4xV76l1AHrLda6S9g/Hft8eNm9i7ljfqjRnMJ1Zc+AJKYYwbml/6f+Mijtp84BG11QkZ2w4Q6mHshXS03V3qfVnLVmDteWBbhOCaMC1kFHMo9G3V2DyC16PE+cVHMmW6HNObI7mGGPuZkwA30qoIAjPCE0ZF6hxHMyRce73WkQH/+Ym/PRGKIifqZ2g61Qwd+XxzubhiblbOKRzkKsEf1jLdoT8SYx18dtV9pmok0LB5Xl99cff/6+vz11eWv6Obix19uLt78Ljr+evvup3c/d3mqadldSsG0aNxcXP4BSn/CmOvvzv/+7Y12tjlhyoL596WpLtVMrcvSh3wf7DS7g416d7C9UW5+Mo0qwGzIFAjz1+c/yFl8e35PvARBNkis3Q6DCDMvhvHtuhS7IdNFlxCgeGt9E1WrsTESWyC2ttY2q1UrFwYgDLZaIAxyIUyHHhPokS9pt3zNnC1QDHjEiOsN2iLuQ9/HR4aJLJaKhj6yhEgsMhXK1QZHxmaB8VnCseWTnFikQbucK0OdThidylypm9J8iekpdcgA4XzwE8L3CD3mPX2KtlTZjiJCHT1NPYvNUQDZ4b6uOZ7rEkaE2xMXaDVj2oK2s7Lr5EtzE9+H2Y13lRY5XGCJcpIr8rE99JkuWGFu+yJaz3Cf6HUYbqYb8DaSA8JHomkck15MKY3MDXboh0wbNS0ck5InPFeXGbTcMO5sHnOzMcsSI84MQ833NNQnjOZ2Qt8ZC+1dqauN2auw/KTsLydMIPzoxHN4r73eWmmuFU0/TwKLMJFELzGMbGcSmTsyafqZcNcPMV9vHZ5GxFxOCadl6GeeLQo/ZqeCFsNCYqDNpTP33qQjnhQcEUtPgGOFetmBOTm47nOxED21OxaAdIlzdoCLYF/C28z9JGcrao6Z2pjLB/GeSSZOq4PEigvn1ZQtg/nCpQDPqwNFh8PMFqkH42Idj6c61AXptbnO6JOIv7c3qo2F/WHfxR9icncokPaUHS/yYvG9PcEwdQsMy6Rt1CAR5qS0vE3pnd2drxPsQ6RsY3bvVGtZjA3ztm6gLfCK4z47KD047b2t2xcCtwDPGI1edGaFUoBNT5aBuUXDzjSL84VLSH7pKUZrn/gEDpzRwZ5LxCmet2SY87Y8FfO2SNtieximXDBZOrKebCPlknSbFoYWGzJl87Y95DxLnxH4g7u69sBBRPgVle/mSO60GGHqpIU69RlysmrqkVjcPgu+Si/M8v5PgeIlqaU3spW49198/8HHXn38+2+99Uh9/32Q7797q5ZHV+F+1qvEhKMaSSo9uL+27+u2g7T7uuMxigMCr3XN0NDyMopOHKPCgwhUgj4nQYRqQsBwhB6yANWYC8rQrz1EO18+PawMbJZQZPtQIVHNtfzQ7segIays4sLfDxr0MjB1ErL+eIrXQsm5KrOYaJWx5pKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCwgj/AEx1lksAKAAA' | base64 -D | tar -xzf - -C check attributes.c native-break.sh
+          echo "3f6641f16bee40ed534e4b30b0daeb8f6dd871e01bee52f68290d18312ebcb3f  PlacementRecordingTests.swift" | shasum -a 256 -c -
+          echo "76b2eecb105cd16a1ee78b822d194cff840f14a17ed9749e2222b715161cbfc6  check/attributes.c" | shasum -a 256 -c -
+          echo "722f58c02604e78a3352c3770866a077e6719cef3dfcc701e7d602ad90b12a1b  check/native-break.sh" | shasum -a 256 -c -
+          echo "$SUITES" > suites.txt
+      - name: Check out original at its exact SHA
+        if: ${{ !cancelled() }}
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.ORIGINAL }}
+          persist-credentials: false
+          path: original
+      - name: Check out candidate at its exact SHA
+        if: ${{ !cancelled() }}
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CANDIDATE }}
+          persist-credentials: false
+          path: candidate
+      - name: Compare 480 native hard breaks and attributes
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash record-mac/check/native-break.sh 2>&1 | tee record-mac/hard-break.log
+          grep -Fx '480 equal CoreFoundation strings and attribute dictionaries' record-mac/hard-break.log
+      - name: Record original placement
+        if: ${{ !cancelled() }}
+        shell: bash
+        working-directory: original
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          test "$(git rev-parse HEAD)" = "$ORIGINAL"
+          out="$GITHUB_WORKSPACE/record-mac"
+          git rev-parse HEAD | tee "$out/before.sha"
+          unset LOOM_PORTABLE LOOM_PLACEMENT_BASE
+          export LOOM_PLACEMENT_OUT="$out/before.jsonl"
+          test ! -e "$LOOM_PLACEMENT_OUT"
+          recorder=Tests/LoomUITests/PlacementRecordingTests.swift
+          test ! -e "$recorder"
+          cp "$out/PlacementRecordingTests.swift" "$recorder"
+          trap 'rm -f "$recorder"' EXIT
+          bash Scripts/build-rust.sh 2>&1 | tee "$out/rust-before.log"
+          swift test -j 8 --no-parallel -Xswiftc -target -Xswiftc x86_64-apple-macosx14.0 --filter PlacementRecordingTests.testRecordedPlacement 2>&1 | tee "$out/before.log"
+          test -s "$LOOM_PLACEMENT_OUT"
+          test "$(wc -l < "$LOOM_PLACEMENT_OUT")" -eq 74
+          shasum -a 256 "$LOOM_PLACEMENT_OUT"
+      - name: Record candidate placement
+        if: ${{ !cancelled() }}
+        shell: bash
+        working-directory: candidate
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          out="$GITHUB_WORKSPACE/record-mac"
+          git rev-parse HEAD | tee "$out/after.sha"
+          unset LOOM_PORTABLE LOOM_PLACEMENT_BASE
+          export LOOM_PLACEMENT_OUT="$out/after.jsonl"
+          export LOOM_PLACEMENT_BASE="$out/before.jsonl"
+          test ! -e "$LOOM_PLACEMENT_OUT"
+          recorder=Tests/LoomUITests/PlacementRecordingTests.swift
+          test ! -e "$recorder"
+          cp "$out/PlacementRecordingTests.swift" "$recorder"
+          trap 'rm -f "$recorder"' EXIT
+          bash Scripts/build-rust.sh 2>&1 | tee "$out/rust-after.log"
+          swift test -j 8 --no-parallel -Xswiftc -target -Xswiftc x86_64-apple-macosx14.0 --filter PlacementRecordingTests.testRecordedPlacement 2>&1 | tee "$out/after.log"
+          test -s "$LOOM_PLACEMENT_OUT"
+          test "$(wc -l < "$LOOM_PLACEMENT_OUT")" -eq 74
+          shasum -a 256 "$LOOM_PLACEMENT_OUT"
+      - name: Verify the two Intel recordings byte for byte
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd record-mac
+          test "$(cat before.sha)" = "$ORIGINAL"
+          test "$(cat after.sha)" = "$CANDIDATE"
+          shasum -a 256 before.jsonl after.jsonl | tee hashes.txt
+          for file in before.jsonl after.jsonl; do
+            test "$(wc -l < "$file")" -eq 74
+          done
+          cmp before.jsonl after.jsonl
+      - name: Run original serial suites
+        if: ${{ !cancelled() }}
+        shell: bash
+        working-directory: original
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          test "$(git rev-parse HEAD)" = "$ORIGINAL"
+          test ! -e Tests/LoomUITests/PlacementRecordingTests.swift
+          unset LOOM_PORTABLE LOOM_PLACEMENT_BASE LOOM_PLACEMENT_OUT
+          log="$GITHUB_WORKSPACE/record-mac/serial-before.log"
+          swift test -j 8 --no-parallel -Xswiftc -target -Xswiftc x86_64-apple-macosx14.0 --filter "$SUITES" 2>&1 | tee "$log"
+          grep -Eq 'Executed [1-9][0-9]* tests?,' "$log"
+      - name: Run candidate serial suites
+        if: ${{ !cancelled() }}
+        shell: bash
+        working-directory: candidate
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          test ! -e Tests/LoomUITests/PlacementRecordingTests.swift
+          unset LOOM_PORTABLE LOOM_PLACEMENT_BASE LOOM_PLACEMENT_OUT
+          log="$GITHUB_WORKSPACE/record-mac/serial-after.log"
+          swift test -j 8 --no-parallel -Xswiftc -target -Xswiftc x86_64-apple-macosx14.0 --filter "$SUITES" 2>&1 | tee "$log"
+          grep -Eq 'Executed [1-9][0-9]* tests?,' "$log"
+      - name: Verify both checkouts
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for tree in original candidate; do
+            git -C "$tree" diff --exit-code HEAD -- Sources Tests
+            test ! -e "$tree/Tests/LoomUITests/PlacementRecordingTests.swift"
+          done
+      - name: Preserve both recordings, inputs and all test logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mac-placement
+          path: record-mac/
+          if-no-files-found: error
+          retention-days: 10
