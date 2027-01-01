@@ -1,0 +1,33 @@
+name: Check code field completion on both native hosts
+on:
+  push:
+    branches: ['check-field-host-base']
+permissions:
+  contents: read
+jobs:
+  field:
+    if: github.repository == 'lincoln-study/Loom' && github.event.repository.fork == true
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      LOOM_REV: 'dea0b9cc759f748dd30ad06a315b6e96e2918326'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.LOOM_REV }}
+          persist-credentials: false
+      - name: Run existing bridge completion cases in order
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(git rev-parse HEAD)" = "$LOOM_REV"
+          rustc --version
+          echo "$RUNNER_OS $LOOM_REV"
+          cargo test --locked --manifest-path rust/Cargo.toml -j 4 -p loom-bridge --features language-server --lib -- code_finished:: --test-threads=1
