@@ -1,0 +1,865 @@
+name: Windows Japanese sample popup diagnostic
+on:
+  push:
+    branches: ['check-editor-win-jp']
+permissions:
+  contents: read
+jobs:
+  hosted:
+    if: github.repository == 'lincoln-study/Loom' && github.event.repository.fork == true
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      LOOM_REV: '955866e7010a493b635fa6030ff566ca042d15df'
+      LOOM_PORTABLE: '1'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_JOBS: '4'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.LOOM_REV }}
+          persist-credentials: false
+      - name: Verify the tested commit and allocate temporary output
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Write-Host "Runner $env:RUNNER_ENVIRONMENT / $env:RUNNER_OS / $env:RUNNER_ARCH / $env:ImageOS / $env:ImageVersion"
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') { throw 'Disposable Windows runner required' }
+          if ($env:LOOM_REV -cnotmatch '^[a-f0-9]{40}$' -or (git rev-parse HEAD) -cne $env:LOOM_REV) { throw 'Wrong source revision' }
+          $dir = Join-Path $env:RUNNER_TEMP ("loom-" + [guid]::NewGuid().ToString('N').Substring(0,12))
+          $null = New-Item -ItemType Directory -Path $dir
+          $acl = Get-Acl -LiteralPath $dir
+          $acl.SetAccessRuleProtection($true, $false)
+          $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+          $acl.SetAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new(
+            $user, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'))
+          Set-Acl -LiteralPath $dir -AclObject $acl
+          $null = New-Item -ItemType Directory -Path "$dir\evidence"
+          "MATRIX_WORK=$dir" >> $env:GITHUB_ENV
+          "LOOM_HOST_LIBRARY=$dir\native\debug" >> $env:GITHUB_ENV
+          "LOOM_RUST_LIBRARY=$dir\native\debug" >> $env:GITHUB_ENV
+          "Loom $env:LOOM_REV", "Runner $env:RUNNER_ENVIRONMENT / $env:RUNNER_OS / $env:RUNNER_ARCH / $env:ImageOS / $env:ImageVersion" | Set-Content "$dir\evidence\source.txt"
+          Get-FileHash Devkit/desktop/Tests/ime/hosted.py, Devkit/desktop/Tests/ime/hosted/main.swift |
+            ForEach-Object { "$($_.Hash) $([IO.Path]::GetFileName($_.Path))" } >> "$dir\evidence\source.txt"
+      - uses: compnerd/gha-setup-swift@main
+        with:
+          swift-version: swift-6.2.3-release
+          swift-build: 6.2.3-RELEASE
+      - name: Build GPUI with the matching Rust bridge
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          swift --version
+          rustc --version
+          python --version
+          cargo rustc --manifest-path Devkit/gpui/Cargo.toml --target-dir "$env:MATRIX_WORK\native" --locked --lib --crate-type cdylib --features capture,loom-bridge/language-server
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item "$env:LOOM_HOST_LIBRARY\loom_gpui.dll.lib" "$env:LOOM_HOST_LIBRARY\loom_gpui.lib"
+      - name: Build HostedEditorInput with its embedded Windows manifest
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $argsForBuild = @('--package-path', 'Devkit/desktop', '--scratch-path', "$env:MATRIX_WORK\swift")
+          Get-PSDrive -PSProvider FileSystem | Select-Object Name,Free
+          $compile = @('--product', 'HostedEditorInput', '-Xswiftc', '-gnone', '-Xswiftc', '-suppress-warnings', '-Xswiftc', '-driver-use-filelists', '-Xswiftc', '-driver-batch-size-limit', '-Xswiftc', '16')
+          swift build @argsForBuild @compile -j 4 2>&1 | Tee-Object -FilePath "$env:MATRIX_WORK\evidence\swift-build.txt"
+          $buildCode = $LASTEXITCODE
+          if ($buildCode -ne 0) {
+            Write-Host "Initial build returned $buildCode. Checking remaining work with one job."
+            Get-PSDrive -PSProvider FileSystem | Select-Object Name,Free
+            swift build @argsForBuild @compile -j 1 -v 2>&1 | Tee-Object -FilePath "$env:MATRIX_WORK\retry.txt" | Where-Object { $_ -match '(error:|failed|LNK[0-9]+|fatal|exception)' } | ForEach-Object { "$_".Substring(0,[Math]::Min(500,"$_".Length)) }
+            $buildCode = $LASTEXITCODE
+            Get-Content "$env:MATRIX_WORK\retry.txt" -Tail 25 | ForEach-Object { $_.Substring(0,[Math]::Min(450,$_.Length)) } | Tee-Object -FilePath "$env:MATRIX_WORK\evidence\retry-tail.txt"
+            if ($buildCode -ne 0) { exit $buildCode }
+          }
+          $bin = swift build @argsForBuild --show-bin-path
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exe = Join-Path $bin 'HostedEditorInput.exe'
+          Copy-Item "$env:LOOM_HOST_LIBRARY\loom_gpui.dll" $bin
+          Get-FileHash $exe, "$bin\loom_gpui.dll" |
+            ForEach-Object { "$($_.Hash) $([IO.Path]::GetFileName($_.Path))" } >> "$env:MATRIX_WORK\evidence\source.txt"
+          "HOSTED_EXE=$exe" >> $env:GITHUB_ENV
+      - name: Register the existing input services on this disposable runner
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $list = Get-WinUserLanguageList
+          foreach ($tag in 'ja-JP', 'zh-CN', 'ko-KR') {
+            if ($list.LanguageTag -notcontains $tag) { $list.Add($tag) }
+          }
+          Set-WinUserLanguageList -LanguageList $list -Force
+          Start-Sleep -Seconds 2
+          Add-Type -AssemblyName System.Windows.Forms
+          foreach ($lang in [System.Windows.Forms.InputLanguage]::InstalledInputLanguages) {
+            if ($lang.Culture.Name -in 'ja-JP','zh-CN','ko-KR') {
+              "$($lang.Culture.Name) $($lang.LayoutName) $($lang.Handle)" |
+                Tee-Object -FilePath "$env:MATRIX_WORK\evidence\profiles.txt" -Append
+            }
+          }
+      - name: Check Japanese input and verified popups, four diagnostic cases only
+        shell: python
+        timeout-minutes: 30
+        run: |
+          import ctypes as C
+          from ctypes import wintypes as W
+          import json
+          import os
+          from pathlib import Path
+          import struct
+          import sys
+          import threading
+          import time
+          import traceback
+          import zlib
+
+          sys.dont_write_bytecode = True
+          sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
+          sys.path.insert(0, str(Path("Devkit/desktop/Tests/ime").resolve()))
+          import hosted as H
+          from hosted import check, waits
+
+          work = Path(os.environ["MATRIX_WORK"])
+          out = work / "evidence"
+          exe = Path(os.environ["HOSTED_EXE"]).resolve(strict=True)
+          check(exe.name == "HostedEditorInput.exe" and exe.is_relative_to(work), "unexpected executable")
+          check(os.environ["RUNNER_ENVIRONMENT"] == "github-hosted" and sys.platform == "win32", "requires disposable Windows runner")
+          profiles = {"zh-CN": (0x804, "pinyin"), "ja-JP": (0x411, "mozc"), "ko-KR": (0x412, "hangul")}
+          names = "compose underline candidates choose enter backspace arrows escape click focus selection-undo attachments third-line set-by-program focus-by-program other-window left-field left-field-space".split()
+          check(set(H.CASES) == set(names), "hosted.py matrix changed")
+          check(C.sizeof(C.c_void_p) == 8, "expected 64-bit Windows")
+          os.chdir(exe.parent)
+
+          user = C.WinDLL("user32", use_last_error=True)
+          imm = C.WinDLL("imm32", use_last_error=True)
+          gdi = C.WinDLL("gdi32", use_last_error=True)
+          kernel = C.WinDLL("kernel32", use_last_error=True)
+          ptr, word, uint, i32 = C.c_void_p, W.WORD, W.DWORD, C.c_int
+          ref, size = C.byref, C.sizeof
+
+          def api(lib, name, result, *args):
+              f = getattr(lib, name)
+              f.argtypes, f.restype = args, result
+              return f
+
+          def win(name, result, *args):
+              return api(user, name, result, *args)
+
+          class Gui(C.Structure):
+              _fields_ = [("length", uint), ("flags", uint), ("active", ptr), ("focus", ptr),
+                          ("capture", ptr), ("menu", ptr), ("move", ptr), ("caret", ptr), ("rc", W.RECT)]
+
+          class Keyboard(C.Structure):
+              _fields_ = [("vk", word), ("scan", word), ("flags", uint), ("time", uint), ("extra", ptr)]
+
+          class Mouse(C.Structure):
+              _fields_ = [("x", i32), ("y", i32), ("data", uint), ("flags", uint), ("time", uint), ("extra", ptr)]
+
+          class Payload(C.Union):
+              _fields_ = [("keyboard", Keyboard), ("mouse", Mouse)]
+
+          class Input(C.Structure):
+              _fields_ = [("kind", uint), ("payload", Payload)]
+
+          check((size(Gui), size(Input)) == (72, 40), "unexpected Win64 input structure sizes")
+          callback = C.WINFUNCTYPE(i32, ptr, C.c_ssize_t)
+          enumerate_windows = win("EnumWindows", i32, callback, C.c_ssize_t)
+          visible = win("IsWindowVisible", i32, ptr)
+          window_thread = win("GetWindowThreadProcessId", uint, ptr, ptr)
+          gui_info = win("GetGUIThreadInfo", i32, uint, ptr)
+          foreground = win("GetForegroundWindow", ptr)
+          activate = win("SetForegroundWindow", i32, ptr)
+          position = win("SetWindowPos", i32, ptr, ptr, i32, i32, i32, i32, uint)
+          title = win("GetWindowTextW", i32, ptr, W.LPWSTR, i32)
+          get_class = win("GetClassNameW", i32, ptr, W.LPWSTR, i32)
+          client_rect = win("GetClientRect", i32, ptr, ptr)
+          origin = win("ClientToScreen", i32, ptr, ptr)
+          get_dpi = win("GetDpiForWindow", uint, ptr)
+          layout = win("GetKeyboardLayout", ptr, uint)
+          layout_list = win("GetKeyboardLayoutList", i32, i32, ptr)
+          post = win("PostMessageW", i32, ptr, uint, C.c_size_t, C.c_ssize_t)
+          ime_window = api(imm, "ImmGetDefaultIMEWnd", ptr, ptr)
+          control = win("SendMessageTimeoutW", C.c_ssize_t, ptr, uint, C.c_size_t, C.c_ssize_t, uint, uint, ptr)
+          send = win("SendInput", uint, uint, ptr, i32)
+          move = win("SetCursorPos", i32, i32, i32)
+          cursor = win("GetCursorPos", i32, ptr)
+          at_point = win("WindowFromPoint", ptr, W.POINT)
+          win("SetThreadDpiAwarenessContext", ptr, ptr)(-4)
+
+          def windows():
+              result = []
+              @callback
+              def add(hwnd, data):
+                  if visible(hwnd):
+                      result.append(hwnd)
+                  return 1
+              check(enumerate_windows(add, 0), "window enumeration failed")
+              return result
+
+          def owner(hwnd):
+              pid = uint()
+              tid = window_thread(hwnd, ref(pid))
+              return tid, pid.value
+
+          def string(fn, hwnd):
+              buf = C.create_unicode_buffer(256)
+              fn(hwnd, buf, len(buf))
+              return buf.value
+
+          def client(hwnd):
+              r, p = W.RECT(), W.POINT()
+              check(client_rect(hwnd, ref(r)) and origin(hwnd, ref(p)), "lost client rectangle")
+              return p.x, p.y, r.right, r.bottom
+
+          def layouts():
+              array = (ptr * 256)()
+              count = layout_list(len(array), array)
+              return list(array[:count])
+
+          def focused(hwnd, pid):
+              tid, found = owner(hwnd)
+              gui = Gui(size(Gui))
+              return (found == pid and tid and visible(hwnd) and foreground() == hwnd
+                      and gui_info(tid, ref(gui)) and gui.active == gui.focus == hwnd
+                      and not (gui.flags & 0x1e) and not gui.capture)
+
+          def tap(key, extended=False):
+              flags = int(extended)
+              return [Input(1, Payload(keyboard=Keyboard(key, 0, flags | up))) for up in (0, 2)]
+
+          def inject(host, items, point=None):
+              batch = (Input * len(items))(*items)
+              if point is not None:
+                  p = W.POINT()
+                  check(cursor(ref(p)) and (p.x, p.y) == point and at_point(p) == host.hwnd, "click target changed")
+              host.guard()
+              check(send(len(batch), batch, size(Input)) == len(batch), "SendInput failed")
+
+          def set_profile(host, lang):
+              choices = [item for item in layouts() if item & 0xffff == lang]
+              check(choices, f"missing installed input locale {lang:04x}")
+              hkl = choices[0]
+              host.guard()
+              tid = owner(host.hwnd)[0]
+              host.note("request layout", target=hex(hkl), prior=hex(layout(tid) or 0))
+              host.guard()
+              check(post(host.hwnd, 0x50, 0, C.c_ssize_t(hkl).value), "input language request failed")
+              waits(lambda: layout(tid) == hkl, "sample thread to select requested HKL", 4)
+              host.hkl = hkl
+              host.settle(0.55)
+              host.guard()
+              ime = ime_window(host.hwnd)
+              def mode(cmd, value=0):
+                  host.guard()
+                  check(ime and owner(ime) == (tid, host.process.pid), "no default IME window on sample thread")
+                  result = C.c_size_t()
+                  check(control(ime, 0x283, cmd, value, 0x22, 1500, ref(result)), "IME mode request failed")
+                  return result.value
+              host.note("layout", hkl=hex(hkl), tid=tid)
+              if ime and owner(ime) == (tid, host.process.pid):
+                  mode(6, 1)
+                  mode(2, 25 if lang == 0x411 else 1)
+                  host.settle(0.5)
+                  opened, conversion = mode(5), mode(1)
+                  host.note("IME", hkl=hex(hkl), opened=opened, conversion=conversion)
+                  if opened and conversion & 1:
+                      return
+              host.note("VK_IME_ON", hkl=hex(hkl))
+              inject(host, tap(0x16))
+              host.settle(0.5)
+
+          class Sample(H.Host):
+              def __init__(self, path, extra):
+                  self.hwnd = self.hkl = self.error = None
+                  self.drained = threading.Event()
+                  self.path = path
+                  self.start = time.monotonic()
+                  self.lock = threading.Lock()
+                  env = {k:v for k,v in os.environ.items() if k not in ("HOSTED_TEXT", "HOSTED_SELECTION")}
+                  super().__init__(str(exe), env | extra | {"TZ": "UTC"}, path / "stderr.log")
+
+              def note(self, action, **data):
+                  with self.lock, (self.path / "timeline.jsonl").open("a", encoding="utf-8") as file:
+                      print(json.dumps(dict(seconds=round(time.monotonic()-self.start, 3), action=action, **data), ensure_ascii=False), file=file)
+
+              def read(self):
+                  try:
+                      with (self.path / "stdout.log").open("wb") as file:
+                          for line in self.process.stdout:
+                              file.write(line)
+                              file.flush()
+                              if line.startswith(b"hosted: "):
+                                  event = json.loads(line[8:])
+                                  self.note("hosted", event=event)
+                                  self.events.append(event)
+                                  self.last = time.monotonic()
+                  except Exception as error:
+                      self.error = repr(error)
+                  finally:
+                      self.drained.set()
+
+              def alive(self):
+                  check(self.process.poll() is None, f"sample exited with {self.process.returncode}")
+                  check(not self.error, f"hosted stream failed: {self.error}")
+
+              def guard(self):
+                  self.alive()
+                  check(self.hwnd and focused(self.hwnd, self.process.pid), "sample lost foreground or keyboard focus")
+                  if self.hkl:
+                      check(layout(owner(self.hwnd)[0]) == self.hkl, "keyboard layout changed")
+
+              def settle(self, quiet=0.45):
+                  self.alive()
+                  super().settle(quiet)
+                  self.alive()
+                  check(time.monotonic() - self.last >= quiet, "hosted events did not settle")
+
+              def show(self):
+                  def find():
+                      self.alive()
+                      if any(e["event"] == "ready" for e in self.events):
+                          for hwnd in windows():
+                              if owner(hwnd)[1] == self.process.pid and string(title, hwnd) == H.TITLE:
+                                  self.hwnd = hwnd
+                                  return True
+                  waits(find, "Hosted editor ready and visible", 20)
+                  check(position(self.hwnd, None, 100, 100, 0, 0, 0x41), "cannot position sample")
+                  self.bring()
+                  self.note("window", pid=self.process.pid, bounds=client(self.hwnd), dpi=get_dpi(self.hwnd))
+                  check(get_dpi(self.hwnd) == 96, "hosted.py pixel and click checks require 96 DPI")
+
+              def bring(self):
+                  self.alive()
+                  check(owner(self.hwnd)[1] == self.process.pid, "sample window closed")
+                  activate(self.hwnd)
+                  waits(lambda: focused(self.hwnd, self.process.pid), "sample keyboard focus", 4)
+                  self.settle(0.8)
+                  self.guard()
+
+              def tell(self, command):
+                  self.guard()
+                  check(command in ("replace", "focus", "leave"), "unexpected command")
+                  start = len(self.events)
+                  self.note("stdin", command=command)
+                  self.process.stdin.write((command+"\n").encode("ascii"))
+                  self.process.stdin.flush()
+                  def received():
+                      self.alive()
+                      return {"editor":"first", "event":command} in self.events[start:]
+                  waits(received, "new command acknowledgement for "+command, 6)
+                  self.settle()
+                  self.guard()
+
+              def state(self, editor="first"):
+                  check(any(e["editor"] == editor and "selection" in e for e in self.events), f"no observed {editor} editor state")
+                  return super().state(editor)
+
+              def close(self):
+                  if self.process.poll() is None:
+                      self.process.kill()
+                  self.process.wait(timeout=5)
+                  self.process.stdin.close()
+                  check(self.drained.wait(3), "stdout did not finish")
+                  self.process.stdout.close()
+                  check(not self.error, f"invalid hosted stream: {self.error}")
+
+          get_dc = win("GetDC", ptr, ptr)
+          release = win("ReleaseDC", i32, ptr, ptr)
+          print_client = win("PrintWindow", i32, ptr, ptr, uint)
+          create_dc = api(gdi, "CreateCompatibleDC", ptr, ptr)
+          create_dib = api(gdi, "CreateDIBSection", ptr, ptr, ptr, uint, ptr, ptr, uint)
+          select = api(gdi, "SelectObject", ptr, ptr, ptr)
+          delete = api(gdi, "DeleteObject", i32, ptr)
+          delete_dc = api(gdi, "DeleteDC", i32, ptr)
+          blit = api(gdi, "BitBlt", i32, ptr, i32, i32, i32, i32, ptr, i32, i32, uint)
+          flush = api(gdi, "GdiFlush", i32)
+          attribute = api(C.WinDLL("dwmapi"), "DwmGetWindowAttribute", i32, ptr, uint, ptr, uint)
+          open_query = api(kernel, "OpenProcess", ptr, uint, i32, uint)
+          image_name = api(kernel, "QueryFullProcessImageNameW", i32, ptr, uint, W.LPWSTR, ptr)
+          close_query = api(kernel, "CloseHandle", i32, ptr)
+
+          def png(w, h, bgra):
+              def chunk(tag, data):
+                  return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag+data))
+              rgb = bytearray(w*h*3)
+              rgb[0::3], rgb[1::3], rgb[2::3] = bgra[2::4], bgra[1::4], bgra[0::4]
+              scan = b"".join(b"\x00"+rgb[i:i+w*3] for i in range(0,len(rgb),w*3))
+              return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB",w,h,8,2,0,0,0))
+                      + chunk(b"IDAT", zlib.compress(scan)) + chunk(b"IEND", b""))
+
+          def capture(host, hwnd, path, candidate=None):
+              host.guard()
+              check(hwnd and visible(hwnd), "no visible capture target")
+              bounds = client(hwnd)
+              x, y, w, h = bounds
+              check(0 < w <= 1000 and 0 < h <= 760, f"invalid client dimensions {w}x{h}")
+              def verify():
+                  host.guard()
+                  check(client(hwnd) == bounds, "capture target moved")
+                  if candidate is None:
+                      check(hwnd == host.hwnd, "not the sample")
+                  else:
+                      check(candidate == popup(host, hwnd), "candidate changed")
+              verify()
+              dc = get_dc(hwnd)
+              check(dc, "no client DC")
+              mem = bitmap = old = None
+              try:
+                  mem = create_dc(dc)
+                  check(mem, "no memory DC")
+                  info = struct.pack("<IiiHHIIiiII", 40,w,-h,1,32,0,0,0,0,0,0)
+                  bits = ptr()
+                  bitmap = create_dib(dc, info, 0, ref(bits), None, 0)
+                  check(bitmap and bits, "cannot allocate client image")
+                  old = select(mem, bitmap)
+                  check(old, "cannot select client image")
+                  for method in ("PrintWindow", "client DC"):
+                      verify()
+                      C.memset(bits, 0, w*h*4)
+                      ok = print_client(hwnd, mem, 3) if method == "PrintWindow" else blit(mem, 0,0,w,h,dc,0,0,0xcc0020)
+                      flush()
+                      verify()
+                      if ok:
+                          data = C.string_at(bits, w*h*4)
+                          shades = data[1::4]
+                          if max(shades) - min(shades) >= 40:
+                              path.write_bytes(png(w,h,data))
+                              host.note("capture", file=path.name, method=method, bounds=bounds)
+                              return
+                  raise H.Failure("blank or unavailable client capture for "+path.name)
+              finally:
+                  if old:
+                      select(mem, old)
+                  if bitmap:
+                      delete(bitmap)
+                  if mem:
+                      delete_dc(mem)
+                  release(hwnd, dc)
+
+          def check_overlay(host, phase):
+              host.guard()
+              x0,y0,w,h = client(host.hwnd)
+              seen = set()
+              for xx,yy in ((60,172),(60,101),(85,112),(40,75),(185,215)):
+                  if not (0 < xx < w and 0 < yy < h):
+                      continue
+                  point = W.POINT(x0+xx,y0+yy)
+                  hwnd = at_point(point)
+                  if not hwnd or hwnd == host.hwnd or hwnd in seen:
+                      continue
+                  seen.add(hwnd)
+                  tid,pid = owner(hwnd)
+                  if not tid or not visible(hwnd):
+                      continue
+                  if pid == host.process.pid:
+                      service = "sample"
+                  else:
+                      handle = open_query(0x1000, False, pid)
+                      if not handle:
+                          continue
+                      try:
+                          buf,count = C.create_unicode_buffer(1024),uint(1024)
+                          if not image_name(handle, 0, buf, ref(count)):
+                              continue
+                          service = Path(buf.value).name.lower()
+                          if service not in ("textinputhost.exe","chsime.exe","jpnime.exe","ctfmon.exe","imebroker.exe"):
+                              continue
+                      finally:
+                          close_query(handle)
+                  host.guard()
+                  if at_point(point)!=hwnd or owner(hwnd)!=(tid,pid):
+                      continue
+                  cls = string(get_class,hwnd)
+                  x,y,bw,bh = client(hwnd)
+                  host.note("IME at sample point", phase=phase, point=[xx,yy], service=service, window_class=cls,
+                            relative=[x-x0,y-y0,bw,bh], accepted_by_original_filter=bool(popup(host,hwnd)))
+              host.guard()
+
+          def popup_bounds(host):
+              host.guard()
+              return {p for hwnd in windows() if (p := popup(host, hwnd, identify=False))}
+
+          def popup(host, hwnd, identify=True):
+              if not hwnd or hwnd == host.hwnd or not visible(hwnd):
+                  return None
+              cls = string(get_class, hwnd)
+              traditional = (cls.lower().startswith(("microsoft.ime.", "msime", "ime_candidate", "candidateui"))
+                             and "candidate" in cls.lower())
+              if not traditional and cls not in ("Windows.UI.Core.CoreWindow", "Microsoft.UI.Content.PopupWindowSiteBridge",
+                                                 "Microsoft.UI.Content.DesktopChildSiteBridge", "IME_Candidate_Window",
+                                                 "MSCandUIWindow_Candidate", "CiceroUIWndFrame", "MSCTFIME UI"):
+                  return None
+              hidden = uint()
+              if attribute(hwnd, 14, ref(hidden), size(hidden)) == 0 and hidden.value:
+                  return None
+              tid, pid = owner(hwnd)
+              if not tid:
+                  return None
+              try:
+                  x,y,w,h = client(hwnd)
+              except H.Failure:
+                  return None
+              if not (40 < w <= 960 and 16 < h <= 620):
+                  return None
+              x0,y0,_,_ = client(host.hwnd)
+              if not (x0-80 <= x <= x0+450 and y0-32 <= y <= y0+310):
+                  return None
+              if not identify:
+                  return hwnd, pid, cls, (x,y,w,h)
+              if pid == host.process.pid:
+                  if not (traditional or "Cand" in cls):
+                      return None
+              else:
+                  handle = open_query(0x1000, False, pid)
+                  if not handle:
+                      return None
+                  try:
+                      buf, count = C.create_unicode_buffer(1024), uint(1024)
+                      if not image_name(handle, 0, buf, ref(count)):
+                          return None
+                      if Path(buf.value).name.lower() not in ("textinputhost.exe","chsime.exe","jpnime.exe","ctfmon.exe","imebroker.exe"):
+                          return None
+                  finally:
+                      close_query(handle)
+              return hwnd, pid, cls, (x,y,w,h)
+
+          def units(text):
+              return len(text.encode("utf-16-le")) // 2
+
+          def validate_state(state):
+              length = units(state["text"])
+              for key in ("selection", "marked"):
+                  r = state[key]
+                  if key == "marked" and r == []:
+                      check(state["markedRect"] == [], f"stale marked rectangle {state}")
+                      continue
+                  check(len(r)==2 and min(r)>=0 and sum(r)<=length, f"invalid {key}: {state}")
+              if state["marked"]:
+                  check(H.marked_text(state) and len(state["markedRect"]) == 4 and min(state["markedRect"][2:]) > 0,
+                        f"invalid marked text geometry {state}")
+                  check(len(state["caret"]) == 4 and state["caret"][3] > 0, f"missing caret {state}")
+
+          class Windows(H.Desktop):
+              name = "windows"
+              framework = "microsoft"
+              keys = {"space":32, "enter":13, "escape":27, "left":37, "right":39, "backspace":8}
+
+              def __init__(self, path, host, engine, case):
+                  self.out, self.host, self.engine, self.case = path, host, engine, case
+                  self.round = 0
+                  self.problems = []
+                  self.before = popup_bounds(host) if case in ("candidates", "third-line") else set()
+                  self.seen_ime = set()
+                  self.last_scan = None
+
+              def shot(self, path):
+                  capture(self.host, self.host.hwnd, path)
+
+              def record(self, name):
+                  try:
+                      self.shot(self.out / (name+".png"))
+                  except Exception as error:
+                      self.problems.append(f"{name}: {error}")
+                      self.host.note("capture error", message=self.problems[-1])
+
+              def press(self, name):
+                  if name == "undo":
+                      ctrl = tap(17)
+                      batch = [ctrl[0], *tap(90), ctrl[1]]
+                  elif name in self.keys:
+                      batch = tap(self.keys[name], name in ("left","right"))
+                  else:
+                      check(len(name) == 1 and name in "abcdefghijklmnopqrstuvwxyz", "invalid key")
+                      batch = tap(ord(name.upper()))
+                  self.host.note("key", key=name)
+                  inject(self.host, batch)
+
+              def key(self, *names):
+                  for index, name in enumerate(names, 1):
+                      self.press(name)
+                      converting = (self.engine == "mozc" and self.case in ("candidates", "third-line") and name == "space")
+                      self.host.settle(0.90 if converting and index == 1 else 0.55)
+                      self.host.guard()
+                      if converting:
+                          self.record(f"conversion-space-{index}")
+                          self.scan(f"space-{index}", self.host.state())
+                      if self.engine == "mozc" and self.round and name == "space" and self.case not in ("third-line", "candidates"):
+                          self.record(f"conversion-{self.round}")
+
+              def press_at(self, x, y):
+                  self.host.guard()
+                  left, top, w, h = client(self.host.hwnd)
+                  check((x,y) in ((21,32),(60,172),(210,32)) and x < w and y < h, "point outside sample fields")
+                  if self.engine == "mozc" and self.case == "focus" and (x,y) == (60,172):
+                      check(not any(e.get("text") or e.get("marked") for e in self.host.events if e["editor"] == "second"),
+                            "second field is not empty")
+                      check_overlay(self.host,"focus")
+                      for x,y in ((60,172), (350,172), (350,232), (210,232), (60,232)):
+                          self.host.guard()
+                          check(20 < x < 400 and 160 < y < 260 and x < w and y < h, "point outside second field")
+                          check(client(self.host.hwnd) == (left,top,w,h), "sample moved during point selection")
+                          clear = at_point(W.POINT(left+x, top+y)) == self.host.hwnd
+                          self.host.note("second-field point", point=[x,y], clear=clear)
+                          if clear:
+                              break
+                      else:
+                          raise H.Failure("all permitted second-field points covered")
+                  p = W.POINT(left+x, top+y)
+                  self.host.note("click", point=[x,y])
+                  self.host.guard()
+                  check(client(self.host.hwnd) == (left,top,w,h), "sample moved before mouse move")
+                  check(at_point(p) == self.host.hwnd, "sample point covered")
+                  check(move(p.x, p.y), "mouse move failed")
+                  time.sleep(0.1)
+                  check(client(self.host.hwnd) == (left,top,w,h), "sample moved before click")
+                  inject(self.host, [Input(0, Payload(mouse=Mouse(flags=f))) for f in (2,4)], (p.x,p.y))
+
+              def click(self, x, y):
+                  start = len(self.host.events)
+                  super().click(x,y)
+                  if self.engine == "mozc" and self.case == "focus":
+                      self.host.guard()
+                      check(any(e["editor"] == "second" and e["event"] == "focus" and "selection" in e
+                                for e in self.host.events[start:]), "no fresh focus in second field")
+                      second = self.host.state("second")
+                      check((second["text"], second["marked"], second["selection"]) == ("", [], [0,0]),
+                            f"unexpected second field before typing {second}")
+
+              def leave(self):
+                  self.host.guard()
+                  other_dir = self.out / "other"
+                  other_dir.mkdir()
+                  other = Sample(other_dir, {})
+                  try:
+                      other.show()
+                      self.host.settle(0.8)
+                      other.guard()
+                      self.host.note("visited second sample", pid=other.process.pid)
+                  finally:
+                      other.close()
+                  self.host.bring()
+
+              def type(self, letters):
+                  host = self.host
+                  self.round += 1
+                  editor = "second" if self.round == 2 and self.case in ("focus","focus-by-program","click-back") else "first"
+                  start = len(host.events)
+                  if self.engine == "pinyin" and self.case == "compose" and self.round == 1:
+                      check(letters == "nihao", "unexpected Pinyin compose word")
+                      self.press(letters[0])
+                      began = time.monotonic()
+                      host.note("first-key wait", key=letters[0], timeout=3.0, quiet=1.0)
+                      def marked_n():
+                          host.guard()
+                          return any(e["editor"] == "first" and e.get("marked") and H.marked_text(e) == "n"
+                                     for e in host.events[start:])
+                      waits(marked_n, "fresh Pinyin n", 3.0)
+                      host.settle(1.0)
+                      host.guard()
+                      state = host.state()
+                      host.note("first-key settled", elapsed=round(time.monotonic()-began, 3),
+                                text=state["text"], marked=state["marked"])
+                      check(state["text"] == "n" and H.marked_text(state) == "n" and not host.sent(),
+                            f"unexpected state after first Pinyin key {state}")
+                      letters_left = letters[1:]
+                  else:
+                      letters_left = letters
+                  super().type(letters_left)
+                  host.guard()
+                  self.record(f"preedit-{self.round}")
+                  if self.engine == "mozc" and self.case in ("candidates", "third-line"):
+                      self.scan("preedit", host.state())
+                  host.guard()
+                  check(not host.sent(), "send occurred while composing")
+                  try:
+                      self.preedit(editor, letters, start)
+                  except H.Failure as error:
+                      host.note("preedit failure", message=str(error))
+                      self.problems.append(str(error))
+
+              def preedit(self, editor, letters, start):
+                  host = self.host
+                  state = host.state(editor)
+                  validate_state(state)
+                  check(any(e.get("marked") and e["editor"] == editor for e in host.events[start:]), f"no fresh {editor} composition")
+                  marked = H.marked_text(state)
+                  expected = {"nihao":"nihao", "nihongo":"にほんご", "gksrmf":"글", "gks":"한"}[letters]
+                  accepted = (expected, "ni'hao", "ni hao") if letters == "nihao" else (expected,)
+                  check(marked in accepted, f"expected {expected!r} marked in {editor}, got {state}")
+                  if letters == "gksrmf":
+                      check(state["text"][:state["marked"][0]+1].endswith("한글"), f"missing Hangul syllable {state}")
+
+              def scan(self, phase, state):
+                  host = self.host
+                  host.guard()
+                  x0,y0,_,_ = client(host.hwnd)
+                  if phase != "final" or self.last_scan is None or self.last_scan.get("phase") != "final":
+                      check_overlay(host,phase)
+                  details, eligible = [], []
+                  if state["marked"] and len(state["caret"]) == 4 and len(state["markedRect"]) == 4:
+                      for p in sorted(popup_bounds(host) - self.before):
+                          hwnd,pid,cls,(x,y,w,h) = p
+                          bounds = (x-x0,y-y0,w,h)
+                          identity = (hwnd,pid,cls)
+                          try:
+                              H.near(bounds, state, "candidate window")
+                              near = True
+                          except H.Failure:
+                              near = False
+                          if not near and pid != host.process.pid and identity not in self.seen_ime:
+                              continue
+                          if popup(host, hwnd) != p:
+                              continue
+                          self.seen_ime.add(identity)
+                          details.append(dict(window_class=cls, relative=bounds, near=near))
+                          if near:
+                              eligible.append((p,bounds))
+                  host.guard()
+                  summary = dict(phase=phase, caret=state["caret"], marked_rect=state["markedRect"], verified=details)
+                  if summary != self.last_scan:
+                      host.note("IME popup scan", **summary)
+                      self.last_scan = summary
+                  return eligible
+
+              def candidates(self):
+                  host = self.host
+                  state = host.state()
+                  validate_state(state)
+                  check(state["marked"] and not host.sent(), "composition ended before candidates")
+                  end = time.monotonic() + 2.5
+                  while time.monotonic() < end:
+                      for p,bounds in self.scan("final", state):
+                          hwnd,pid,cls,_ = p
+                          check(p not in self.before and popup(host, hwnd) == p, "candidate changed before capture")
+                          H.near(bounds, state, "candidate window")
+                          host.note("candidate", window_class=cls, relative=bounds)
+                          capture(host, hwnd, self.out / "candidate.png", p)
+                          return bounds
+                      time.sleep(0.12)
+                  raise H.Failure("no verified new IME candidate popup near caret, see IME popup scan in timeline.jsonl")
+
+          def click_back(desktop, host, engine):
+              spec = H.ENGINES[engine]
+              chosen = spec["chosen"]
+              def verify(field, text):
+                  s = host.state(field)
+                  check((s["text"],s["marked"],s["selection"]) == (text,[],[units(text),0]), f"unexpected {field} state {s}")
+              def revisit(x, y, field):
+                  start = len(host.events)
+                  desktop.click(x,y)
+                  check(any(e["event"] == "focus" and e["editor"] == field and "selection" in e for e in host.events[start:]),
+                        "no new focus event for "+field)
+              H.choose(desktop,host,engine)
+              desktop.record("first-committed")
+              revisit(60,172,"second")
+              desktop.type(spec["word"])
+              desktop.key(*spec["choose"])
+              verify("first",chosen)
+              verify("second",chosen)
+              desktop.record("both-committed")
+              revisit(210,32,"first")
+              verify("first",chosen)
+              caret = host.state()["caret"]
+              check(len(caret) == 4 and 20 <= caret[0] <= 400 and 20 <= caret[1] < 120 and caret[3] > 0, f"caret outside A {caret}")
+              desktop.record("clicked-back")
+              start = len(host.events)
+              desktop.type(spec["word"])
+              desktop.key(*spec["choose"])
+              verify("first",chosen+chosen)
+              verify("second",chosen)
+              check(not any(e["editor"]=="second" and (e["event"] in ("text","send") or e.get("marked")) for e in host.events[start:]),
+                    "typing after click-back reached the other editor")
+
+          def final_checks(desktop):
+              host, name = desktop.host, desktop.case
+              host.guard()
+              state = host.state()
+              validate_state(state)
+              spec = H.ENGINES[desktop.engine]
+              if name != "enter":
+                  check(not host.sent(), f"unexpected send {host.sent()}")
+              else:
+                  check(host.sent() == [spec["plain"]] and state["text"] == spec["plain"] and state["marked"] == [],
+                        f"bad Enter result {state}, sends {host.sent()}")
+              if name in ("compose","underline","candidates","third-line","backspace") or (name == "arrows" and desktop.engine != "hangul"):
+                  check(state["marked"], "missing final composition")
+              else:
+                  check(state["marked"] == [], f"unexpected remaining composition {state}")
+              if name in ("focus","focus-by-program","click-back"):
+                  second = host.state("second")
+                  validate_state(second)
+                  check((second["text"], second["marked"], second["selection"]) == (spec["chosen"],[],[units(spec["chosen"]),0]),
+                        f"second field {second}")
+              if name in ("choose","left-field","left-field-space","selection-undo","set-by-program","other-window","enter"):
+                  expected = [1,2] if name == "selection-undo" else [units(state["text"]),0]
+                  check(state["selection"] == expected, f"unexpected selection {state}")
+              check(not desktop.problems, "evidence or preedit failure: "+repr(desktop.problems))
+
+          def run_case(lang, engine, case, path):
+              run, extra = (click_back,{}) if case=="click-back" else H.CASES[case]
+              host = Sample(path, extra)
+              desktop = None
+              try:
+                  host.show()
+                  set_profile(host, lang)
+                  desktop = Windows(path, host, engine, case)
+                  run(desktop,host,engine)
+                  host.settle()
+                  desktop.record("result")
+                  final_checks(desktop)
+                  host.guard()
+              except Exception:
+                  if desktop:
+                      desktop.record("failure")
+                  elif host.hwnd:
+                      try:
+                          capture(host, host.hwnd, path / "setup-failure.png")
+                      except Exception as error:
+                          host.note("no setup capture", reason=str(error))
+                  raise
+              finally:
+                  host.close()
+              return len(host.events)
+
+          results = []
+          def report():
+              lines = [f"revision {os.environ['LOOM_REV']}"]
+              for row in results:
+                  lines.append(f"{row['status']} {row['tag']} {row['case']} {row['detail']}")
+              for tag in [*profiles,"total"]:
+                  for group in ("hosted.py","extra","all"):
+                      chosen = [r for r in results if (tag=="total" or tag==r["tag"]) and (group=="all" or group==r["group"])]
+                      passed = sum(r["status"]=="PASS" for r in chosen)
+                      lines.append(f"{tag} {group}: {passed} passed, {len(chosen)-passed} failed, {len(chosen)} recorded")
+              (out/"results.json").write_text(json.dumps(results, ensure_ascii=False, indent=2),encoding="utf-8")
+              (out/"results.txt").write_text("\n".join(lines)+"\n",encoding="utf-8")
+              return lines[-12:]
+
+          print("Installed HKLs", [hex(k) for k in layouts()], flush=True)
+          for tag,(lang,engine) in profiles.items():
+              if tag != "ja-JP":
+                  continue
+              for case in ("compose", "candidates", "third-line", "focus"):
+                  if lang == 0x412 and case in ("candidates","third-line"):
+                      continue
+                  path = out/tag/case
+                  path.mkdir(parents=True)
+                  try:
+                      count = run_case(lang,engine,case,path)
+                      status, detail = "PASS", f"{count} hosted events"
+                  except (Exception, SystemExit) as error:
+                      (path/"failure.txt").write_text(traceback.format_exc(), encoding="utf-8")
+                      status, detail = "FAIL", f"{type(error).__name__}: {error}"
+                  print(status, tag, case, detail, flush=True)
+                  results.append(dict(tag=tag, case=case, group="extra" if case=="click-back" else "hosted.py", status=status, detail=detail))
+                  totals = report()
+          print("\n".join(totals))
+          check(len(results) == 4 and all(row["status"] == "PASS" for row in results), "incomplete or failed Japanese diagnostic")
+      - name: Retain only the sample evidence
+        if: always() && env.MATRIX_WORK != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: hosted-windows-${{ env.LOOM_REV }}-${{ github.run_attempt }}
+          path: ${{ env.MATRIX_WORK }}/evidence/
+          if-no-files-found: error
+          retention-days: 3
