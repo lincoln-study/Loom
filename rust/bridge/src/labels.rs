@@ -77,7 +77,11 @@ impl Buffers<'_> {
             short |= found.is_none();
             let found = found.unwrap_or(line.placed.len());
             if let Some(slot) = self.rows.get_mut(index) {
-                *slot = Row { glyphs: line.placed.len(), runs: found, ..line.row };
+                *slot = Row {
+                    glyphs: line.placed.len(),
+                    runs: found,
+                    ..line.row
+                };
             }
             glyphs += line.placed.len();
             runs += found;
@@ -91,7 +95,10 @@ pub fn open(earlier: u64, source: Source) -> Held {
     let Some(label) = Label::open(earlier.as_deref(), source) else {
         return Held::default();
     };
-    Held { seam: label.seam(), id: keep(|_| 0, || Some(label)).id }
+    Held {
+        seam: label.seam(),
+        id: keep(|_| 0, || Some(label)).id,
+    }
 }
 
 fn copied<T: Copy>(from: &[T], into: &mut [T]) -> bool {

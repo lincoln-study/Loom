@@ -215,7 +215,11 @@ fn lay<'a>(
         *line = LoomLaidLine {
             row: LoomTextRow {
                 start: row.bytes.start,
-                end: if row.cut.is_some() { loom_render::text::line_end(text, row.bytes.start as usize, end as usize) as u32 } else { end },
+                end: if row.cut.is_some() {
+                    loom_render::text::line_end(text, row.bytes.start as usize, end as usize) as u32
+                } else {
+                    end
+                },
                 head: cut.start,
                 tail: cut.start + cut.count,
                 cut: row.cut.is_some(),
@@ -232,7 +236,17 @@ fn lay<'a>(
     }
     if opens_line && let Some(line) = lines.last_mut() {
         let (start, end) = (text.len() as u32, text.len() as u32);
-        *line = LoomLaidLine { row: LoomTextRow { start, end, ..Default::default() }, baseline: laid.grid.baseline(rows), ascent, descent, ..Default::default() };
+        *line = LoomLaidLine {
+            row: LoomTextRow {
+                start,
+                end,
+                ..Default::default()
+            },
+            baseline: laid.grid.baseline(rows),
+            ascent,
+            descent,
+            ..Default::default()
+        };
     }
     answer.middle = if asked.is_empty() {
         lines.first().map_or(0., |line| line.baseline) - answer.advance / 2.
@@ -285,13 +299,27 @@ mod tests {
             let count = loom_text_lay(ask, [].as_slice().into(), lines.as_mut_slice().into(), [].as_mut_slice().into()).lines;
             lines[..count as usize].to_vec()
         };
-        let ends = |text| lay(text, 0, 0, 400.).iter().map(|line| (line.row.start, line.row.end)).collect::<Vec<_>>();
+        let ends = |text| {
+            lay(text, 0, 0, 400.)
+                .iter()
+                .map(|line| (line.row.start, line.row.end))
+                .collect::<Vec<_>>()
+        };
         assert_eq!(ends(c"a😀e\u{301}\r\n\n漢\n"), [(0, 9), (10, 10), (11, 14), (15, 15)]);
         assert_eq!(ends(c"a\n\nbcd\r"), [(0, 1), (2, 2), (3, 7), (7, 7)]);
         let cut = lay(c"😀😀😀😀😀😀😀😀", 1, 1, 60.);
         let line = &cut[0];
-        assert!(line.row.cut && 0 < line.row.head && line.row.head < line.row.tail && line.row.tail < 32);
-        assert!([line.row.start, line.row.head, line.row.tail, line.row.end].iter().all(|at| at % 4 == 0));
+        assert!(
+            line.row.cut
+                && 0 < line.row.head
+                && line.row.head < line.row.tail
+                && line.row.tail < 32
+        );
+        assert!(
+            [line.row.start, line.row.head, line.row.tail, line.row.end]
+                .iter()
+                .all(|at| at % 4 == 0)
+        );
     }
 
     #[test]
@@ -313,7 +341,15 @@ mod tests {
             let quote = LoomLayQuote { start: 0, end: 1, space, ..Default::default() };
             let (answer, lines) = laid(picture, vec![span(0, 3, Some(250.))], quote, ask);
             assert!(answer.truncated && lines[0].row.cut);
-            assert_eq!((answer.lines, lines[0].row.head, lines[0].row.tail, answer.width), (1, 0, 3, expected));
+            assert_eq!(
+                (
+                    answer.lines,
+                    lines[0].row.head,
+                    lines[0].row.tail,
+                    answer.width
+                ),
+                (1, 0, 3, expected)
+            );
         }
         let text = "extraordinarily the кто-то the\nfox";
         let quote = LoomLayQuote { start: 0, end: 34, space: 10., ..Default::default() };
@@ -325,7 +361,12 @@ mod tests {
         let ask = LoomLayAsk { width: 100., line_height: -1., ..Default::default() };
         let (answer, lines) = laid(&text, vec![span(0, first.len(), None), span(first.len(), text.len(), None)], quote, ask);
         assert_eq!(lines[1].row.start, 17);
-        assert!(lines[..answer.lines as usize].iter().filter(|line| line.row.end <= 30).all(|line| line.advance - line.trailing <= 100.));
+        assert!(
+            lines[..answer.lines as usize]
+                .iter()
+                .filter(|line| line.row.end <= 30)
+                .all(|line| line.advance - line.trailing <= 100.)
+        );
     }
 
     #[test]

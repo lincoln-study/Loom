@@ -579,7 +579,15 @@ impl Label {
         levels.truncate(clip.count);
         placed.truncate(clip.count);
         let (ascent, descent, leading) = self.metrics(&clusters, mark.looks);
-        let row = Row { ascent, descent, leading, cut: true, cut_start: clip.start, cut_end: clip.end, ..line.row };
+        let row = Row {
+            ascent,
+            descent,
+            leading,
+            cut: true,
+            cut_start: clip.start,
+            cut_end: clip.end,
+            ..line.row
+        };
         let mut cut = Line { row, clusters, levels, placed, rtl: false };
         cut.set(clip.line);
         cut

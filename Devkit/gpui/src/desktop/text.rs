@@ -2920,7 +2920,9 @@ pub fn end_rows(mut rows: c_slice::Mut<'_, LoomTextRow>) -> u32 {
     for (index, row) in rows.iter_mut().enumerate() {
         let line = block.as_ref().and_then(|block| block.lines.get(index));
         row.width = line.map_or(0., |line| line.width);
-        row.intervals = line.filter(|line| line.has_rtl).map_or(0, |line| line.segments.len() as u32);
+        row.intervals = line
+            .filter(|line| line.has_rtl)
+            .map_or(0, |line| line.segments.len() as u32);
     }
     id
 }
@@ -3290,13 +3292,23 @@ pub struct LoomTextInterval {
 }
 
 #[ffi_export(rename = "loom_text_extents")]
-pub fn text_intervals(id: u32, line: u32, from: u32, to: u32, mixed: bool, mut output: c_slice::Mut<'_, LoomTextInterval>) -> usize {
+pub fn text_intervals(
+    id: u32,
+    line: u32,
+    from: u32,
+    to: u32,
+    mixed: bool,
+    mut output: c_slice::Mut<'_, LoomTextInterval>,
+) -> usize {
     read_line(id, line, |line| {
         let range = from as usize..to as usize;
         if line.has_rtl {
             let intervals = line.extents(range);
             for (out, span) in output.iter_mut().zip(&intervals) {
-                *out = LoomTextInterval { lower: f64::from(span.start), upper: f64::from(span.end.max(span.start)) };
+                *out = LoomTextInterval {
+                    lower: f64::from(span.start),
+                    upper: f64::from(span.end.max(span.start)),
+                };
             }
             return intervals.len();
         }
@@ -3304,12 +3316,19 @@ pub fn text_intervals(id: u32, line: u32, from: u32, to: u32, mixed: bool, mut o
             let extent = line.extent(range);
             (extent.left, extent.right)
         } else {
-            let end = if range.end == line.row.range.end { line.width } else { line.x(range.end) };
+            let end = if range.end == line.row.range.end {
+                line.width
+            } else {
+                line.x(range.end)
+            };
             (line.x(range.start), end)
         };
         if let Some(out) = output.first_mut() {
             let right = right.min(line.width);
-            *out = LoomTextInterval { lower: f64::from(left.min(right)), upper: f64::from(left.max(right)) };
+            *out = LoomTextInterval {
+                lower: f64::from(left.min(right)),
+                upper: f64::from(left.max(right)),
+            };
         }
         1
     })
@@ -4471,15 +4490,37 @@ pub mod tests {
         let sample = c"one שלום two\nend   ";
         let end = sample.to_bytes().len() as u32;
         loom_text_begin();
-        loom_text_span(sample.into(), c".SystemUIFont".into(), 14., 400., 0, 0xff, 0., 0.);
+        loom_text_span(
+            sample.into(),
+            c".SystemUIFont".into(),
+            14.,
+            400.,
+            0,
+            0xff,
+            0.,
+            0.,
+        );
         loom_text_base(c".SystemUIFont".into(), 14., 400., 0, 0xff);
-        let mut rows = [LoomTextRow { end: 16, ..Default::default() }, LoomTextRow { start: 17, end, ..Default::default() }];
+        let mut rows = [
+            LoomTextRow {
+                end: 16,
+                ..Default::default()
+            },
+            LoomTextRow {
+                start: 17,
+                end,
+                ..Default::default()
+            },
+        ];
         let id = end_rows(rows.as_mut_slice().into());
         assert_ne!(id, 0);
         assert!(rows[0].intervals >= 2 && rows[1].intervals == 0);
         for (index, row) in rows.iter().enumerate() {
             assert_eq!(row.width, loom_text_line_width(id, index as u32));
-            assert_eq!(line_bytes(id, index as u32), row.start as usize..row.end as usize);
+            assert_eq!(
+                line_bytes(id, index as u32),
+                row.start as usize..row.end as usize
+            );
         }
         let mut spans = vec![LoomTextInterval::default(); rows[0].intervals as usize];
         for from in [0, 4, 6, 8, 10, 12] {
@@ -4487,14 +4528,24 @@ pub mod tests {
                 let count = text_intervals(id, 0, from, to, true, spans.as_mut_slice().into());
                 assert_eq!(count, loom_text_extents(id, 0, from, to) as usize);
                 for (index, span) in spans[..count].iter().enumerate() {
-                    let edge = |end| f64::from(loom_text_extent_edge(id, 0, from, to, index as u32, end));
+                    let edge =
+                        |end| f64::from(loom_text_extent_edge(id, 0, from, to, index as u32, end));
                     assert_eq!((span.lower, span.upper), (edge(false), edge(true)));
                 }
             }
         }
-        assert_eq!(text_intervals(id, 0, 6, 15, true, [].as_mut_slice().into()), 2);
-        assert_eq!(text_intervals(id, 1, 17, end, false, spans.as_mut_slice().into()), 1);
-        assert_eq!((spans[0].lower, spans[0].upper), (0., f64::from(rows[1].width)));
+        assert_eq!(
+            text_intervals(id, 0, 6, 15, true, [].as_mut_slice().into()),
+            2
+        );
+        assert_eq!(
+            text_intervals(id, 1, 17, end, false, spans.as_mut_slice().into()),
+            1
+        );
+        assert_eq!(
+            (spans[0].lower, spans[0].upper),
+            (0., f64::from(rows[1].width))
+        );
         loom_text_free(id);
     }
 
