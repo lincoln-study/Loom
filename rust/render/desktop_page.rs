@@ -95,7 +95,6 @@ pub struct NativePage {
     public: Option<loom_render::runtime::Display>,
     resources: PageResources,
     blocks: Vec<resources::ShapedText>,
-    text_cache: desktop_text_cache::PreparedTextCache,
     host_images: desktop_text::HostImageCache,
     palette: Option<(u64, loom_render::runtime::Theme)>,
     labels: desktop_morph::Labels,
@@ -111,6 +110,7 @@ pub struct NativePage {
     slot_samplings: Vec<(u32, loom_render::sampling::Sampling)>,
     exits: loom_render::hosted_exit::Exits,
     prepared: Option<(u64, u64, desktop_text_cache::Environment)>,
+    font_generation: u64,
 }
 
 fn effective_font<'a>(request: &TextRequest<'a>) -> Result<PageFont<'a>, Error> {
@@ -696,6 +696,7 @@ impl NativePage {
 
     fn current(&self, snapshot: &Snapshot<'_, '_>, active: bool) -> bool {
         self.resources.text.revision() == Some(snapshot.into())
+            && self.font_generation == crate::desktop::text::generation()
             && self.empty_secret_host == (!self.redacting && snapshot.layout.fields.empty_secret_host)
             && !self.tokens.moving && !self.scenes.refining() && !self.scenes.awaits()
             && !self.scenes.assets_changed() && self.players.waits(active)
@@ -735,6 +736,13 @@ impl NativePage {
         self.reported.begin(snapshot);
         self.pictures.proof_appearance = strict.then_some(snapshot.layout.theme.dark);
         if strict { self.tokens.time = snapshot.seconds; }
+        let generation = crate::desktop::text::generation();
+        if self.font_generation != generation {
+            self.resources.text.forget();
+            self.prepared = None;
+            self.paragraphs = Default::default();
+            self.font_generation = generation;
+        }
         let changed = self.resources.text.revision() != Some(snapshot.into());
         if changed {
             let prepared_before = self.prepared.take();
@@ -788,7 +796,7 @@ impl NativePage {
                 .prepare_scrolled(&mut self.resources.images, snapshot, kept)
                 .map_err(|e| ("picture placement".into(), e))?;
             self.blocks.clear();
-            self.text_cache.begin(env);
+            let mut text_cache = desktop_text_cache::PageText::of(snapshot.session).begin(env);
             self.host_images.begin(snapshot.session_id);
             self.labels.begin(env);
             self.letters.begin();
@@ -813,21 +821,22 @@ impl NativePage {
             let palette_slot = &mut self.palette;
             let mut resource = None;
 
-            let mut caches = (&mut self.text_cache, &mut self.labels, &mut self.host_images);
+            let mut caches = (&mut text_cache, &mut self.labels, &mut self.host_images, &mut self.blocks);
             let prepared = self.resources
                 .text
                 .prepare_layers_cached(
                     snapshot,
                     kept,
                     &mut caches,
-                    |(text_cache, labels, _), layer, text, output| {
+                    |(text_cache, labels, _, blocks), layer, text, output| {
                         let layout = &snapshot.layout;
                         Ok(layout.text_path(layer.element).is_none()
                             && layout.text_roll(layer.element).is_none()
-                            && (text_cache.reuse_kept(text, layer.frame, output)?
+                            && !snapshot.session.protected_ancestor(layer.instance)
+                            && (text_cache.reuse_kept(text, layer.frame, output, blocks)?
                                 || labels.reuse_kept(text, [layer.frame, layout.shifted_frame(layer.element)], layout.text_morph(layer.element), output)?))
                     },
-                    |(text_cache, labels, images), layer, fast_key, output| {
+                    |(text_cache, labels, images, blocks), layer, fast_key, output| {
                         if let Some(scale) = self.detached
                             && images.prepare_picture(snapshot, layer, fast_key, scale, output)?
                         {
@@ -836,19 +845,22 @@ impl NativePage {
                         if snapshot.layout.text_path(layer.element).is_some() || snapshot.layout.text_roll(layer.element).is_some() {
                             return Ok(false);
                         }
-                        if text_cache.reuse_fast(fast_key, output)? {
+                        if snapshot.session.protected_ancestor(fast_key.instance) {
+                            return Ok(false);
+                        }
+                        if text_cache.reuse_fast(fast_key, output, blocks)? {
                             return Ok(true);
                         }
                         labels.reuse_fast(fast_key, snapshot.layout.text_morph(fast_key.element), output)
                     },
-                    |(text_cache, labels, _), key, output| {
+                    |(text_cache, labels, _, blocks), key, output| {
                         let (layout, fast) = (&snapshot.layout, &key.fast);
                         Ok(layout.text_path(fast.element).is_none()
                             && layout.text_roll(fast.element).is_none()
-                            && (text_cache.reuse(key, output)?
-                                || labels.reuse_laid(fast, text_cache.laid(fast.identity.0), layout.text_morph(fast.element), output)?))
+                            && (text_cache.reuse(key, snapshot.session, output, blocks)?
+                                || labels.reuse_laid(fast, text_cache.laid(fast), layout.text_morph(fast.element), output)?))
                     },
-                    |(text_cache, labels, host_images), layer, field_lines, mut request, cache_key, output| {
+                    |(text_cache, labels, host_images, blocks), layer, field_lines, mut request, cache_key, output| {
                     let kind = snapshot.layout.layout.tree.n(layer.element).kind;
                     if self.detached.is_some() && kind == loom_render::Kind::Text
                         && let Some(cache) = request.host_text_layouts.filter(|cache| !cache.is_empty())
@@ -858,7 +870,7 @@ impl NativePage {
                     {
                         let loom_render::page_text::host_text::HostTextEntry::Ready(layout) = entry else { return Err(Error::Resource); };
                         let origin = [layer.frame.x, layer.frame.y];
-                        desktop_text::shape_host_text(origin, layout, &request, output, &mut self.blocks)?;
+                        desktop_text::shape_host_text(origin, layout, &request, output, blocks)?;
                         return Ok(());
                     }
                     if kind == loom_render::Kind::TokenField {
@@ -868,13 +880,13 @@ impl NativePage {
                             snapshot,
                             layer,
                             &mut request,
-                            &mut self.blocks,
+                            blocks,
                             &mut self.paragraphs,
                             |batch| self.pictures.prepare(batch, snapshot),
                         )?;
                     }
                     let search = loom_render::search_field::SearchField::read(snapshot, layer, &request)?;
-                    let blocks_before = self.blocks.len();
+                    let blocks_before = blocks.len();
                     let mut used_inline = false;
                     let (_, palette) = palette_slot
                         .get_or_insert_with(|| (theme_gen, snapshot.layout.theme.clone()));
@@ -904,7 +916,9 @@ impl NativePage {
                                     && let Some(letters) = desktop_text::host_letters(layout, &request, output)?
                                 {
                                     request.text = letters.text;
-                                    let laid = cache_key.and_then(|key| Some((&key.fast, text_cache.laid(key.fast.identity.0)?)));
+                                    let laid = cache_key.and_then(|key| {
+                                        Some((&key.fast, text_cache.laid(&key.fast)?))
+                                    });
                                     let host = desktop_morph::Host {
                                         registration: (name.into(), generation),
                                         view: output.view(),
@@ -929,19 +943,17 @@ impl NativePage {
                                     return Ok(());
                                 }
                                 let interleaved =
-                                    desktop_text::shape_host_text(origin, layout, &request, output, &mut self.blocks)?;
+                                    desktop_text::shape_host_text(origin, layout, &request, output, blocks)?;
                                 if let Some(held) = images { held.draw(place, output)?; }
                                 let emoji = desktop_rows::host_media(images, &request, output, &mut self.media, |batch| self.pictures.prepare(batch, snapshot))?;
                                 if !interleaved && !emoji
                                     && let Some(cache_key) = cache_key
-                                    && self.blocks.len() > blocks_before
+                                    && blocks.len() > blocks_before
                                 {
-                                    let mut produced = self.blocks.split_off(blocks_before);
-                                    let first = produced.remove(0);
-                                    if let Some((block, headers)) = text_cache.store(cache_key, output, first, produced) {
-                                        self.blocks.extend(headers);
-                                        self.blocks.push(block);
-                                    }
+                                    let (first, headers) = blocks[blocks_before..]
+                                        .split_first()
+                                        .ok_or(Error::Index)?;
+                                    text_cache.store(cache_key, output, first, headers, None)?;
                                 }
                                 return Ok(());
                             }
@@ -959,9 +971,18 @@ impl NativePage {
                         }
                     }
                     let before = self.media.len();
-                    match desktop_rows::shape(
+                    let lookup = cache_key
+                        .filter(|_| kind == loom_render::Kind::Text && !request.is_keyframed)
+                        .and_then(|key| text_cache.lookup(key.fast.identity.0));
+                    let properties;
+                    let mut request = request;
+                    if lookup.is_none() && kind == loom_render::Kind::Text {
+                        properties = desktop_text_cache::shaping_properties(snapshot.session, request.instance, request.properties);
+                        request.properties = &properties;
+                    }
+                    match desktop_rows::shape_page(
                         &mut self.paragraphs,
-                        &mut self.blocks,
+                        blocks,
                         &request,
                         output,
                         palette,
@@ -981,6 +1002,7 @@ impl NativePage {
                             Self::omit(&mut self.reported, snapshot, layer.element, "missing inline resource");
                             Ok(())
                         },
+                        lookup,
                     ).and_then(|laid| {
                         let images = host_images.inline(&request, snapshot.layout.layout.scale);
                         desktop_rows::host_media(images, &request, output, &mut self.media, |batch| {
@@ -989,7 +1011,7 @@ impl NativePage {
                         })?;
                         Ok(laid)
                     }) {
-                        Ok((block, _)) if request.is_keyframed => self.blocks.push(block),
+                        Ok((block, _)) if request.is_keyframed => blocks.push(block),
                         Ok((block, _)) if field_lines.is_none() && before == self.media.len() && !used_inline && output.written_backgrounds().is_empty()
                             && output.written_spoilers().is_empty() && output.written_quotes().is_empty()
                             && snapshot.layout.text_path(layer.element).is_some() =>
@@ -999,15 +1021,15 @@ impl NativePage {
                                 let frame = loom_render::Frame { width: size.width, height: size.height, ..layer.frame };
                                 self.letters.prepare(&mut self.paragraphs, &request, desktop_letters::Path { spec, travelled, frame }, &block, output)?;
                             }
-                            self.blocks.push(block);
+                            blocks.push(block);
                         }
                         Ok((block, spans)) if field_lines.is_none() && !ranged && snapshot.layout.text_roll(layer.element).is_some() => {
                             if let Some(roll) = snapshot.layout.text_roll(layer.element) {
                                 self.rolls.prepare(&request, roll, &spans, &block, output)?;
                             }
-                            self.blocks.push(block);
+                            blocks.push(block);
                         }
-                        Ok((block, _)) if before < self.media.len() => self.blocks.push(block),
+                        Ok((block, _)) if before < self.media.len() => blocks.push(block),
                         Ok((mut block, spans)) if field_lines.is_none()
                             && (!ranged || !used_inline && request.content_transition() == "textMorph")
                             && desktop_morph::Labels::tracked(&request) => {
@@ -1016,14 +1038,14 @@ impl NativePage {
                             }
                             let laid = cache_key
                                 .filter(|_| !used_inline && search.is_none())
-                                .and_then(|key| Some((&key.fast, text_cache.laid(key.fast.identity.0)?)));
+                                .and_then(|key| Some((&key.fast, text_cache.laid(&key.fast)?)));
                             let lasts = labels.prepare(
                                 &request,
                                 layer.frame,
                                 snapshot.layout.shifted_frame(layer.element),
                                 snapshot.layout.text_morph(layer.element),
                                 snapshot.layout.is_view_moving(layer.element),
-                                (block, self.blocks.split_off(blocks_before)),
+                                (block, blocks.split_off(blocks_before)),
                                 &spans,
                                 laid,
                                 None,
@@ -1055,14 +1077,15 @@ impl NativePage {
                                 && search.is_none()
                                 && output.written_pictures().is_empty()
                             {
-                                let headers = self.blocks.split_off(blocks_before);
-                                if let Some((block, headers)) = text_cache.store(cache_key, output, block, headers) {
-                                    self.blocks.extend(headers);
-                                    self.blocks.push(block);
-                                }
-                            } else {
-                                self.blocks.push(block);
+                                text_cache.store(
+                                    cache_key,
+                                    output,
+                                    &block,
+                                    &blocks[blocks_before..],
+                                    Some(&request),
+                                )?;
                             }
+                            blocks.push(block);
                         }
                         Err(Error::Resource) if !strict => {
                             Self::omit(&mut self.reported, snapshot, layer.element, "missing text");
@@ -1071,7 +1094,7 @@ impl NativePage {
                     }
                     Ok(())
                 });
-            self.text_cache.finish();
+            text_cache.finish();
             self.host_images.finish();
             self.labels.finish();
             self.counters.finish();
@@ -2599,6 +2622,10 @@ fn borrow_children(
 #[cfg(test)]
 #[path = "desktop_content_tests.rs"]
 mod content_tests;
+
+#[cfg(test)]
+#[path = "desktop_page_lines_tests.rs"]
+mod page_lines_tests;
 
 #[cfg(test)]
 #[path = "desktop_font_tests.rs"]
@@ -4248,7 +4275,7 @@ mod tests {
             native.prepare(&snapshot, |_| false).unwrap();
             let scene = native.resources.scene(&snapshot, Prepared::default()).with_scene_generation(native.generation());
             let damage = presenter.update(screen, scene.revision(), scene.frame()).unwrap();
-            (native.text_cache.reused_before(snapshot.session.revision()), damage)
+            (desktop_text_cache::PageText::of(snapshot.session).reused_before(snapshot.session.revision()), damage)
         };
         draw(page.step(&[PageEvent::Set(SlotId(0), StateInput::List(&items))], &[], surface, &mut host).unwrap());
         surface.now = 3.;

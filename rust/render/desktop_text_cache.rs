@@ -1,13 +1,21 @@
-use super::{Error, resources::ShapedText};
+use super::{
+    Error,
+    resources::{ShapedText, SharedText},
+};
 use loom_render::{
     Frame,
     list::TextLine,
-    page_font::LineHeight,
-    page_text::{KeptText, MarkedText, QuoteBox, TextBackground, TextFastKey, TextLayerKey, TextOutput},
-    text::{Value, Values},
+    page_font::{LineHeight, PageFont},
+    page_text::{
+        KeptText, MarkedText, QuoteBox, TextBackground, TextFastKey, TextLayerKey, TextOutput,
+        TextRequest,
+    },
+    text::{EvaluatedProperty, Session, Value, Values},
 };
 use std::{
+    cell::RefCell,
     collections::HashMap,
+    sync::Arc,
     hash::{BuildHasherDefault, Hasher},
 };
 
@@ -52,20 +60,36 @@ enum CachedLines {
     Empty,
     One(TextLine),
     Many(Box<[TextLine]>),
+    Placed(Arc<super::resources::Placement>, [f64; 2]),
 }
 
 impl CachedLines {
-    fn from_slice(lines: &[TextLine]) -> Self {
-        match lines {
+    fn collect(
+        lines: &[TextLine],
+        block: &ShapedText,
+        headers: &[ShapedText],
+    ) -> Result<Self, Error> {
+        let slot = |mut line: TextLine| {
+            line.block = if line.block == block.handle() {
+                0
+            } else {
+                1 + headers
+                    .iter()
+                    .position(|other| other.handle() == line.block)
+                    .ok_or(Error::Resource)? as u32
+            };
+            Ok::<_, Error>(line)
+        };
+        Ok(match lines {
             [] => Self::Empty,
-            [one] => Self::One(*one),
-            many => Self::Many(many.into()),
-        }
+            [one] => Self::One(slot(*one)?),
+            many => Self::Many(many.iter().copied().map(slot).collect::<Result<_, _>>()?),
+        })
     }
 
     fn as_slice(&self) -> &[TextLine] {
         match self {
-            Self::Empty => &[],
+            Self::Empty | Self::Placed(..) => &[],
             Self::One(one) => std::slice::from_ref(one),
             Self::Many(many) => many,
         }
@@ -112,6 +136,14 @@ impl FastSignature {
         }
     }
 
+    fn same_paint(&self, next: &Self) -> bool {
+        Self {
+            session_revision: next.session_revision,
+            instance: next.instance,
+            ..*self
+        } == *next
+    }
+
     pub(super) fn matches(&self, next: &Self, reused_row: bool) -> bool {
         if *self == *next {
             return true;
@@ -128,19 +160,17 @@ impl FastSignature {
     }
 }
 
-struct CachedEntry {
-    stamp: u64,
-    command: u32,
+struct Painted {
+    environment: u64,
     fast: FastSignature,
-    key: Box<[u8]>,
     origin: [f64; 2],
-    _block: ShapedText,
+    block: SharedText,
     lines: CachedLines,
     extras: Option<Box<Extras>>,
 }
 
 struct Extras {
-    _headers: Vec<ShapedText>,
+    headers: Vec<SharedText>,
     backgrounds: Box<[TextBackground]>,
     spoilers: Box<[Frame]>,
     quotes: Box<[QuoteBox]>,
@@ -149,7 +179,7 @@ struct Extras {
 }
 
 impl Extras {
-    fn collect(output: &TextOutput<'_>, headers: Vec<ShapedText>) -> Option<Box<Self>> {
+    fn collect(output: &TextOutput<'_>, headers: Vec<SharedText>) -> Option<Box<Self>> {
         let backgrounds = output.written_backgrounds();
         let spoilers = output.written_spoilers();
         let quotes = output.written_quotes();
@@ -161,7 +191,7 @@ impl Extras {
             return None;
         }
         Some(Box::new(Self {
-            _headers: headers,
+            headers,
             backgrounds: backgrounds.into(),
             spoilers: spoilers.into(),
             quotes: quotes.into(),
@@ -171,15 +201,56 @@ impl Extras {
     }
 }
 
-impl CachedEntry {
-    fn emit(&self, frame: Frame, output: &mut TextOutput<'_>) -> Result<(), Error> {
+impl Painted {
+    fn collect(
+        environment: u64,
+        fast: FastSignature,
+        frame: Frame,
+        output: &TextOutput<'_>,
+        block: &ShapedText,
+        headers: &[ShapedText],
+        placement: Option<(Arc<super::resources::Placement>, [f64; 2])>,
+    ) -> Result<Self, Error> {
+        let lines = match placement {
+            Some((placed, origin)) => CachedLines::Placed(placed, origin),
+            None => CachedLines::collect(output.written_lines(), block, headers)?,
+        };
+        let headers = headers
+            .iter()
+            .map(ShapedText::share)
+            .collect::<Result<_, _>>()?;
+        Ok(Self {
+            environment,
+            fast,
+            origin: [frame.x, frame.y],
+            block: block.share()?,
+            lines,
+            extras: Extras::collect(output, headers),
+        })
+    }
+
+    fn emit(
+        &self,
+        frame: Frame,
+        output: &mut TextOutput<'_>,
+        blocks: &mut Vec<ShapedText>,
+    ) -> Result<(), Error> {
+        let first = blocks.len();
+        blocks.push(self.block.attach());
+        if let Some(extras) = &self.extras {
+            blocks.extend(extras.headers.iter().map(SharedText::attach));
+        }
         if let Some(bands) = self.extras.as_ref().and_then(|e| e.reveal_bands.as_ref()) {
             output.place_reveal_bands(Some(bands.to_vec()));
         }
         let dx = frame.x - self.origin[0];
         let dy = frame.y - self.origin[1];
         let moved = dx != 0. || dy != 0.;
+        if let CachedLines::Placed(placed, [x, y]) = &self.lines {
+            placed.paint(blocks[first].handle(), [x + dx, y + dy], output)?;
+        }
         for mut line in self.lines.as_slice().iter().copied() {
+            line.block = blocks[first + line.block as usize].handle();
             if moved {
                 line.x = (f64::from(line.x) + dx) as f32;
                 line.baseline = (f64::from(line.baseline) + dy) as f32;
@@ -211,54 +282,322 @@ impl CachedEntry {
 }
 
 #[derive(Default)]
-pub(super) struct PreparedTextCache {
-    environment: Option<Environment>,
-    entries: HashMap<u64, CachedEntry, BuildHasherDefault<IdHash>>,
-    frame: u64,
-    written: usize,
-    scratch: Vec<u8>,
-    scratch_valid: bool,
-    scratch_id: u64,
+struct Entry {
+    stamp: u64,
+    layout: Option<super::desktop_rows::Prepared>,
+    paint: Option<Arc<Painted>>,
 }
 
-impl PreparedTextCache {
-    pub(super) fn begin(&mut self, env: Environment) {
-        if self.environment != Some(env) {
-            self.entries.clear();
-            self.environment = Some(env);
-        }
-        self.written = 0;
-        self.frame = self.frame.wrapping_add(1);
-        if self.frame == 0 {
-            self.entries.clear();
-            self.frame = 1;
-        }
-        self.scratch_valid = false;
+struct Binding {
+    paint: Arc<Painted>,
+    stamp: u64,
+    command: u32,
+    fast: FastSignature,
+    key: Arc<[u8]>,
+}
+
+#[derive(Default)]
+struct PreparedTextCache {
+    environment: Option<Environment>,
+    version: Version,
+    changed: u64,
+    frame: u64,
+    touched: usize,
+    entries: HashMap<Arc<[u8]>, Entry>,
+    bindings: HashMap<u64, Binding, BuildHasherDefault<IdHash>>,
+    protected: bool,
+}
+
+#[derive(Default)]
+pub(super) struct PageText(RefCell<PreparedTextCache>);
+
+impl PageText {
+    pub(super) fn of<'a>(session: &'a Session<'_>) -> &'a Self {
+        session
+            .prepared_text(Self::replaced)
+            .expect("desktop page text owner")
     }
 
-    pub(super) fn finish(&mut self) {
-        if self.written != self.entries.len() {
-            self.entries.retain(|_, entry| entry.stamp == self.frame);
+    fn replaced(&mut self, protection_changed: bool) {
+        let cache = self.0.get_mut();
+        cache.version.revision = cache.version.revision.wrapping_add(1);
+        if protection_changed {
+            cache.entries.clear();
+            cache.bindings.clear();
+            cache.protected = false;
+        } else if std::mem::take(&mut cache.protected) {
+            cache.entries.retain(|key, _| key[0] == 0);
+            cache.bindings.retain(|_, binding| binding.key[0] == 0);
         }
-        self.scratch_valid = false;
+    }
+
+    fn sync(&self) {
+        let fonts = crate::desktop::text::generation();
+        let mut cache = self.0.borrow_mut();
+        if cache.version.fonts != fonts {
+            cache.version.fonts = fonts;
+            cache.entries.clear();
+            cache.bindings.clear();
+        }
+    }
+
+    pub(super) fn begin(&self, env: Environment) -> Drawing<'_> {
+        self.sync();
+        let mut cache = self.0.borrow_mut();
+        cache.frame = cache.frame.wrapping_add(1);
+        if cache.frame == 0 || cache.environment.is_some_and(|before| before != env) {
+            cache.bindings.clear();
+            cache.changed = cache.frame;
+            if cache.frame == 0
+                || cache.environment.is_some_and(|before| {
+                    before.theme != env.theme
+                        || before.dark != env.dark
+                        || before.session != env.session
+                })
+            {
+                cache.entries.clear();
+            }
+        }
+        cache.environment = Some(env);
+        cache.touched = 0;
+        Drawing {
+            page: self,
+            scratch: Vec::new(),
+            pending: None,
+            written: 0,
+        }
+    }
+
+    pub(super) fn query<'a>(&'a self, request: &TextRequest<'_>) -> Option<Lookup<'a>> {
+        self.sync();
+        let capacity = self
+            .0
+            .borrow()
+            .bindings
+            .get(&request.identity.0)
+            .map_or(0, |binding| binding.key.len());
+        let mut bytes = Vec::with_capacity(capacity);
+        encode(
+            &mut bytes,
+            loom_render::Kind::Text as u8,
+            request.inner.width,
+            request.alignment as u8,
+            request.natural,
+            request.color,
+            request.uncovered,
+            request.indents_from_right,
+            request.font,
+            request.properties,
+            request.values,
+        )?;
+        Some(Lookup {
+            version: self.0.borrow().version,
+            page: self,
+            key: bytes.into(),
+        })
+    }
+
+    pub(super) fn insert(
+        &self,
+        Finished {
+            key,
+            layout,
+            version,
+        }: Finished,
+    ) {
+        if version.fonts != crate::desktop::text::generation() {
+            return;
+        }
+        let mut cache = self.0.borrow_mut();
+        if version != cache.version {
+            return;
+        }
+        if cache.entries.len() >= MAX_CACHED_ENTRIES && !cache.entries.contains_key(&key) {
+            return;
+        }
+        cache.protected |= key[0] != 0;
+        let frame = cache.frame;
+        let entry = cache.entries.entry(key).or_default();
+        entry.layout = Some(layout);
+        entry.paint = None;
+        if entry.stamp != frame {
+            entry.stamp = frame;
+            cache.touched += 1;
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn check_available(&self) {
+        assert!(self.0.try_borrow_mut().is_ok());
+    }
+
+    #[cfg(test)]
+    pub(super) fn take_finished(&self) -> Finished {
+        let mut cache = self.0.borrow_mut();
+        assert_eq!(cache.entries.len(), 1);
+        let (key, entry) = cache.entries.drain().next().unwrap();
+        Finished {
+            key,
+            layout: entry.layout.unwrap(),
+            version: cache.version,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn content(&self) -> std::sync::Weak<[u8]> {
+        let cache = self.0.borrow();
+        assert_eq!(cache.entries.len(), 1);
+        Arc::downgrade(cache.entries.keys().next().unwrap())
     }
 
     #[cfg(test)]
     pub(super) fn reused_before(&self, revision: u64) -> usize {
-        self.entries.values().filter(|entry| entry.fast.session_revision < revision).count()
+        self.0
+            .borrow()
+            .bindings
+            .values()
+            .filter(|entry| entry.fast.session_revision < revision)
+            .count()
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct Version {
+    fonts: u64,
+    revision: u64,
+}
+
+pub(super) struct Finished {
+    version: Version,
+    key: Arc<[u8]>,
+    layout: super::desktop_rows::Prepared,
+}
+
+pub(super) struct Lookup<'a> {
+    version: Version,
+    page: &'a PageText,
+    key: Arc<[u8]>,
+}
+
+impl Lookup<'_> {
+    pub(super) fn find(&self) -> Option<super::desktop_rows::Prepared> {
+        let mut cache = self.page.0.borrow_mut();
+        if self.version != cache.version {
+            return None;
+        }
+        let frame = cache.frame;
+        let entry = cache.entries.get_mut(&self.key)?;
+        let layout = entry.layout.clone()?;
+        if entry.stamp != frame {
+            entry.stamp = frame;
+            cache.touched += 1;
+        }
+        Some(layout)
     }
 
-    pub(super) fn reuse_kept(&mut self, text: KeptText, frame: Frame, output: &mut TextOutput<'_>) -> Result<bool, Error> {
-        let Some(entry) = self.entries.get_mut(&text.identity.0) else {
-            return Ok(false);
-        };
-        if entry.stamp == self.frame || entry.command != text.before {
-            return Ok(false);
+    pub(super) fn finished(self, layout: super::desktop_rows::Prepared) -> Finished {
+        Finished {
+            version: self.version,
+            key: self.key,
+            layout,
         }
+    }
+
+    pub(super) fn insert(self, layout: super::desktop_rows::Prepared) {
+        let page = self.page;
+        page.insert(self.finished(layout));
+    }
+
+    #[cfg(test)]
+    pub(super) fn check_available(&self) {
+        self.page.check_available();
+    }
+
+    pub(super) fn inline(&mut self, widths: &[u8]) {
+        let mut key = Vec::with_capacity(self.key.len() + widths.len() + 2);
+        key.extend_from_slice(&self.key);
+        key.extend_from_slice(&u16::MAX.to_le_bytes());
+        key.extend_from_slice(widths);
+        self.key = key.into();
+    }
+
+    pub(super) fn protected(&self) -> bool {
+        self.key[0] != 0
+    }
+}
+
+pub(super) struct Drawing<'a> {
+    page: &'a PageText,
+    scratch: Vec<u8>,
+    pending: Option<(u64, Arc<[u8]>)>,
+    written: usize,
+}
+
+impl<'a> Drawing<'a> {
+    pub(super) fn finish(self) {
+        let mut cache = self.page.0.borrow_mut();
+        let frame = cache.frame;
+        if self.written != cache.bindings.len() {
+            cache.bindings.retain(|_, binding| binding.stamp == frame);
+        }
+        if cache.touched != cache.entries.len() {
+            cache.entries.retain(|_, entry| entry.stamp == frame);
+        }
+    }
+
+    fn bind(
+        &mut self,
+        id: u64,
+        command: u32,
+        fast: FastSignature,
+        key: Arc<[u8]>,
+        paint: Arc<Painted>,
+    ) {
+        let mut cache = self.page.0.borrow_mut();
+        let stamp = cache.frame;
+        if let Some(entry) = cache.entries.get_mut(&key)
+            && entry.stamp != stamp
+        {
+            entry.stamp = stamp;
+            cache.touched += 1;
+        }
+        cache.bindings.insert(
+            id,
+            Binding {
+                paint,
+                stamp,
+                command,
+                fast,
+                key,
+            },
+        );
         self.written += 1;
-        entry.stamp = self.frame;
-        entry.command = text.command;
-        entry.emit(frame, output)?;
+    }
+
+    pub(super) fn reuse_kept(
+        &mut self,
+        text: KeptText,
+        frame: Frame,
+        output: &mut TextOutput<'_>,
+        blocks: &mut Vec<ShapedText>,
+    ) -> Result<bool, Error> {
+        let id = text.identity.0;
+        let (key, fast, paint) = {
+            let cache = self.page.0.borrow();
+            let Some(binding) = cache.bindings.get(&id) else {
+                return Ok(false);
+            };
+            if binding.stamp == cache.frame || binding.command != text.before {
+                return Ok(false);
+            }
+            let paint = binding.paint.clone();
+            if !paint.fast.same_paint(&binding.fast) {
+                return Ok(false);
+            }
+            (binding.key.clone(), binding.fast, paint)
+        };
+        self.bind(id, text.command, fast, key, paint.clone());
+        paint.emit(frame, output, blocks)?;
         Ok(true)
     }
 
@@ -266,85 +605,173 @@ impl PreparedTextCache {
         &mut self,
         key: &TextFastKey,
         output: &mut TextOutput<'_>,
+        blocks: &mut Vec<ShapedText>,
     ) -> Result<bool, Error> {
-        let Some(entry) = self.entries.get_mut(&key.identity.0) else {
-            return Ok(false);
-        };
         let next = FastSignature::of(key);
-        if entry.stamp == self.frame || !entry.fast.matches(&next, key.reused_row) {
-            return Ok(false);
-        }
-        self.written += 1;
-        entry.stamp = self.frame;
-        entry.fast = next;
-        entry.command = key.command;
-        entry.emit(key.frame, output)?;
+        let id = key.identity.0;
+        let (content, paint) = {
+            let cache = self.page.0.borrow();
+            let Some(binding) = cache.bindings.get(&id) else {
+                return Ok(false);
+            };
+            if binding.stamp == cache.frame || !binding.fast.matches(&next, key.reused_row) {
+                return Ok(false);
+            }
+            let paint = binding.paint.clone();
+            if !paint.fast.same_paint(&next) {
+                return Ok(false);
+            }
+            (binding.key.clone(), paint)
+        };
+        self.bind(id, key.command, next, content, paint.clone());
+        paint.emit(key.frame, output, blocks)?;
         Ok(true)
     }
 
     pub(super) fn reuse(
         &mut self,
         key: &TextLayerKey<'_>,
+        session: &Session<'_>,
         output: &mut TextOutput<'_>,
+        blocks: &mut Vec<ShapedText>,
     ) -> Result<bool, Error> {
-        let id = key.fast.identity.0;
-        self.scratch_id = id;
-        self.scratch_valid = encode_key(&mut self.scratch, key);
-        if !self.scratch_valid {
+        self.pending = None;
+        let fast = &key.fast;
+        let id = fast.identity.0;
+        if encode(
+            &mut self.scratch,
+            fast.kind,
+            fast.inner.width,
+            fast.alignment as u8,
+            fast.natural,
+            fast.color,
+            fast.uncovered,
+            fast.indents_from_right,
+            key.font,
+            &shaping_properties(session, fast.instance, key.properties),
+            key.values,
+        )
+        .is_none()
+        {
             return Ok(false);
         }
-        let Some(entry) = self.entries.get_mut(&id) else {
+        let next = FastSignature::of(fast);
+        let (content, paint) = {
+            let cache = self.page.0.borrow();
+            if cache
+                .bindings
+                .get(&id)
+                .is_some_and(|binding| binding.stamp == cache.frame)
+            {
+                return Ok(false);
+            }
+            match cache.entries.get_key_value(self.scratch.as_slice()) {
+                Some((content, entry)) => {
+                    let paint = entry
+                        .paint
+                        .as_ref()
+                        .filter(|paint| paint.environment == cache.changed);
+                    (content.clone(), paint.cloned())
+                }
+                None => (Arc::from(self.scratch.as_slice()), None),
+            }
+        };
+        self.pending = Some((id, content.clone()));
+        let Some(paint) = paint.filter(|paint| paint.fast.same_paint(&next)) else {
             return Ok(false);
         };
-        if entry.stamp == self.frame || entry.key.as_ref() != self.scratch.as_slice() {
-            return Ok(false);
-        }
-        self.written += 1;
-        entry.stamp = self.frame;
-        entry.fast = FastSignature::of(&key.fast);
-        entry.command = key.fast.command;
-        entry.emit(key.fast.frame, output)?;
+        self.bind(id, fast.command, next, content, paint.clone());
+        paint.emit(fast.frame, output, blocks)?;
         Ok(true)
     }
 
-    pub(super) fn laid(&self, id: u64) -> Option<&[u8]> {
-        (self.scratch_valid && self.scratch_id == id).then_some(self.scratch.as_slice())
+    pub(super) fn laid(&mut self, fast: &TextFastKey) -> Option<&[u8]> {
+        let (_, key) = self
+            .pending
+            .as_ref()
+            .filter(|(at, _)| *at == fast.identity.0)?;
+        if key[0] != 0 {
+            return None;
+        }
+        let buf = &mut self.scratch;
+        buf.truncate(key.len());
+        for value in [
+            fast.frame.width,
+            fast.frame.height,
+            fast.inner.x - fast.frame.x,
+            fast.inner.y - fast.frame.y,
+            fast.inner.height,
+        ] {
+            push(buf, &value.to_bits().to_le_bytes())?;
+        }
+        push(
+            buf,
+            &[
+                u8::from(fast.marked.is_some()),
+                u8::from(fast.reveal.is_some()),
+            ],
+        )?;
+        if let Some(marked) = fast.marked {
+            for value in [marked.from, marked.to, marked.color, marked.stamp] {
+                push(buf, &value.to_le_bytes())?;
+            }
+        }
+        if let Some(reveal) = fast.reveal {
+            for value in [reveal.from, reveal.to, reveal.progress] {
+                push(buf, &value.to_bits().to_le_bytes())?;
+            }
+        }
+        Some(buf)
+    }
+
+    pub(super) fn lookup(&self, id: u64) -> Option<Lookup<'a>> {
+        let (_, key) = self.pending.as_ref().filter(|(at, _)| *at == id)?;
+        Some(Lookup {
+            version: self.page.0.borrow().version,
+            page: self.page,
+            key: key.clone(),
+        })
     }
 
     pub(super) fn store(
         &mut self,
         key: &TextLayerKey<'_>,
         output: &TextOutput<'_>,
-        block: ShapedText,
-        headers: Vec<ShapedText>,
-    ) -> Option<(ShapedText, Vec<ShapedText>)> {
+        block: &ShapedText,
+        headers: &[ShapedText],
+        request: Option<&TextRequest<'_>>,
+    ) -> Result<(), Error> {
         let id = key.fast.identity.0;
-        if !self.scratch_valid || self.scratch_id != id {
-            return Some((block, headers));
-        }
-        if let Some(existing) = self.entries.get(&id)
-            && existing.stamp == self.frame
+        let Some(lookup) = self.lookup(id) else {
+            return Ok(());
+        };
+        let fast = FastSignature::of(&key.fast);
+        let placement = request.and_then(|request| {
+            let placed = lookup.find()?.placement()?;
+            let origin = request.block_origin(placed.size);
+            Some((placed, origin))
+        });
+        let environment = self.page.0.borrow().changed;
+        let paint = Arc::new(Painted::collect(
+            environment,
+            fast,
+            key.fast.frame,
+            output,
+            block,
+            headers,
+            placement,
+        )?);
         {
-            return Some((block, headers));
+            let mut cache = self.page.0.borrow_mut();
+            if cache.entries.len() >= MAX_CACHED_ENTRIES && !cache.entries.contains_key(&lookup.key)
+            {
+                return Ok(());
+            }
+            cache.protected |= lookup.protected();
+            cache.entries.entry(lookup.key.clone()).or_default().paint = Some(paint.clone());
         }
-        if self.entries.len() >= MAX_CACHED_ENTRIES && !self.entries.contains_key(&id) {
-            return Some((block, headers));
-        }
-        self.written += 1;
-        self.entries.insert(
-            id,
-            CachedEntry {
-                stamp: self.frame,
-                command: key.fast.command,
-                fast: FastSignature::of(&key.fast),
-                key: self.scratch.as_slice().into(),
-                origin: [key.fast.frame.x, key.fast.frame.y],
-                _block: block,
-                lines: CachedLines::from_slice(output.written_lines()),
-                extras: Extras::collect(output, headers),
-            },
-        );
-        None
+        self.bind(id, key.fast.command, fast, lookup.key, paint);
+        Ok(())
     }
 }
 
@@ -428,104 +855,118 @@ fn affects_text(key: u16) -> bool {
     matches!(key, 0 | 27 | 37 | 54 | 55 | 67 | 125 | 131 | 132 | 134 | 139 | 145 | 149 | 215 | 216 | 271 | 272)
 }
 
-fn encode_key(buf: &mut Vec<u8>, key: &TextLayerKey<'_>) -> bool {
-    buf.clear();
-    let values = key.values;
-    for prop in key.properties.iter().filter(|p| p.action.is_none()) {
-        if prop.key == 131 {
-            let is_counter = match prop.value {
-                Value::String(id) => values.string(id).is_ok_and(|s| !s.is_empty()),
-                other => values.truth(other).unwrap_or(true),
-            };
-            if is_counter {
-                return false;
+pub(super) fn shaping_properties<'a>(
+    session: &Session<'_>,
+    instance: u32,
+    properties: &'a [EvaluatedProperty],
+) -> std::borrow::Cow<'a, [EvaluatedProperty]> {
+    let mut result = std::borrow::Cow::Borrowed(properties);
+    if session.protected_ancestor(instance) && !protected(properties, session.values()) {
+        result.to_mut().push(EvaluatedProperty {
+            key: 164,
+            value: Value::Bool(true),
+            action: None,
+            binding: None,
+        });
+    }
+    result
+}
+
+pub(super) fn protected(properties: &[EvaluatedProperty], values: Values<'_>) -> bool {
+    properties.iter().any(|prop| {
+        prop.action.is_none()
+            && match (prop.key, prop.value) {
+                (56, Value::String(id)) => values.string(id).is_ok_and(|value| value == "never"),
+                (164, value) => values.truth(value).unwrap_or(true),
+                _ => false,
             }
+    })
+}
+
+fn encode(
+    buf: &mut Vec<u8>,
+    kind: u8,
+    width: f64,
+    alignment: u8,
+    natural: bool,
+    color: [f64; 4],
+    uncovered: f64,
+    indents_from_right: bool,
+    font: PageFont<'_>,
+    properties: &[EvaluatedProperty],
+    values: Values<'_>,
+) -> Option<()> {
+    buf.clear();
+    let protected = protected(properties, values);
+    for prop in properties.iter().filter(|p| p.action.is_none()) {
+        match (prop.key, prop.value) {
+            (244, Value::String(id)) if !values.string(id).ok()?.is_empty() => return None,
+            (131, Value::String(id)) if !values.string(id).ok()?.is_empty() => return None,
+            (131, value) if values.truth(value).ok()? => return None,
+            _ => {}
         }
     }
-    let mut encode = || -> Option<()> {
-        let fast = &key.fast;
-        push(buf, &[fast.kind, fast.alignment as u8, u8::from(fast.natural), u8::from(fast.indents_from_right)])?;
-        let dims = [
-            fast.frame.width,
-            fast.frame.height,
-            fast.inner.x - fast.frame.x,
-            fast.inner.y - fast.frame.y,
-            fast.inner.width,
-            fast.inner.height,
-            fast.color[0],
-            fast.color[1],
-            fast.color[2],
-            fast.color[3],
-            fast.uncovered,
-        ];
-        for value in dims {
-            push(buf, &value.to_bits().to_le_bytes())?;
+    push(
+        buf,
+        &[
+            u8::from(protected),
+            kind,
+            alignment,
+            u8::from(natural),
+            u8::from(indents_from_right),
+        ],
+    )?;
+    push(buf, &crate::desktop::text::generation().to_le_bytes())?;
+    for value in [width, color[0], color[1], color[2], color[3], uncovered] {
+        push(buf, &value.to_bits().to_le_bytes())?;
+    }
+    push_opt_str(buf, font.style)?;
+    match font.size {
+        None => push(buf, &[0])?,
+        Some(size) => {
+            push(buf, &[1])?;
+            push(buf, &size.to_bits().to_le_bytes())?;
         }
-        match fast.marked {
-            None => push(buf, &[0])?,
-            Some(marked) => {
-                push(buf, &[1])?;
-                for value in [marked.from, marked.to, marked.color, marked.stamp] {
-                    push(buf, &value.to_le_bytes())?;
-                }
-            }
+    }
+    push_opt_str(buf, font.weight)?;
+    push(
+        buf,
+        &[
+            match font.monospaced {
+                None => 0,
+                Some(false) => 1,
+                Some(true) => 2,
+            },
+            u8::from(font.digits),
+        ],
+    )?;
+    push_opt_str(buf, font.design)?;
+    match font.line_height {
+        None => push(buf, &[0])?,
+        Some(LineHeight::Multiple(v)) => {
+            push(buf, &[1])?;
+            push(buf, &v.to_bits().to_le_bytes())?;
         }
-        match fast.reveal {
-            None => push(buf, &[0])?,
-            Some(r) => {
-                push(buf, &[1])?;
-                for value in [r.from, r.to, r.progress] {
-                    push(buf, &value.to_bits().to_le_bytes())?;
-                }
-            }
+        Some(LineHeight::Points(v)) => {
+            push(buf, &[2])?;
+            push(buf, &v.to_bits().to_le_bytes())?;
         }
-        let font = key.font;
-        push_opt_str(buf, font.style)?;
-        match font.size {
-            None => push(buf, &[0])?,
-            Some(size) => {
-                push(buf, &[1])?;
-                push(buf, &size.to_bits().to_le_bytes())?;
-            }
+    }
+    match font.features {
+        None => push(buf, &[0])?,
+        Some(features) => {
+            push(buf, &[1])?;
+            push_value(buf, values, features, MAX_VALUE_DEPTH)?;
         }
-        push_opt_str(buf, font.weight)?;
-        push(
-            buf,
-            &[
-                match font.monospaced {
-                    None => 0,
-                    Some(false) => 1,
-                    Some(true) => 2,
-                },
-                u8::from(font.digits),
-            ],
-        )?;
-        push_opt_str(buf, font.design)?;
-        match font.line_height {
-            None => push(buf, &[0])?,
-            Some(LineHeight::Multiple(v)) => {
-                push(buf, &[1])?;
-                push(buf, &v.to_bits().to_le_bytes())?;
-            }
-            Some(LineHeight::Points(v)) => {
-                push(buf, &[2])?;
-                push(buf, &v.to_bits().to_le_bytes())?;
-            }
-        }
-        match font.features {
-            None => push(buf, &[0])?,
-            Some(features) => {
-                push(buf, &[1])?;
-                push_value(buf, values, features, MAX_VALUE_DEPTH)?;
-            }
-        }
-        for prop in key.properties.iter().filter(|p| p.action.is_none() && affects_text(p.key)) {
-            push(buf, &prop.key.to_le_bytes())?;
-            push_value(buf, values, prop.value, MAX_VALUE_DEPTH)?;
-        }
-        Some(())
-    };
-    encode().is_some()
+    }
+    for prop in properties
+        .iter()
+        .filter(|p| p.action.is_none() && affects_text(p.key))
+    {
+        push(buf, &prop.key.to_le_bytes())?;
+        push_value(buf, values, prop.value, MAX_VALUE_DEPTH)?;
+    }
+    Some(())
 }
 
 #[cfg(test)]
@@ -638,9 +1079,21 @@ mod tests {
             let change = PageEvent::Set(SlotId(0), StateInput::List(&items[..count]));
             let snapshot = page.step(&[change], &[], surface, &mut host).unwrap();
             native.prepare(&snapshot, |_| false).unwrap();
-            let cache = &native.text_cache;
-            assert_eq!(cache.entries.len(), count);
-            assert!(cache.entries.values().all(|e| e.stamp == cache.frame && e.extras.is_none()));
+            let cache = super::PageText::of(snapshot.session).0.borrow();
+            assert_eq!(cache.bindings.len(), count);
+            assert_eq!(cache.entries.len(), usize::from(count > 0));
+            assert!(
+                cache
+                    .bindings
+                    .values()
+                    .all(|binding| binding.stamp == cache.frame)
+            );
+            assert!(
+                cache
+                    .entries
+                    .values()
+                    .all(|e| e.stamp == cache.frame && e.paint.as_ref().unwrap().extras.is_none())
+            );
         }
     }
 }
