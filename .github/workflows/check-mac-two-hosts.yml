@@ -1,0 +1,404 @@
+name: Trace the attached editor with both Mac page hosts
+on:
+  push:
+    branches: ['check-mac-two-hosts']
+permissions:
+  contents: read
+jobs:
+  mac:
+    if: github.repository == 'lincoln-study/Loom' && github.event.repository.fork == true
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      LOOM_REV: 'dea0b9cc759f748dd30ad06a315b6e96e2918326'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.LOOM_REV }}
+          persist-credentials: false
+      - name: Verify the attached editor on both pages
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(git rev-parse HEAD)" = "$LOOM_REV"
+          unset LOOM_PORTABLE
+          sw_vers
+          swift --version
+          export LOOM_RUST_LIBRARY="$PWD/rust/target/debug"
+          cargo build --manifest-path rust/Cargo.toml --locked -p loom-bridge --features language-server -j 4
+          bash Scripts/build-rust.sh --check
+          export DYLD_LIBRARY_PATH="$LOOM_RUST_LIBRARY"
+          git diff --exit-code -- Sources Tests
+          fixture=Tests/LoomUITests/EditorHostOrderTests.swift
+          test ! -e "$fixture"
+          cat >"$fixture" <<'CASES'
+          import AppKit
+          import LoomCore
+          @testable import LoomUI
+          import XCTest
+          
+          private func span(_ start: Int, _ length: Int = 0) -> NSRange {
+              NSRange(location: start, length: length)
+          }
+          
+          private let implicitRange = span(NSNotFound)
+          
+          private func pair(_ range: NSRange) -> [Int] {
+              [range.location == NSNotFound ? -1 : range.location, range.length]
+          }
+          
+          private struct HostState {
+              let text: String
+              let selection: NSRange
+              let mark: NSRange
+          
+              init(_ text: String, _ selection: NSRange, _ mark: NSRange = implicitRange) {
+                  self.text = text
+                  self.selection = selection
+                  self.mark = mark
+              }
+          }
+          
+          private struct Proposal {
+              let original: HostState
+              let range: NSRange
+              let text: String
+              let accept: Bool
+              let redirect: NSRange?
+          
+              init(_ original: HostState, _ range: NSRange, _ text: String, accept: Bool = true, redirect: NSRange? = nil) {
+                  self.original = original
+                  self.range = range
+                  self.text = text
+                  self.accept = accept
+                  self.redirect = redirect
+              }
+          }
+          
+          private final class HostTrace {
+              let host: String
+              let editor: LoomTextKitEditor
+              let view: LoomTextInputView
+              let history: UndoManager
+              private var sequence = 0
+              private var step = "begin"
+              private var callbacks: [String] = []
+              private var proposal: Proposal?
+          
+              init(_ host: String, _ editor: LoomTextKitEditor, _ view: LoomTextInputView) throws {
+                  self.host = host
+                  self.editor = editor
+                  self.view = view
+                  history = try XCTUnwrap(editor.undoManager)
+              }
+          
+              private func emit(_ kind: String, _ info: [String: Any] = [:]) {
+                  let row: [String: Any] = [
+                      "host": host, "seq": sequence, "step": step, "kind": kind, "info": info,
+                      "text": editor.string, "selection": pair(editor.selection), "mark": pair(editor.markedRange),
+                      "viewSelection": pair(view.selectedRange()), "viewMark": pair(view.markedRange()),
+                      "attached": view.documentTextInput === editor
+                  ]
+                  sequence += 1
+                  do {
+                      var bytes = try JSONSerialization.data(withJSONObject: row, options: [.sortedKeys])
+                      bytes.append(10)
+                      FileHandle.standardOutput.write(Data("EHO1 ".utf8) + bytes)
+                  } catch {
+                      XCTFail("Could not encode \(host) \(step) \(kind)")
+                  }
+              }
+          
+              private func callback(_ kind: String, _ info: [String: Any] = [:]) {
+                  callbacks.append(kind)
+                  emit(kind, info)
+              }
+          
+              func observe() {
+                  emit("begin")
+                  editor.allowsInputChanges = { [unowned self] in
+                      self.callback("input")
+                      return true
+                  }
+                  editor.selectionFilter = { [unowned self] proposed, current in
+                      self.callback("filter", ["proposed": pair(proposed), "current": pair(current)])
+                      return proposed
+                  }
+                  editor.insertionHandler = { [unowned self] value, native in
+                      self.callback("insertBegin", ["value": value])
+                      native()
+                      self.callback("insertEnd", ["value": value])
+                  }
+                  editor.commandHandler = { [unowned self] selector, _ in
+                      self.callback("command", ["selector": NSStringFromSelector(selector)])
+                      return false
+                  }
+                  editor.shouldChangeText = { [unowned self] range, replacement in
+                      let expected = self.proposal
+                      self.proposal = nil
+                      let accepted = expected?.accept ?? true
+                      self.callback("should", ["range": pair(range), "value": replacement.string, "accepted": accepted])
+                      guard let expected else {
+                          XCTFail("Unexpected proposal in \(self.host) \(self.step)")
+                          return true
+                      }
+                      XCTAssertEqual(range, expected.range, self.step)
+                      XCTAssertEqual(replacement.string, expected.text, self.step)
+                      self.checkState(expected.original)
+                      if let target = expected.redirect {
+                          self.callback("redirect", ["range": pair(target)])
+                          self.view.setAccessibilitySelectedTextRange(target)
+                          self.callback("redirectEnd")
+                      }
+                      return accepted
+                  }
+                  editor.onProcessEditing = { [unowned self] mask, range, delta in
+                      self.callback("storage", ["mask": mask.rawValue, "range": pair(range), "delta": delta])
+                  }
+                  editor.onTextChange = { [unowned self] in self.callback("text") }
+                  editor.onSelectionChange = { [unowned self] in self.callback("selection") }
+                  editor.onHistoryApplied = { [unowned self] in self.callback("history") }
+                  editor.onFocusChange = { [unowned self] focused in self.callback("focus", ["focused": focused]) }
+              }
+          
+              func stop() {
+                  editor.allowsInputChanges = nil
+                  editor.selectionFilter = nil
+                  editor.insertionHandler = nil
+                  editor.commandHandler = nil
+                  editor.shouldChangeText = nil
+                  editor.onProcessEditing = nil
+                  editor.onTextChange = nil
+                  editor.onSelectionChange = nil
+                  editor.onHistoryApplied = nil
+                  editor.onFocusChange = nil
+              }
+          
+              private func checkState(_ expected: HostState, attached: Bool = true) {
+                  XCTAssertEqual(editor.string, expected.text, step)
+                  XCTAssertEqual(editor.selection, expected.selection, step)
+                  XCTAssertEqual(editor.markedRange, expected.mark, step)
+                  if !attached {
+                      XCTAssertNil(view.documentTextInput, step)
+                      XCTAssertNil(editor.view, step)
+                      return
+                  }
+                  XCTAssertTrue(view.documentTextInput === editor, step)
+                  XCTAssertTrue(editor.view === view, step)
+                  XCTAssertTrue(view.undoManager === history, step)
+                  XCTAssertEqual(view.selectedRange(), expected.selection, step)
+                  XCTAssertEqual(view.markedRange(), expected.mark, step)
+                  XCTAssertEqual(view.hasMarkedText(), expected.mark != implicitRange, step)
+              }
+          
+              func perform(
+                  _ name: String, _ expected: HostState, _ order: [String],
+                  info: [String: Any] = [:], proposal: Proposal? = nil, attached: Bool = true,
+                  _ action: () -> Void
+              ) {
+                  step = name
+                  callbacks = []
+                  self.proposal = proposal
+                  emit("call", info)
+                  action()
+                  checkState(expected, attached: attached)
+                  var result: [String: Any] = ["canUndo": history.canUndo, "canRedo": history.canRedo]
+                  if attached {
+                      let full = span(0, expected.text.utf16.count)
+                      let query = expected.mark == implicitRange ? span(0, full.length + 2) : expected.mark
+                      let wanted = expected.mark == implicitRange ? full : expected.mark
+                      var actual = implicitRange
+                      let sample = view.attributedSubstring(forProposedRange: query, actualRange: &actual)?.string
+                      XCTAssertEqual(actual, wanted, step)
+                      XCTAssertEqual(sample, (expected.text as NSString).substring(with: wanted), step)
+                      result["query"] = pair(query)
+                      result["actual"] = pair(actual)
+                      result["sample"] = sample
+                  }
+                  XCTAssertNil(self.proposal, step)
+                  XCTAssertEqual(callbacks.filter { $0 != "storage" }, order, step)
+                  if order.contains("text") {
+                      XCTAssertTrue(callbacks.contains("storage"), step)
+                  }
+                  emit("return", result)
+              }
+          
+              func select(_ name: String, _ state: HostState) {
+                  perform(name, state, ["filter", "selection"], info: ["range": pair(state.selection)]) {
+                      view.setAccessibilitySelectedTextRange(state.selection)
+                  }
+              }
+          
+              func mark(_ name: String, _ value: String, _ clause: NSRange, _ state: HostState,
+                        replacing range: NSRange = implicitRange, attributed: Bool = false) {
+                  let info: [String: Any] = [
+                      "value": value, "clause": pair(clause), "replacement": pair(range), "attributed": attributed
+                  ]
+                  perform(name, state, ["input", "text", "selection"], info: info) {
+                      let input: Any = attributed ? NSAttributedString(string: value) as Any : value
+                      view.setMarkedText(input, selectedRange: clause, replacementRange: range)
+                  }
+              }
+          
+              func insert(_ name: String, _ value: String, _ state: HostState, _ proposal: Proposal, composing: Bool) {
+                  var order = ["input", "insertBegin"]
+                  if composing { order.append("selection") }
+                  order += ["should", "text", "selection", "insertEnd"]
+                  perform(name, state, order, info: ["value": value, "replacement": pair(implicitRange)], proposal: proposal) {
+                      view.insertText(NSAttributedString(string: value), replacementRange: implicitRange)
+                  }
+              }
+          
+              func applyHistory(_ name: String, _ state: HostState, redo: Bool = false) {
+                  XCTAssertTrue(redo ? history.canRedo : history.canUndo, name)
+                  perform(name, state, ["command", "text", "selection", "history"]) {
+                      if redo {
+                          view.redo(nil)
+                      } else {
+                          view.undo(nil)
+                      }
+                  }
+                  XCTAssertTrue(redo ? history.canUndo : history.canRedo, name)
+                  XCTAssertEqual(history.groupingLevel, 0, name)
+              }
+          
+              func finish() {
+                  step = "end"
+                  emit("end")
+              }
+          }
+          
+          final class EditorHostOrderTests: XCTestCase {
+              private let frame = NSRect(x: 0, y: 0, width: 320, height: 100)
+          
+              func testOldBlankPage() throws {
+                  var context = LoomUIContext(theme: .light, localize: { $0 })
+                  context.platform.directPage = "off"
+                  let app = LoomApplicationPage(
+                      id: nil, document: Document(nodes: [Node(kind: .spacer)]), context: context,
+                      initialState: [:], frame: frame, trust: .app
+                  )
+                  defer { withExtendedLifetime(app) {} }
+                  let view = try XCTUnwrap(app.view)
+                  try exercise("old", view) { $0.attach(to: view) }
+              }
+          
+              func testDirectPage() throws {
+                  let view = editorPage(frame)
+                  try exercise("direct", view) { $0.attach(to: view) }
+              }
+          
+              private func exercise(_ host: String, _ view: LoomTextInputView, attach: (LoomTextKitEditor) -> Void) throws {
+                  XCTAssertTrue(Thread.isMainThread)
+                  let window = makeWindow(view, frame: frame, deferred: true)
+                  defer { window.close() }
+                  XCTAssertTrue(window.makeFirstResponder(nil))
+                  let editor = LoomTextKitEditor(attributes: [.font: NSFont.systemFont(ofSize: 15), .foregroundColor: NSColor.black])
+                  editor.caretBlinkInterval = 0
+                  editor.isAutomaticSpellingCorrectionEnabled = false
+                  editor.isAutomaticQuoteSubstitutionEnabled = false
+                  editor.isAutomaticDashSubstitutionEnabled = false
+                  editor.isAutomaticTextReplacementEnabled = false
+                  attach(editor)
+                  defer { editor.detach() }
+                  let seed = "🙂abc!"
+                  editor.setAttributedText(NSAttributedString(string: seed, attributes: editor.defaultAttributes))
+                  window.displayIfNeeded()
+                  XCTAssertTrue(view.window === window)
+                  XCTAssertTrue(window.makeFirstResponder(view))
+                  XCTAssertTrue(window.firstResponder === view)
+                  XCTAssertTrue(view.documentTextInput === editor)
+                  XCTAssertEqual(view.selectedRange(), span(6))
+                  let trace = try HostTrace(host, editor, view)
+                  trace.observe()
+                  defer { trace.stop() }
+          
+                  let target = span(2, 3)
+                  let ja = HostState(seed, span(3, 1))
+                  let japan = HostState("🙂日本!", span(4))
+                  trace.select("ja.select", ja)
+                  trace.mark("ja.start", "に", span(1), HostState("🙂に!", span(3), span(2, 1)), replacing: target)
+                  trace.mark("ja.update", "にほ", span(0, 1), HostState("🙂にほ!", span(2, 1), span(2, 2)), attributed: true)
+                  trace.mark("ja.cancel", "", span(0), ja)
+                  XCTAssertFalse(trace.history.canUndo)
+                  trace.mark("ja.restart", "にほ", span(2), HostState("🙂にほ!", span(4), span(2, 2)), replacing: target)
+                  trace.mark("ja.clause", "にほん", span(1, 2), HostState("🙂にほん!", span(3, 2), span(2, 3)))
+                  trace.insert("ja.commit", "日本", japan, Proposal(ja, target, "日本"), composing: true)
+                  trace.applyHistory("ja.undo", ja)
+                  XCTAssertFalse(trace.history.canUndo)
+                  trace.applyHistory("ja.redo", japan, redo: true)
+                  trace.applyHistory("ja.restore", ja)
+          
+                  let ko = HostState(seed, target)
+                  let korea = HostState("🙂한국!", span(3, 1))
+                  let han = HostState("🙂한!", span(3), span(2, 1))
+                  trace.select("ko.select", ko)
+                  trace.mark("ko.start", "ㅎ", span(1), HostState("🙂ㅎ!", span(3), span(2, 1)))
+                  trace.mark("ko.vowel", "하", span(1), HostState("🙂하!", span(3), span(2, 1)))
+                  trace.mark("ko.final", "한", span(1), han)
+                  trace.mark("ko.cancel", "", span(0), ko)
+                  XCTAssertFalse(trace.history.canUndo)
+                  trace.mark("ko.restart", "한", span(1), han)
+                  trace.mark("ko.replace", "한국", span(1, 1), HostState(korea.text, korea.selection, span(2, 2)),
+                             replacing: span(2, 1), attributed: true)
+                  trace.perform("ko.unmark", korea, ["input", "should", "text", "selection"], proposal: Proposal(ko, target, "한국")) {
+                      view.unmarkText()
+                  }
+                  trace.insert("ko.plain", "글", HostState("🙂한글!", span(4)), Proposal(korea, span(3, 1), "글"), composing: false)
+                  trace.applyHistory("ko.undoPlain", korea)
+                  trace.applyHistory("ko.undo", ko)
+                  XCTAssertFalse(trace.history.canUndo)
+                  trace.applyHistory("ko.redo", korea, redo: true)
+                  trace.applyHistory("ko.restore", ko)
+          
+                  trace.mark("reject.start", "文", span(0, 1), HostState("🙂文!", span(2, 1), span(2, 1)))
+                  trace.perform("reject.delete", ko, ["command", "input", "should", "text", "selection"],
+                                proposal: Proposal(ko, target, "文", accept: false)) {
+                      view.doCommand(by: NSSelectorFromString("deleteBackward:"))
+                  }
+                  XCTAssertFalse(trace.history.canUndo)
+                  let redirected = HostState(seed, span(2))
+                  trace.mark("interrupt.start", "한", span(1), han)
+                  trace.perform("interrupt.delete", redirected,
+                                ["command", "input", "should", "redirect", "filter", "selection", "redirectEnd", "text", "selection"],
+                                proposal: Proposal(ko, target, "한", redirect: redirected.selection)) {
+                      view.doCommand(by: NSSelectorFromString("deleteForward:"))
+                  }
+                  XCTAssertFalse(trace.history.canUndo)
+          
+                  let focused = HostState("🙂かabc!", span(3))
+                  trace.mark("focus.start", "か", span(1), HostState(focused.text, focused.selection, span(2, 1)))
+                  trace.perform("focus.resign", focused, ["input", "should", "text", "selection", "focus"],
+                                proposal: Proposal(redirected, span(2), "か")) {
+                      XCTAssertTrue(window.makeFirstResponder(nil))
+                      XCTAssertFalse(window.firstResponder === view)
+                  }
+                  trace.perform("focus.return", focused, ["focus"]) {
+                      XCTAssertTrue(window.makeFirstResponder(view))
+                      XCTAssertTrue(window.firstResponder === view)
+                  }
+                  trace.applyHistory("focus.undo", redirected)
+          
+                  let committed = HostState("🙂국abc!", span(3))
+                  trace.mark("detach.start", "국", span(1), HostState(committed.text, committed.selection, span(2, 1)))
+                  trace.perform("detach.leave", committed, ["input", "should", "text", "selection", "focus"],
+                                proposal: Proposal(redirected, span(2), "국"), attached: false) {
+                      editor.detach()
+                  }
+                  trace.perform("detach.return", committed, []) {
+                      attach(editor)
+                      XCTAssertTrue(window.firstResponder === view)
+                  }
+                  trace.applyHistory("detach.undo", redirected)
+                  XCTAssertFalse(trace.history.canUndo)
+                  trace.finish()
+              }
+          }
+          CASES
+          echo "74d6a8cee31a58f718f60fbeecba25f81fa39d90ee158ea2f924053fe865a190  $fixture" | shasum -a 256 -c -
+          unset LOOM_MAC_PAGE
+          swift test -c debug -j 4 -Xswiftc -gnone --filter EditorHostOrderTests 2>&1 | tee "$RUNNER_TEMP/trace.log"
+          grep -q '^EHO1 ' "$RUNNER_TEMP/trace.log"
