@@ -1,0 +1,177 @@
+name: Wheel press Windows parent control
+on:
+  push:
+    branches: [check-wheel-control-299ee544d]
+permissions:
+  contents: read
+jobs:
+  compare:
+    if: github.event.repository.fork == true
+    runs-on: windows-latest
+    timeout-minutes: 120
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_TARGET_DIR: ${{ github.workspace }}\target-wheel
+      RUST_MIN_STACK: 33554432
+      PYTHONUTF8: 1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 299ee544d131bad7dd964f7d32bdec3cf8af1640
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: ./.github/actions/setup-ffmpeg
+      - name: Run the same focused GPUI cases on the untouched parent and candidate
+        shell: python {0}
+        run: |
+          import difflib, os, re, subprocess, sys
+          from pathlib import Path
+
+          parent = "3c57eb91ca1ba95b4e2861fbe4cd8e21d84318e1"
+          candidate = "299ee544d131bad7dd964f7d32bdec3cf8af1640"
+          out = Path(os.environ["RUNNER_TEMP"]) / "wheel-control"
+          out.mkdir()
+          failed = """
+          desktop::stage::layer::shots::a_round_mask_matches_the_same_mask_over_a_kept_group
+          desktop::stage::runtime_render::desktop_page::desktop_typeset::tests::a_quoted_text_stays_in_its_room
+          desktop::stage::runtime_render::desktop_page::tests::a_loading_light_moves_without_its_page_when_it_is_faded_or_masked
+          desktop::stage::runtime_render::hosted_page_tests::letters::drawn::an_open_page_is_drawn_in_its_new_fonts_and_another_page_keeps_its_own
+          desktop::stage::runtime_render::hosted_page_tests::lists::a_press_on_the_avatar_half_way_down_its_path_hits_it_where_it_is_drawn
+          desktop::stage::runtime_render::hosted_page_tests::lists::the_ring_of_the_keyboard_focus_is_drawn
+          desktop::stage::runtime_render::hosted_page_tests::rows::a_round_corner_of_a_fading_row_keeps_the_pixels_of_the_row_at_rest
+          desktop::stage::runtime_render::hosted_page_tests::rows::moved_rows_are_drawn_as_recorded
+          desktop::stage::runtime_render::hosted_page_tests::texts::a_text_of_the_app_is_selected_by_the_letters_the_app_gives
+          desktop::stage::runtime_render::tests::page_tests::a_moved_group_brings_its_words_in_from_beyond_the_page
+          desktop::stage::runtime_render::tests::page_tests::a_nested_scroll_replays_the_same_rows_as_a_standalone_page
+          desktop::stage::runtime_render::tests::page_tests::a_page_with_rows_from_the_frame_before_looks_like_a_drawn_one
+          desktop::stage::runtime_render::tests::page_tests::a_released_page_moves_the_rows_and_the_indicator_under_both_glass_bars
+          desktop::stage::runtime_render::tests::page_tests::an_inline_animation_does_not_prevent_replaying_other_rows
+          desktop::stage::runtime_render::tests::page_tests::letters_have_the_place_and_the_shape_of_the_window
+          desktop::stage::runtime_render::tests::page_tests::square_boxes_stand_on_the_pixels_of_the_window
+          desktop::stage::runtime_render::tests::page_tests::system_layers_compose_the_same_rows_and_glass_in_both_themes
+          desktop::stage::runtime_render::tests::page_tests::the_old_side_of_a_card_stands_between_pixels_in_the_first_frame_of_its_flip
+          desktop::stage::runtime_render::tests::window_shots::glyphs::pieces_of_mixed_directions_make_the_whole_text
+          desktop::stage::runtime_render::tests::window_shots::glyphs::stacked_clusters_match_the_whole_text_at_every_scale
+          desktop::stage::runtime_render::tests::window_shots::shapes::a_view_without_children_is_cut_by_its_own_round_clip
+          desktop::web::tests::a_page_is_dark_when_the_app_is_dark
+          desktop::web::tests::a_page_opens_in_the_one_that_cleared_the_cache
+          desktop::window::contact::decoded_frames_enter_new_rows_without_hosting_the_page_again
+          desktop::window::contact::frames_that_are_not_decoded_yet_enter_new_rows_without_hosting_the_page_again
+          desktop::window::step_tests::a_loop_in_a_row_prepared_below_the_view_starts_when_it_comes_in
+          desktop::window::step_tests::hovers_changes_scrolls_and_sizes_in_any_order_show_what_a_whole_frame_shows
+          desktop::window::step_tests::navigation_tests::navigation_slides_on_the_gpu
+          desktop::window::step_tests::navigation_tests::page_updates_wait_for_the_slide_and_reach_the_destination
+          desktop::window::step_tests::scrolled_texts_show_what_a_whole_frame_shows
+          """.split()
+          common = """
+          desktop::wheel_press::tests::the_speed_grows_with_the_way_from_the_press
+          desktop::wheel_press::tests::the_cursor_shows_where_the_page_goes
+          desktop::wheel_press::tests::a_pressed_wheel_scrolls_until_the_next_press_or_the_release_of_a_long_one
+          """.split()
+          added = """
+          desktop::wheel_press::the_wheel_stops_at_220_ms_regardless_of_when_the_press_started
+          """.split()
+          (out / "53149511620-failures.txt").write_text("\n".join(failed)+"\n", encoding="utf-8")
+          shared = sorted(failed + common)
+          all_cases = sorted(shared + added)
+          if len(set(failed)) != 30 or len(set(shared)) != 33 or len(set(all_cases)) != 34:
+              sys.exit("Unexpected case manifest")
+
+          def git(*args):
+              return subprocess.check_output(["git", *args], encoding="utf-8").strip()
+
+          root = "Devkit/gpui/src/desktop/"
+          if git("rev-parse", "HEAD") != candidate or git("rev-parse", "HEAD^") != parent:
+              sys.exit("Wrong checkout or parent")
+          changed = set(git("diff", "--name-only", parent, candidate).splitlines())
+          if changed != {root+"wheel_press.rs"}:
+              sys.exit("Unexpected paths")
+          (out / "source.diff").write_text(git("diff", parent, candidate), encoding="utf-8")
+          for tool in ("rustc", "cargo"):
+              subprocess.run([tool, "-Vv"], check=True)
+          runtimes = sorted(str(p.parent.name) for key in ("ProgramFiles(x86)", "ProgramFiles")
+                            for p in (Path(os.environ[key]) / "Microsoft/EdgeWebView/Application").glob("*/msedgewebview2.exe"))
+          print("WebView2 runtime versions on runner", runtimes)
+          issues = []
+          if not runtimes:
+              issues.append("WebView2 runtime not confirmed. Web tests can return without exercising a page.")
+          flags = ["cargo","test","--locked","--features","capture,desktop-tools","--lib","--","--test-threads=1","--exact"]
+
+          def run(label, sha, cases):
+              subprocess.run(["git","switch","--detach",sha], check=True)
+              if git("rev-parse","HEAD") != sha or git("status","--porcelain","--untracked-files=no"):
+                  sys.exit("Checkout is not clean at "+sha)
+              command = flags + cases
+              print(label, sha, *command, flush=True)
+              (out / (label+".command.txt")).write_text(sha+"\n"+" ".join(command)+"\n", encoding="utf-8")
+              raw = out / (label+".log")
+              with raw.open("wb") as stream:
+                  rc = subprocess.run(command, cwd="Devkit/gpui", stdout=stream, stderr=subprocess.STDOUT).returncode
+              (out / (label+".exit.txt")).write_text(str(rc)+"\n", encoding="utf-8")
+              if git("status","--porcelain","--untracked-files=no"):
+                  sys.exit("Tests modified tracked sources")
+              text = raw.read_text(encoding="utf-8", errors="backslashreplace")
+              print(label, "cargo exit", rc, flush=True)
+              print(text[text.find("running "+str(len(cases))+" tests"):] if "running "+str(len(cases))+" tests" in text else text[-5000:])
+              rows = re.findall(r"^test (desktop::\S+) \.\.\. (ok|FAILED|ignored)\s*$", text, re.M)
+              status = dict(rows)
+              count = sum(value=="FAILED" for value in status.values())
+              summary = re.search(r"^test result: (?:ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored;", text, re.M)
+              if (sorted(name for name,_ in rows) != cases or not summary or
+                  tuple(map(int,summary.groups())) != (len(cases)-count,count,0) or rc != (101 if count else 0)):
+                  issues.append(label+" incomplete, skipped, or unexpected test result. Inspect "+raw.name)
+              blocks = {}
+              for match in re.finditer(r"^---- (desktop::\S+) stdout ----\n(.*?)(?=^---- \S+ stdout ----$|^failures:\s*$|\Z)", text, re.M|re.S):
+                  blocks[match[1]] = match[2].strip("\n")
+              return status, blocks
+
+          def normalized(block):
+              block = re.sub(r"(?m)^(thread '[^'\n]+') \(\d+\) panicked at ", r"\1 panicked at ", block)
+              return block
+
+          base, left = run("parent", parent, shared)
+          head, right = run("candidate", candidate, all_cases)
+          report = ["case\tparent\tcandidate\tcomparison"]
+          diffs = []
+          matched = []
+          for name in all_cases:
+              a = base.get(name, "absent" if name in added else "missing")
+              b = head.get(name, "missing")
+              result = "passed" if b == "ok" else "unverified"
+              if a == "FAILED" or b == "FAILED":
+                  x, y = left.get(name,""), right.get(name,"")
+                  diffs.extend(difflib.unified_diff((x+"\n").splitlines(True), (y+"\n").splitlines(True),
+                               fromfile="parent/"+name, tofile="candidate/"+name))
+                  diffs.append("\n")
+                  if b == "ok":
+                      result = "parent failure only"
+                  elif a != "FAILED":
+                      result = "new candidate failure"
+                  elif not all(s.partition("panicked at ")[2].partition("\n")[2].strip() for s in (x,y)):
+                      result = "failure details missing"
+                  elif normalized(x) != normalized(y):
+                      result = "different failure output"
+                  else:
+                      result = "same failure after removing numeric panic thread ID"
+                      matched.append(name)
+              if b != "ok" and not result.startswith("same failure"):
+                  issues.append(name+" "+result)
+              report.append("\t".join([name,a,b,result]))
+          (out/"matching-failures.txt").write_text(", ".join(matched)+"\n",encoding="utf-8")
+          (out/"failures.diff").write_text("".join(diffs),encoding="utf-8")
+          (out/"comparison.tsv").write_text("\n".join(report)+"\n",encoding="utf-8")
+          summary = ["Parent "+parent, "Candidate "+candidate, "WebView2 "+repr(runtimes), *report, *issues]
+          print("\n".join(summary))
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+              f.write("~~~text\n"+"\n".join(summary)+"\n~~~\n")
+          if issues:
+              sys.exit("Comparison needs review. See raw logs and failures.diff")
+      - name: Preserve both raw logs, source diff, commands and comparison
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wheel-control-299ee544d-${{ github.run_id }}
+          path: ${{ runner.temp }}/wheel-control/
+          if-no-files-found: error
