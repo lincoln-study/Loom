@@ -45,7 +45,8 @@ final class TextLayout {
     let insets: [Double]
     let indent: LoomFirstLineIndent
     let middles: [Double]
-    public let bounds: [Range<Int>]
+    let ranges: [LoomTextRow]
+    var bounds: [Range<Int>] { ranges.map { Int($0.start)..<Int($0.end) } }
     let cuts: [Range<Int>?]
     let rightToLeft: [Bool]
     let fillsWidth: Bool
@@ -77,14 +78,14 @@ final class TextLayout {
         size = CGSize(width: answer.width, height: answer.height)
         (truncated, lineHeight, height, ascent, descent) = (answer.truncated, CGFloat(answer.line_height), answer.advance, answer.ascent, answer.descent)
         lineMetrics = lines.map { LoomLineMetrics(width: CGFloat($0.advance), trailingWhitespace: CGFloat($0.trailing), ascent: CGFloat($0.ascent), descent: CGFloat($0.descent), leading: 0) }
-        bounds = lines.map { Int($0.start)..<Int($0.end) }
-        cuts = lines.map { $0.cut ? Int($0.head)..<Int($0.tail) : nil }
+        ranges = lines.map(\.row)
+        cuts = ranges.map { $0.cut ? Int($0.head)..<Int($0.tail) : nil }
         baselines = lines.map(\.baseline)
         insets = lines.map(\.x)
         let middle = quotes.isEmpty ? (lines.first?.baseline ?? 0) - answer.advance / 2 : (answer.ascent - answer.descent) / 2
         middles = lines.map { $0.baseline - middle }
         rightToLeft = key.editing || key.natural ? lines.map(\.right_to_left) : []
-        runsRightToLeft = lines.contains(where: \.flows_right_to_left)
+        runsRightToLeft = ranges.contains(where: \.right_to_left)
         ellipsisAt = answer.ellipsis == UInt32.max ? nil : Int(answer.ellipsis)
         fillsWidth = key.editing
         boxes = placed.prefix(Int(answer.boxes)).map { (CGRect(x: $0.x, y: $0.y, width: $0.width, height: $0.height), Int($0.quote)) }
@@ -101,10 +102,10 @@ public final class TextBlock {
     let id: UInt32
     let widths: [Double]
     let quotes: [QuoteBox]
-    let mirrored: [Bool]
+    private let rows: [LoomTextRow]
     var stamp = 0 { didSet { layout.stamp = stamp } }
 
-    var lines: Int { bounds.count }
+    var lines: Int { rows.count }
     public var size: CGSize { layout.size }
     var truncated: Bool { layout.truncated }
     var baselines: [Double] { layout.baselines }
@@ -117,7 +118,6 @@ public final class TextBlock {
     var isOutdated: Bool { loom_text_is_outdated(id) || quotes.contains { $0.title?.isOutdated == true } }
     private var insets: [Double] { layout.insets }
     private var middles: [Double] { layout.middles }
-    private var bounds: [Range<Int>] { layout.bounds }
     private var rightToLeft: [Bool] { layout.rightToLeft }
     private var fillsWidth: Bool { layout.fillsWidth }
 
@@ -135,13 +135,10 @@ public final class TextBlock {
             }
         }
         Self.push(key, face: layout.face, ink: ink)
-        for (bytes, cut) in zip(layout.bounds, layout.cuts) {
-            loom_text_line(UInt32(bytes.lowerBound), UInt32(bytes.upperBound), cut != nil, UInt32(cut?.lowerBound ?? 0), UInt32(cut?.upperBound ?? 0))
-        }
-        var rows = [LoomTextRow](repeating: LoomTextRow(), count: layout.bounds.count)
+        var rows = layout.ranges
         let id = loom_text_end_rows(&rows, rows.count)
         self.id = borrowed ? 0 : id
-        mirrored = rows.map(\.right_to_left)
+        self.rows = rows
         widths = rows.map { Double($0.width) }
     }
 
@@ -168,8 +165,8 @@ public final class TextBlock {
         let glyph = loom_text_glyph(id, UInt32(line), UInt32(byte))
         return (Double(glyph.left), Double(glyph.right))
     }
-    func start(_ line: Int) -> Int { bounds.indices.contains(line) ? bounds[line].lowerBound : 0 }
-    func end(_ line: Int) -> Int { bounds.indices.contains(line) ? bounds[line].upperBound : 0 }
+    func start(_ line: Int) -> Int { rows.indices.contains(line) ? Int(rows[line].start) : 0 }
+    func end(_ line: Int) -> Int { rows.indices.contains(line) ? Int(rows[line].end) : 0 }
 
     func line(at y: Double) -> Int { (1..<max(1, lines)).last { middles[$0 - 1] + middles[$0] <= y * 2 } ?? 0 }
 
@@ -191,19 +188,19 @@ public final class TextBlock {
 
     enum Region { case text, link, spoiler }
 
-    func rects(_ from: Int, _ to: Int, for region: Region = .text, lineBreak: (Int) -> Double? = { _ in nil }, origin: (Int) -> CGPoint = { _ in .zero }) -> [CGRect] {
+    func rects(_ from: Int, _ to: Int, for region: Region = .text, origin: (Int) -> CGPoint = { _ in .zero }) -> [CGRect] {
         rows(from, to).flatMap { line -> [CGRect] in
             let at = origin(line), (above, below) = reach(line, region), y = at.y + CGFloat(baselines[line]) - above
-            return extents(line, from, to, trailing: lineBreak(line) != nil, lineBreak: lineBreak(line)).map { CGRect(x: at.x + CGFloat($0.lowerBound), y: y, width: CGFloat($0.upperBound - $0.lowerBound), height: above + below) }
+            return extents(line, from, to).map { CGRect(x: at.x + CGFloat($0.lowerBound), y: y, width: CGFloat($0.upperBound - $0.lowerBound), height: above + below) }
         }
     }
 
     func line(of byte: Int) -> Int {
-        (0..<lines).prefixEnd { bounds[$0].upperBound <= byte }
+        (0..<lines).prefixEnd { Int(rows[$0].end) <= byte }
     }
 
     private func rows(_ from: Int, _ to: Int) -> Range<Int> {
-        bounds[line(of: from - 1)...].prefix { $0.lowerBound < to }.indices
+        rows[line(of: from - 1)...].prefix { Int($0.start) < to }.indices
     }
 
     private func reach(_ line: Int, _ region: Region) -> (above: CGFloat, below: CGFloat) {
@@ -214,15 +211,22 @@ public final class TextBlock {
         }
     }
 
-    func extents(_ line: Int, _ from: Int, _ to: Int, trailing: Bool = false, lineBreak: Double? = nil) -> [ClosedRange<Double>] {
+    private func extents(_ line: Int, _ from: Int, _ to: Int, lineBreak: Double? = nil) -> ArraySlice<LoomTextInterval> {
         let last = end(line)
         let a = max(from, start(line)), b = min(to, last)
         guard a < b else {
             guard let lineBreak, from <= last, to > last, start(line + 1) > last else { return [] }
             let edge = x(line, last)
-            return [min(edge, edge + lineBreak)...max(edge, edge + lineBreak)]
+            return [LoomTextInterval(lowerBound: min(edge, edge + lineBreak), upperBound: max(edge, edge + lineBreak))]
         }
-        return trailing || mirrored[line] ? extents(line, a..<b) : [extent(line, a..<b, lineEnd: last)]
+        if rows[line].right_to_left {
+            var spans = [LoomTextInterval](repeating: LoomTextInterval(), count: Int(rows[line].segments))
+            let count = loom_text_ranges(id, UInt32(line), UInt32(a), UInt32(b), &spans, spans.count)
+            return spans.prefix(count)
+        }
+        let edges = runsRightToLeft ? extent(line, a..<b) : nil
+        let left = edges?.left ?? x(line, a), right = min(widths[line], edges?.right ?? (b == last ? widths[line] : x(line, b)))
+        return [LoomTextInterval(lowerBound: min(left, right), upperBound: max(left, right))]
     }
 
     func selectionRects(_ range: Range<Int>, lineHeight: CGFloat, origin: (Int) -> CGPoint) -> [CGRect] {
@@ -236,20 +240,6 @@ public final class TextBlock {
     func extent(_ line: Int, _ bytes: Range<Int>) -> (left: Double, right: Double, gap: Double) {
         let extent = loom_text_extent(id, UInt32(line), UInt32(bytes.lowerBound), UInt32(bytes.upperBound))
         return (Double(extent.left), Double(extent.right), Double(extent.gap))
-    }
-
-    private func extent(_ line: Int, _ bytes: Range<Int>, lineEnd: Int) -> ClosedRange<Double> {
-        let edges = runsRightToLeft ? extent(line, bytes) : nil
-        let left = edges?.left ?? x(line, bytes.lowerBound), right = min(widths[line], edges?.right ?? (bytes.upperBound == lineEnd ? widths[line] : x(line, bytes.upperBound)))
-        return min(left, right)...max(left, right)
-    }
-
-    func extents(_ line: Int, _ bytes: Range<Int>) -> [ClosedRange<Double>] {
-        let row = UInt32(line), from = UInt32(bytes.lowerBound), to = UInt32(bytes.upperBound)
-        return (0..<loom_text_extents(id, row, from, to)).map { i in
-            let left = Double(loom_text_extent_edge(id, row, from, to, i, false))
-            return left...max(left, Double(loom_text_extent_edge(id, row, from, to, i, true)))
-        }
     }
 }
 
@@ -364,7 +354,7 @@ public final class Typesetter: LoomHostLinkMeasurer {
         frame += 1
         guard frame % 8 == 0 else { return }
         for (key, block) in blocks where block.stamp + (block.lines > 24 ? 8 : 128) <= frame { blocks[key] = nil }
-        for (key, layout) in layouts where layout.stamp + (layout.bounds.count > 24 ? 8 : 32) <= frame { layouts[key] = nil }
+        for (key, layout) in layouts where layout.stamp + (layout.ranges.count > 24 ? 8 : 32) <= frame { layouts[key] = nil }
     }
 
     public func isOutdated(_ element: Element) -> Bool {

@@ -83,10 +83,11 @@ void loom_text_begin(void);
 void loom_text_span(const char *_Nonnull text, const char *_Nonnull family, float size, float weight, uint32_t flags, uint32_t color, float gap, float kern);
 void loom_text_attachment(const char *_Nonnull text, float size, float width, float gap);
 void loom_text_base(const char *_Nonnull family, float size, float weight, uint32_t flags, uint32_t color);
-void loom_text_line(uint32_t start, uint32_t end, bool truncated, uint32_t head, uint32_t tail);
 typedef struct {
+    uint32_t start, end, head, tail;
     float width;
-    bool right_to_left;
+    uint32_t segments;
+    bool cut, right_to_left;
 } LoomTextRow;
 typedef struct { LoomTextRow *_Nonnull data; size_t length; } LoomTextRows;
 uint32_t loom_text_end(LoomTextRows rows);
@@ -118,13 +119,8 @@ typedef struct {
     double height;
 } LoomLaidQuote;
 typedef struct {
-    uint32_t start;
-    uint32_t end;
-    uint32_t head;
-    uint32_t tail;
-    bool cut;
+    LoomTextRow row;
     bool right_to_left;
-    bool flows_right_to_left;
     double x;
     double baseline;
     double advance;
@@ -165,8 +161,12 @@ float loom_text_ascent(uint32_t id);
 float loom_text_x(uint32_t id, uint32_t line, uint32_t byte);
 LoomTextExtent loom_text_extent(uint32_t id, uint32_t line, uint32_t start, uint32_t end);
 LoomTextGlyph loom_text_glyph(uint32_t id, uint32_t line, uint32_t byte);
-uint32_t loom_text_extents(uint32_t id, uint32_t line, uint32_t from, uint32_t to);
-float loom_text_extent_edge(uint32_t id, uint32_t line, uint32_t from, uint32_t to, uint32_t index, bool end);
+typedef struct { double lowerBound, upperBound; } LoomTextInterval;
+typedef struct { LoomTextInterval *_Nonnull data; size_t length; } LoomTextIntervals;
+size_t loom_text_extents(uint32_t id, uint32_t line, uint32_t from, uint32_t to, LoomTextIntervals output);
+static inline size_t loom_text_ranges(uint32_t id, uint32_t line, uint32_t from, uint32_t to, LoomTextInterval *_Nonnull data, size_t length) {
+    return loom_text_extents(id, line, from, to, (LoomTextIntervals){data, length});
+}
 void loom_text_paint(uint32_t id, uint32_t line, float x, float baseline, float scale, float opacity, bool tinted, uint32_t color);
 
 void loom_smooth_corners(bool on);
