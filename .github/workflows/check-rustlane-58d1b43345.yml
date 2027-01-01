@@ -1,0 +1,46 @@
+name: Loom Rust workspace on both desktop hosts
+on:
+  push:
+    branches: ['check-rustlane-*']
+permissions:
+  contents: read
+jobs:
+  workspace:
+    if: github.repository == 'lincoln-study/Loom' && github.event.repository.fork == true
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 65
+    env:
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      RUST_MIN_STACK: '33554432'
+      LOOM_REV: '58d1b433453714472a1d4e2266f307c7c03eb904'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.LOOM_REV }}
+          persist-credentials: false
+      - name: Test every crate and list failing cases
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(git rev-parse HEAD)" = "$LOOM_REV"
+          rustc --version
+          echo "$RUNNER_OS $LOOM_REV"
+          code=0
+          cargo test --locked --manifest-path rust/Cargo.toml --workspace --features loom-bridge/language-server --no-fail-fast -j 4 -- --test-threads=3 > workspace.log 2>&1 || code=$?
+          tail -30 workspace.log
+          grep -E '^test .* \.\.\. FAILED$|^error(\[|:)|^---- .* stdout ----' workspace.log | head -70 || true
+          awk '/^test result:/ {ok+=$4;bad+=$6;skip+=$8} END {print ok+0,"passed",bad+0,"failed",skip+0,"ignored"}' workspace.log
+          exit "$code"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: workspace-${{ runner.os }}
+          path: workspace.log
+          retention-days: 5
