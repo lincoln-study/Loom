@@ -1,0 +1,36 @@
+name: Test editor and completion on Windows
+on:
+  push:
+    branches: ['check-editor-ime-win']
+permissions:
+  contents: read
+jobs:
+  editor:
+    name: Compiler and editor tests
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test compiler and editor calls
+        if: always()
+        shell: pwsh
+        run: |
+          rustc --version
+          cargo test --locked --manifest-path rust/Cargo.toml -p loom-bridge --features language-server --lib -- compiler::editor::tests text_editor::tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Test editor layout
+        if: always()
+        shell: pwsh
+        run: |
+          cargo test --locked --manifest-path rust/Cargo.toml -p loom-render --lib -- text::editor::tests
+      - name: Record input language availability
+        if: always()
+        shell: powershell
+        run: |
+          Get-WinUserLanguageList | Format-Table LanguageTag, InputMethodTips
+          Get-WindowsCapability -Online -Name 'Language.Basic*' | Where-Object { $_.Name -match 'zh-CN|ja-JP|ko-KR' } | Format-Table Name, State
