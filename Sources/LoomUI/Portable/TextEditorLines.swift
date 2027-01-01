@@ -44,13 +44,6 @@ struct TextEditorPlaces {
     var picture: LoomRustReader?
 }
 
-struct TextEditorAttachment {
-    let value: AnyObject
-    let text: String
-    let box: InlineAttachmentBox
-    let range: NSRange
-}
-
 enum TextEditorUnderline {
     case marked
     case clause
@@ -84,17 +77,34 @@ public typealias LoomEditorEmptyTexts = (paragraph: Int, code: Int, quote: Int, 
 public typealias LoomEditorAttribute = (number: Int, indivisible: Bool, code: Bool, link: Int, next: Int, withoutLink: Int, fields: [NSAttributedString.Key: Any])
 
 public protocol LoomEditorAttributes: AnyObject {
+    var values: [Int: LoomEditorAttribute] { get }
     func number(_ fields: [NSAttributedString.Key: Any], adding: inout [LoomEditorAttribute]) -> Int
     func release(_ numbers: [Int])
     func reset(_ empty: inout LoomEditorEmptyTexts?, adding: inout [LoomEditorAttribute])
 }
 
-class TextEditorLines {
+typealias TextEditorLines = LoomEditorText
+
+public class LoomEditorText: TextEditorHistory {
+    func record(_ range: NSRange, replacing removed: NSRange, in source: NSAttributedString, selection: NSRange) {}
+
+    func removeActions(of editor: LoomTextEditor) {
+        if live { _ = send(.clearHistory(0)) }
+    }
+
     static let unlimited: CGFloat = 10_000_000
     static let lineBreaks = CharacterSet(charactersIn: "\n\u{B}\u{C}\r\u{85}\u{2028}\u{2029}")
 
     private var formatted = false
     private var attributes: LoomEditorAttributes?
+    weak var editor: LoomTextEditor?
+    var live: Bool { editor != nil }
+    private var undoAvailable = false
+    private var redoAvailable = false
+    private(set) var groupingLevel = 0
+    private var nextAction: UInt64 = 0
+    private var actions: [UInt64: () -> Void] = [:]
+    private(set) var isApplying = false
 
     private struct Place: Hashable {
         var range: NSRange
@@ -107,10 +117,11 @@ class TextEditorLines {
     var hasFlags = false
     private var hasMarks = false
     private var markBytes = TextEditorPacket(), markCount = 0
-    private(set) var editor: LoomBridgeObject?
+    private(set) var handle: LoomBridgeObject?
     var session: UInt64 {
-        if editor == nil { editor = try? LoomBridgeObject(loom_editor_open(0, [0], 0)) }
-        return editor?.id ?? 0
+        if live, handle == nil { settle() }
+        if handle == nil { handle = try? LoomBridgeObject(loom_editor_open(0, [0], 0)) }
+        return handle?.id ?? 0
     }
     private var edit: (start: Int, old: Int, new: Int)?
     private var isStale = true
@@ -120,32 +131,44 @@ class TextEditorLines {
     private var laid: Metrics = (.null, .zero, 0, [], [])
     private var places: [Place: TextEditorPlaces] = [:]
 
-    init(storage: NSMutableAttributedString, width: CGFloat = 0, padding: CGFloat = 0) {
+    init(storage: NSMutableAttributedString, width: CGFloat = 0, padding: CGFloat = 0, attributes: LoomEditorAttributes? = nil) {
         (self.storage, self.width, self.padding) = (storage, width, padding)
-        if storage.length > 0 { edit = (0, 0, storage.length) }
-    }
-
-    convenience init(width: CGFloat = 0, padding: CGFloat = 0, formatted: Bool = false, attributes: LoomEditorAttributes? = nil) {
-        let storage = TextEditorStorage()
-        self.init(storage: storage, width: width, padding: padding)
-        self.formatted = formatted
         self.attributes = attributes
-        storage.onChange = { [weak self] in self?.follow($0, length: $1, characters: $2) }
+        if storage.length > 0 { edit = (0, 0, storage.length) }
+        (storage as? TextEditorStorage)?.onChange = { [weak self] in self?.follow($0, length: $1, characters: $2) }
     }
 
-    var width: CGFloat { didSet { if width != oldValue { invalidate() } } }
-    var padding: CGFloat { didSet { if padding != oldValue { invalidate() } } }
-    var isOneLine = false { didSet { if isOneLine != oldValue { invalidate() } } }
-    var rules: LoomEditorLineRules? { didSet { invalidate() } }
+    public convenience init(width: CGFloat, padding: CGFloat = 5, attributes: LoomEditorAttributes? = nil) {
+        self.init(width: width, padding: padding, formatted: true, attributes: attributes)
+    }
 
-    func invalidate() { isStale = true }
+    convenience init(width: CGFloat = 0, padding: CGFloat = 0, formatted: Bool, attributes: LoomEditorAttributes? = nil) {
+        let storage = TextEditorStorage()
+        self.init(storage: storage, width: width, padding: padding, attributes: attributes)
+        self.formatted = formatted
+    }
+
+    public var width: CGFloat {
+        didSet {
+            width = min(width, Self.unlimited)
+            if width != oldValue { isStale = true }
+        }
+    }
+    public var padding: CGFloat { didSet { if padding != oldValue { isStale = true } } }
+    public var isOneLine = false { didSet { invalidate() } }
+    public var rules: LoomEditorLineRules? { didSet { isStale = true } }
+
+    public func invalidate() {
+        isStale = true
+        editor?.refresh()
+    }
 
     func type(_ typed: [NSAttributedString.Key: Any], defaults: [NSAttributedString.Key: Any], caret: CGFloat) {
         let system = LoomFont.systemFont(ofSize: LoomFont.systemFontSize), paragraph = TextEditorParagraphStyle(typed[.paragraphStyle])
         let font = LoomFont.attribute(typed[.font]) ?? system, plain = LoomFont.attribute(defaults[.font]) ?? system
         guard font != typing.font || plain != typing.plain || paragraph != typing.paragraph || caret != typing.caret else { return }
         typing = (font, plain, paragraph, caret)
-        invalidate()
+        isStale = true
     }
 
     var typingFonts: (typed: LoomFont, plain: LoomFont) { (typing.font, typing.plain) }
@@ -172,16 +195,20 @@ class TextEditorLines {
         onEdit?(NSRange(location: range.location, length: length), length - range.length, true, true)
     }
 
-    func replace(_ range: NSRange, with text: NSAttributedString) {
+    private func store(_ range: NSRange, with text: NSAttributedString) {
         changesItself = true
         storage.replaceExactly(in: range, with: text.storable)
         changesItself = false
+    }
+
+    func replace(_ range: NSRange, with text: NSAttributedString) {
+        store(range, with: text)
         edited(range, length: text.length)
     }
 
     func setText(_ text: NSAttributedString) { replace(NSRange(location: 0, length: storage.length), with: text) }
 
-    var text: NSAttributedString { storage }
+    public var text: NSMutableAttributedString { storage }
     var characters: NSString { storage.mutableString }
     var whole: NSRange { NSRange(location: 0, length: storage.length) }
 
@@ -191,17 +218,30 @@ class TextEditorLines {
     }
 
     private func ask(_ call: (UInt64) -> LoomBridgeAnswer) -> LoomRustReader? {
-        guard let editor, let bytes = try? editor.use(call).bytes() else { return nil }
+        guard let handle, let bytes = try? handle.use(call).bytes() else { return nil }
         return LoomRustReader(bytes)
     }
 
     func settle() {
-        guard isStale else { return }
+        if isStale { _ = send(nil) }
+    }
+
+    func placement(_ step: TextEditorStep) -> NSRange? {
+        settle()
+        let packet = packet((0, 0, 0), marks: (TextEditorPacket(), 0), reset: false, step: step)
+        guard var reply = ask({ loom_editor_lay($0, packet.bytes, packet.bytes.count) }),
+              let range = reply.range(), reply.isAtEnd else { return nil }
+        return range
+    }
+
+    func send(_ step: TextEditorStep?) -> TextEditorAnswer? {
+        guard step == nil || live else { return nil }
+        if step != nil, edit != nil || handle == nil { settle() }
         isStale = false
         places = [:]
-        let reset = !isKnownUniquelyReferenced(&editor)
+        let reset = handle == nil || (!live && !isKnownUniquelyReferenced(&handle))
         if reset {
-            editor = try? LoomBridgeObject(loom_editor_open(editor?.id ?? 0, [0], 0))
+            handle = try? LoomBridgeObject(loom_editor_open(handle?.id ?? 0, [0], 0))
             edit = (0, 0, storage.length)
         }
         let known = edit, pending = (markBytes, markCount)
@@ -213,10 +253,11 @@ class TextEditorLines {
             _ = storage.attribute(.font, at: end, longestEffectiveRange: &run, in: NSRange(location: end, length: length - end))
             (change.old, change.new) = (change.old + run.length, change.new + run.length)
         }
-        let packet = self.packet(change, marks: pending, reset: reset)
+        let packet = self.packet(change, marks: pending, reset: reset, step: step)
         guard var reader = ask({ loom_editor_lay($0, packet.bytes, packet.bytes.count) }) else {
             (edit, markBytes, markCount) = (known, pending.0, pending.1)
-            return
+            isStale = true
+            return nil
         }
         laid.used = (reader.some { $0.rect() } ?? nil) ?? .null
         laid.ending = reader.rect() ?? .zero
@@ -230,57 +271,85 @@ class TextEditorLines {
             guard let range = reader.range(), let clause = reader.flag() else { return nil }
             return (range, clause ? .clause : .marked)
         } ?? []
-        if let attributes, let free = reader.items(minimum: 4, { $0.count() }) { attributes.release(free) }
+        guard let attributes, let free = reader.counts() else { return nil }
+        defer { attributes.release(free) }
+        guard step != nil, let answer = TextEditorAnswer(&reader, fields: { attributes.values[$0]?.fields }) else { return nil }
+        (undoAvailable, redoAvailable) = (answer.canUndo, answer.canRedo)
+        groupingLevel = answer.level
+        if editor?.lines === self { editor?.openGroup = answer.group.map { ($0 ? .typing : .deleting, answer.head) } }
+        if !actions.isEmpty {
+            let held = Set(answer.held)
+            actions = actions.filter { $0.key == answer.action || held.contains($0.key) }
+        }
+        if let change = answer.change {
+            store(change.range, with: change.text)
+        }
+        return answer
     }
 
-    private func packet(_ change: (start: Int, old: Int, new: Int), marks: (TextEditorPacket, Int), reset: Bool) -> TextEditorPacket {
-        let range = NSRange(location: change.start, length: change.new)
+    private func packet(_ change: (start: Int, old: Int, new: Int), marks: (TextEditorPacket, Int), reset: Bool, step: TextEditorStep?) -> TextEditorPacket {
+        let (replacement, carriesTyping) = step?.payload ?? (nil, false)
+        let range = replacement.map { NSRange(location: 0, length: $0.length) } ?? NSRange(location: change.start, length: change.new)
         var fonts: [LoomFont] = [], styles: [(Int, [NSAttributedString.Key: Any], TextEditorParagraphStyle)] = []
-        let attributes = reset || change.old > 0 || change.new > 0 ? self.attributes : nil
+        let attributes = reset || change.old > 0 || change.new > 0 || replacement != nil || carriesTyping ? self.attributes : nil
         var empty: LoomEditorEmptyTexts?, added: [LoomEditorAttribute] = [], runs: [(length: Int, style: Int)] = []
         if reset { attributes?.reset(&empty, adding: &added) }
+        if live, let attributes, empty == nil, reset || replacement?.length == 0 && carriesTyping {
+            let plain = attributes.number(editor?.defaultAttributes ?? [:], adding: &added)
+            empty = (plain, plain, plain, plain, plain)
+        }
+        var next: Int?
+        if let editor, let attributes, reset || carriesTyping && editor.typingChanged && !editor.composing {
+            next = attributes.number(editor.typingAttributes, adding: &added)
+        }
         func index(_ font: LoomFont) -> Int {
             if let known = fonts.lastIndex(of: font) { return known }
             fonts.append(font)
             return fonts.count - 1
         }
-        func look(_ fields: [NSAttributedString.Key: Any], font: LoomFont) -> Int {
-            styles.append((index(font), fields, TextEditorParagraphStyle(fields[.paragraphStyle])))
+        func look(_ fields: [NSAttributedString.Key: Any], font: LoomFont, paragraph: TextEditorParagraphStyle? = nil) -> Int {
+            styles.append((index(font), fields, paragraph ?? TextEditorParagraphStyle(fields[.paragraphStyle])))
             return styles.count - 1
         }
-        var units = [UInt16](repeating: 0, count: range.length)
+        var units = [UInt16](repeating: 0, count: step == nil ? range.length : 0)
         if range.length > 0 {
-            characters.getCharacters(&units, range: range)
+            if step == nil { characters.getCharacters(&units, range: range) }
             var last = range.location > 0 ? LoomFont.attribute(storage.attribute(.font, at: range.location - 1, effectiveRange: nil)) : nil
-            storage.enumerateAttributes(in: range, options: []) { fields, part, _ in
+            (replacement ?? storage).enumerateAttributes(in: range, options: []) { fields, part, _ in
                 let font = LoomFont.attribute(fields[.font]) ?? last ?? .systemFont(ofSize: 12)
                 last = font
-                if let attributes {
-                    var values = fields
-                    values[.font] = font
-                    runs.append((part.length, attributes.number(values, adding: &added)))
-                } else {
-                    runs.append((part.length, look(fields, font: font)))
-                }
+                var values = fields
+                if attributes != nil, !live { values[.font] = font }
+                let style = attributes?.number(values, adding: &added) ?? look(fields, font: font)
+                runs.append((part.length, style))
             }
         }
         let unstyled = index(LoomFont.named("Helvetica", size: 12) ?? .systemFont(ofSize: 12)), plain = index(typing.plain)
-        let typed = styles.count
-        styles.append((index(typing.font), [:], typing.paragraph))
-        for entry in added { _ = look(entry.fields, font: LoomFont.attribute(entry.fields[.font]) ?? typing.plain) }
-        let given = given()
-        var packet = TextEditorPacket()
-        packet.byte(attributes != nil ? 1 : formatted ? 5 : 0)
-        packet.range(NSRange(location: change.start, length: change.old))
-        packet.units(units)
+        let typed = look([:], font: typing.font, paragraph: typing.paragraph)
+        for entry in added { _ = look(entry.fields, font: LoomFont.attribute(entry.fields[.font]) ?? .systemFont(ofSize: 12)) }
+        let given = step == nil ? given() : nil
+        var packet = TextEditorPacket(), tail = TextEditorPacket()
+        let (tag, replaced, text) = step?.write(&tail, editor: editor)
+            ?? (attributes != nil ? 1 : formatted ? 5 : 0, NSRange(location: change.start, length: change.old), units)
+        packet.byte(tag)
+        packet.range(replaced)
+        packet.units(text)
         packet.list(fonts) { $0.font($1) }
         packet.list(styles) { packet, style in
-            let (font, fields, paragraph) = style
+            let (font, fields, original) = style
             packet.count(font)
             packet.number(Self.number(fields[.kern]))
             packet.color(LoomTypesetter.color(fields[.foregroundColor]))
             packet.flag(Self.number(fields[.underlineStyle]) != 0)
             packet.flag(Self.number(fields[.strikethroughStyle]) != 0)
+            var paragraph = original
+            if let editor, paragraph.alignment == nil {
+                if !editor.alignsParagraphsByWritingDirection {
+                    paragraph.alignment = .left
+                } else if editor.interfaceRightToLeft {
+                    paragraph.alignment = .right
+                }
+            }
             packet.paragraph(paragraph)
             packet.some((fields[.attachment] as? TextEditorInlineItem)?.box(in: fields)) { $0.numbers($1.size.width, $1.size.height, $1.baselineOffset) }
         }
@@ -340,8 +409,9 @@ class TextEditorLines {
                 packet.count(typed + 1 + offset)
                 packet.byte(15)
             }
-            packet.flag(false)
+            packet.some(next) { $0.count($1) }
         }
+        packet.append(tail)
         return packet
     }
 
@@ -448,11 +518,11 @@ class TextEditorLines {
         return NSRange(word.anchor..<word.head)
     }
 
-    func attachments(in range: NSRange) -> [TextEditorAttachment] {
-        var found: [TextEditorAttachment] = []
+    func attachments(in range: NSRange) -> [InlineAttachmentRun] {
+        var found: [InlineAttachmentRun] = []
         storage.enumerateAttributes(in: range, options: []) { fields, range, _ in
             guard let item = fields[.attachment] as? TextEditorInlineItem else { return }
-            found.append(TextEditorAttachment(value: item, text: item.text, box: item.box(in: fields), range: range))
+            found.append(InlineAttachmentRun(range: range, text: item.text, value: item, box: item.box(in: fields)))
         }
         return found
     }
@@ -470,10 +540,13 @@ class TextEditorLines {
         markBytes.byte(tag)
         write(&markBytes)
         markCount += 1
-        invalidate()
+        isStale = true
     }
 
-    func setInk(_ color: LoomColor?, in range: NSRange) { mark(3) { $0.range(range); $0.color(color) } }
+    public func setInk(_ color: LoomColor?, in range: NSRange) {
+        mark(3) { $0.range(NSIntersectionRange(range, whole)); $0.color(color) }
+        editor?.refresh()
+    }
     func underline(_ range: NSRange, _ underline: TextEditorUnderline) { mark(underline == .clause ? 2 : 1) { $0.range(range) } }
     func clearUnderlines() { mark(0) }
     func flagFrames(at origin: CGPoint) -> LoomRustReader? {
@@ -490,7 +563,7 @@ private extension NSAttributedString {
         var copy: NSMutableAttributedString?
         enumerateAttributes(in: NSRange(location: 0, length: length), options: .longestEffectiveRangeNotRequired) { fields, range, _ in
             for (key, value) in fields where type(of: value) == CGFloat.self {
-                if copy == nil { copy = NSMutableAttributedString(attributedString: self) }
+                if copy == nil { copy = TextEditorAnswer.Snapshot(attributedString: self) }
                 if let number = value as? CGFloat { copy?.addAttribute(key, value: Double(number), range: range) }
             }
         }
@@ -498,3 +571,94 @@ private extension NSAttributedString {
         #endif
     }
 }
+
+extension LoomEditorText {
+    var canUndo: Bool { (undoAvailable || editor?.openGroup != nil) && editor?.allowsHistoryChanges?() != false }
+    var canRedo: Bool { redoAvailable && editor?.allowsHistoryChanges?() != false }
+
+    func beginUndoGrouping() { _ = send(.history(.beginGroup)) }
+    func endUndoGrouping() { _ = send(.history(.endGroup)) }
+    func undo() { apply(.history(.undo)) }
+    func redo() { apply(.history(.redo)) }
+
+    func register(owner: UInt64? = nil, _ action: @escaping () -> Void) {
+        nextAction += 1
+        actions[nextAction] = action
+        if send(.register(nextAction, owner: owner)) == nil { actions[nextAction] = nil }
+    }
+
+    private func apply(_ step: TextEditorStep) {
+        guard !isApplying, editor?.allowsHistoryChanges?() != false else { return }
+        editor?.breakUndoCoalescing()
+        isApplying = true
+        defer { isApplying = false }
+        var step = step
+        while let answer = send(step) {
+            if answer.change != nil { _ = editor?.receive(answer, for: step) }
+            if let id = answer.action { actions.removeValue(forKey: id)?() }
+            else { guard case .continueHistory = answer.result else { break } }
+            step = .history(.continueHistory)
+        }
+        editor?.onHistoryApplied?()
+    }
+
+    func removeAllActions() {
+        _ = send(.clearHistory(nil))
+        actions.removeAll()
+    }
+}
+
+#if LOOM_PORTABLE
+extension LoomEditorText {
+    public var usedRect: CGRect {
+        let used = self.used
+        return used.isNull ? .zero : used
+    }
+
+    public var firstBaseline: CGPoint? {
+        row(at: 0).map { CGPoint(x: $0.bounds.minX, y: $0.baseline) }
+    }
+
+    public var lines: [(range: NSRange, used: CGRect)] { rows.map { ($0.row, $0.used) } }
+
+    public var endsWithEmptyLine: Bool { lastEmptyLine.height > 0 }
+
+    public func segments(of range: NSRange) -> [(range: NSRange, bounds: CGRect, line: CGRect)] {
+        places(NSIntersectionRange(range, whole)).segments.map { ($0.range, $0.bounds, $0.line) }
+    }
+
+    public func boxes(of range: NSRange) -> [CGRect] { places(NSIntersectionRange(range, whole)).segments.map(\.box) }
+
+    public func range(in area: CGRect) -> NSRange {
+        let shown = rows.filter { $0.line.minY < area.maxY && $0.line.maxY > area.minY }.map(\.row)
+        guard let first = shown.first, let last = shown.last else { return NSRange(location: 0, length: 0) }
+        return NSUnionRange(first, last)
+    }
+
+    public func index(at point: CGPoint) -> Int { hit(point).letter }
+
+    public func draw(_ range: NSRange, at origin: CGPoint) {
+        guard let canvas = LoomTextCanvas.current else { return }
+        let shown = NSIntersectionRange(range, whole)
+        guard shown.length > 0, let drawing = drawing(in: used, scale: 1, showing: shown) else { return }
+        canvas.add(drawing, size: drawing.size, at: origin)
+    }
+}
+
+package protocol LoomEditorPictureBackend: LoomTextPictureBackend {}
+
+extension TextEditorLines {
+    func drawing(in area: CGRect, scale: CGFloat, size: CGSize? = nil, live: Bool = false, showing: NSRange? = nil) -> LoomHostTextLayout? {
+        let bounds = used
+        guard let handle, !bounds.isNull, storage.length > 0, area.minY < bounds.maxY, area.maxY > bounds.minY else { return nil }
+        let size = size ?? CGSize(width: bounds.maxX, height: bounds.maxY)
+        if !live, let backend = LoomPictureBackends.current, !(backend is LoomEditorPictureBackend) {
+            return shaped(size: size, in: area, scale: scale, showing: showing)
+        }
+        var layout = LoomHostTextLayout(lines: [], origins: [], size: size, lineHeight: typedHeight,
+                                        string: text.string, paletteIdentity: 0, supported: true)?.withFixedColors()
+        layout?.editor = (handle.id, live ? nil : handle, area, scale, showing)
+        return layout
+    }
+}
+#endif

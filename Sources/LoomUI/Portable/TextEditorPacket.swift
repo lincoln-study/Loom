@@ -20,16 +20,18 @@ struct TextEditorPacket {
         }
     }
 
-    mutating func flag(_ value: Bool) { bytes.append(value ? 1 : 0) }
+    mutating func flag(_ value: Bool) { byte(value ? 1 : 0) }
 
     mutating func count(_ value: Int) {
-        let value = UInt32(truncatingIfNeeded: value)
-        for shift in stride(from: UInt32(0), to: 32, by: 8) { bytes.append(UInt8(truncatingIfNeeded: value >> shift)) }
+        bits(UInt32(truncatingIfNeeded: value))
     }
 
-    mutating func number(_ value: CGFloat) {
-        let bits = Double(Self.finite(value)).bitPattern
-        for shift in stride(from: UInt64(0), to: 64, by: 8) { bytes.append(UInt8(truncatingIfNeeded: bits >> shift)) }
+    mutating func number(_ value: CGFloat) { bits(Double(Self.finite(value)).bitPattern) }
+
+    @inline(__always) mutating func bits<Word: FixedWidthInteger & UnsignedInteger>(_ value: Word) {
+        for shift in stride(from: 0, to: Word.bitWidth, by: 8) {
+            byte(UInt8(truncatingIfNeeded: value >> shift))
+        }
     }
 
     mutating func numbers(_ values: CGFloat...) { values.forEach { number($0) } }
@@ -40,12 +42,8 @@ struct TextEditorPacket {
     }
 
     mutating func units(_ values: [UInt16]) {
-        count(values.count)
-        bytes.reserveCapacity(bytes.count + values.count * 2)
-        for value in values {
-            bytes.append(UInt8(truncatingIfNeeded: value))
-            bytes.append(UInt8(truncatingIfNeeded: value >> 8))
-        }
+        bytes.reserveCapacity(bytes.count + 4 + values.count * 2)
+        list(values) { $0.bits($1) }
     }
 
     mutating func range(_ value: NSRange) {

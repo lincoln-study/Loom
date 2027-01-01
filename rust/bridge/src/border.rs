@@ -4166,8 +4166,6 @@ mod text_checking {
         fn loom_editor_spelling_frames(editor:u64,x:f64,y:f64) -> LoomBridgeAnswer = FAILED_ANSWER, text_editor::spelling_frames(editor,x,y);
         fn loom_spelling_accept(speller:u64,word:*const u16,length:usize,keeps:bool) -> usize = 0,
             lend(word, length, |word| word.and_then(|word| spelling::accept(speller, word, keeps)).unwrap_or_default());
-        fn loom_editor_completed_word(editor:u64,caret:usize,typed:bool,speller:u64) -> text_editor::Proposal = text_editor::Proposal::NONE,
-            text_editor::completed(editor, caret, typed, speller);
         fn loom_editor_correction(editor:u64,token:u64,speller:u64,caret:usize,start:usize,length:usize) -> LoomBridgeAnswer = FAILED_ANSWER,
             text_editor::correction(editor, token, speller, caret, start..start.saturating_add(length));
         fn loom_typing_caret(caret:isize,rows:*const isize,count:usize,length:isize,editor:u64,token:u64) -> isize = caret,

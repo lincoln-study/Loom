@@ -23,10 +23,9 @@ extension LoomTextEditor {
         switch event.eventKind {
         case .primaryDown:
             takeFocus()
-            if composition != nil, inputMethodTakes(event) { return true }
-            unmark()
-            beginSelecting(event, at: point)
-            return true
+            if composing, inputMethodTakes(event) { return true }
+            guard finishInput() else { return true }
+            select(event, at: point, from: nil)
         case .primaryDragged:
             if let pending = pendingDrag {
                 let start = location(of: pending.event)
@@ -42,10 +41,9 @@ extension LoomTextEditor {
             autoscrollWithinBounds(toward: point)
             LoomDragScroll.timer = nil
             if outside { LoomDragScroll.keep { [weak self] in self.map { _ = $0.press(event, at: $0.location(of: event)) } } }
-            extendSelection(from: origin, to: point)
-            return true
+            select(event, at: point, from: origin)
         case .primaryUp:
-            if composition != nil { _ = inputMethodTakes(event) }
+            if composing { _ = inputMethodTakes(event) }
             if let pending = pendingDrag {
                 pendingDrag = nil
                 let hit = hit(location(of: pending.event))
@@ -53,54 +51,46 @@ extension LoomTextEditor {
             }
             LoomDragScroll.timer = nil
             dragOrigin = nil
-            return true
         default:
             return false
         }
+        return true
     }
 
-    private func beginSelecting(_ event: LoomInputEvent, at point: CGPoint) {
-        let hit = hit(point), index = hit.index
-        let extending = event.eventModifiers.contains(.shift)
-        switch event.clickCount {
-        case 2:
-            dragGranularity = .word
-            let word = wordRange(at: hit.character)
-            dragOrigin = word
-            setSelection(word, user: true)
-        case 3...:
-            dragGranularity = .paragraph
-            let paragraph = paragraphRange(at: index)
-            dragOrigin = paragraph
-            setSelection(paragraph, user: true)
-        default:
-            dragGranularity = .character
-            if !extending, pointInSelection(point) {
-                pendingDrag = (event, selection, index)
-                dragOrigin = nil
-                return
-            }
-            dragOrigin = NSRange(location: extending ? anchor : index, length: 0)
-            moveHead(to: index, extending: extending, upstream: !extending && hit.isUpstream)
+    private func select(_ event: LoomInputEvent, at point: CGPoint, from origin: NSRange?) {
+        let extending = origin == nil && event.eventModifiers.contains(.shift)
+        let nativeHit = lines.live ? nil : hit(point)
+        let count = origin == nil ? min(3, max(1, event.clickCount)) : dragClicks
+        let pending = origin == nil && count == 1 && !extending && pointInSelection(point)
+        if nativeHit == nil, !pending {
+            guard applyStep(.click(textPoint(point), count, extending, origin)), origin == nil else { return }
+            dragClicks = count
+            dragOrigin = count == 1 ? NSRange(location: anchor, length: 0) : selection
+            return
         }
-    }
-
-    private func extendSelection(from origin: NSRange, to point: CGPoint) {
-        let hit = hit(point), index = hit.index
+        let hit = nativeHit ?? hit(point)
+        if origin == nil { dragClicks = count }
+        if pending {
+            pendingDrag = (event, selection, hit.index)
+            dragOrigin = nil
+            return
+        }
+        if origin == nil, count == 1 {
+            dragOrigin = NSRange(location: extending ? anchor : hit.index, length: 0)
+            return moveHead(to: hit.index, extending: extending, upstream: !extending && hit.isUpstream)
+        }
         let target: NSRange
-        switch dragGranularity {
-        case .character: target = NSRange(location: index, length: 0)
-        case .word: target = wordRange(at: hit.character)
-        case .paragraph: target = paragraphRange(at: index)
+        switch count {
+        case 2: target = wordRange(at: hit.character)
+        case 3: target = paragraphRange(at: hit.index)
+        default: target = NSRange(location: hit.index, length: 0)
         }
-        let start = min(origin.location, target.location)
-        let end = max(NSMaxRange(origin), NSMaxRange(target))
-        (anchor, head) = target.location < origin.location ? (end, start) : (start, end)
-        applySelectionFilter(from: origin)
-        verticalGoal = nil
-        breakUndoCoalescing()
-        updateTypingAttributes()
-        selectionDidChange()
+        guard let origin else {
+            dragOrigin = target
+            return setSelection(target, user: true)
+        }
+        placeSelection(NSUnionRange(origin, target), reversed: target.location < origin.location)
+        finishSelection(from: origin, user: true)
     }
 
     func setFocused(_ value: Bool) {

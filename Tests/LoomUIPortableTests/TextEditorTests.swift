@@ -69,7 +69,7 @@ final class TextEditorTests: XCTestCase {
 
     func testTheUndoStackKeepsALimitedNumberOfSteps() {
         let editor = GridEditor()
-        for _ in 0..<(TextEditorUndoStack.limit + 5) { editor.replace(NSRange(0), with: NSAttributedString(string: "a")) }
+        for _ in 0..<(GridHistory.limit + 5) { editor.replace(NSRange(0), with: NSAttributedString(string: "a")) }
         while editor.send("undo:") {}
         XCTAssertEqual(editor.string, "aaaaa")
     }
@@ -99,7 +99,7 @@ final class TextEditorTests: XCTestCase {
     }
 
     func testRemovingAnEditorReleasesOnlyItsUndoActions() {
-        let stack = TextEditorUndoStack(), editor = GridEditor()
+        let stack = GridHistory(), editor = GridEditor()
         var owner: NSObject? = NSObject()
         weak var held = owner
         var performed = false
@@ -117,7 +117,7 @@ final class TextEditorTests: XCTestCase {
 
     func testReleasingAnEditorDropsItsOpenStepsAndSharedActions() {
         for undo in [false, true] {
-            let shared = TextEditorUndoStack(), history: TextEditorHistory
+            let shared = GridHistory(), history: TextEditorHistory
             do {
                 let editor = GridEditor("old")
                 history = editor.history
@@ -405,7 +405,7 @@ final class TextEditorTests: XCTestCase {
     }
 
     func testUndoStackGroupingLimitsAndInverseSteps() {
-        let stack = TextEditorUndoStack()
+        let stack = GridHistory()
         stack.endUndoGrouping(); stack.beginUndoGrouping(); stack.endUndoGrouping()
         XCTAssertFalse(stack.canUndo || stack.canRedo || stack.isApplying || stack.groupingLevel != 0)
         var log: [Int] = []
@@ -418,8 +418,8 @@ final class TextEditorTests: XCTestCase {
         stack.register { stack.register {} }; stack.undo(); XCTAssertTrue(stack.canRedo); stack.register {}; XCTAssertFalse(stack.canRedo)
         weak var oldest: NSObject?
         autoreleasepool { let held = NSObject(); oldest = held; stack.removeAllActions(); stack.register { _ = held } }
-        for i in 1...TextEditorUndoStack.limit { stack.register { log.append(i) } }
+        for i in 1...GridHistory.limit { stack.register { log.append(i) } }
         XCTAssertNil(oldest)
-        var steps = 0; while stack.canUndo { stack.undo(); steps += 1 }; XCTAssertEqual(steps, TextEditorUndoStack.limit)
+        var steps = 0; while stack.canUndo { stack.undo(); steps += 1 }; XCTAssertEqual(steps, GridHistory.limit)
     }
 }
