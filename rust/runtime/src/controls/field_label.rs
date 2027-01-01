@@ -1,4 +1,4 @@
-use super::field_style::FieldStyle;
+use super::field_style::{FieldHost, FieldStyle};
 use crate::builtins::text::{starts_right_to_left, strong_direction};
 use crate::display::{Display, DisplayLayer, Op, Rgba};
 use crate::layout::{
@@ -71,6 +71,7 @@ pub(crate) fn measure_field(
     bound: String,
     max_width: f64,
     padding: Insets,
+    fields: FieldHost,
     host: &mut impl TextHost,
 ) -> Option<Size> {
     let values = session.values();
@@ -96,7 +97,17 @@ pub(crate) fn measure_field(
     } else {
         200.
     };
-    let inner = (width + padding.horizontal() - padding.leading.max(10.) - 10.).max(1.);
+    let style = FieldStyle {
+        kind: Kind::TextField,
+        rtl: false,
+        align: Align::Start,
+        line_limit: limit,
+        placeholder_lines: hint_limit,
+        has_placeholder: !hint.is_empty(),
+        leading_padding: padding.leading,
+    };
+    let frame = Size { width: width + padding.horizontal(), height: 0. };
+    let inner = style.plain_area(frame, fields).width.max(1.);
     let mut high = |text: &str, line_limit| {
         let item = TextItem { text, line_limit, instance };
         Some(host.field_prompt(item, inner, session, props)?.size.height)
@@ -127,9 +138,9 @@ pub const LINE_BREAKS: [char; 7] = [
 ];
 
 impl FieldLines {
-    pub fn measured_placeholder(kind: u8, limit: i64) -> Option<Self> {
+    pub fn measured_label(kind: u8, limit: i64, masked: bool) -> Option<Self> {
         (Kind::from_code(kind) == Some(Kind::TextField)).then_some(Self {
-            masked: false,
+            masked,
             kind: Kind::TextField,
             multiline: false,
             placeholder_limit: Some(limit),
@@ -689,9 +700,9 @@ mod tests {
         );
         assert_eq!(field_height(13.), 28.);
         assert_eq!(field_height(32.25), 45.);
-        let lines = FieldLines::measured_placeholder(Kind::TextField as u8, 0).unwrap();
+        let lines = FieldLines::measured_label(Kind::TextField as u8, 0, false).unwrap();
         assert_eq!(lines.limit(), usize::MAX);
-        assert!(FieldLines::measured_placeholder(Kind::Text as u8, 2).is_none());
+        assert!(FieldLines::measured_label(Kind::Text as u8, 2, false).is_none());
     }
 
     #[test]
