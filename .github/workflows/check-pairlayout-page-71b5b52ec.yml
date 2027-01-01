@@ -1,0 +1,36 @@
+name: Painted lines and page selection
+on:
+  push:
+    branches: ['check-pairlayout-page-71b5b52ec']
+permissions:
+  contents: read
+jobs:
+  page:
+    if: github.repository == 'lincoln-study/Loom' && github.event.repository.fork == true
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26-intel, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    env:
+      CARGO_INCREMENTAL: '0'
+      RUST_MIN_STACK: '33554432'
+      MACOSX_DEPLOYMENT_TARGET: '14.0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: '71b5b52ec4c0c61ce322117511859594ad2b0579'
+          persist-credentials: false
+      - uses: ./.github/actions/setup-ffmpeg
+        if: runner.os == 'Windows'
+      - name: Check page queries at the tested commit
+        shell: bash
+        working-directory: Devkit/gpui
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "71b5b52ec4c0c61ce322117511859594ad2b0579"
+          rustup toolchain install 1.100.0 --profile minimal
+          cargo +1.100.0 test --release --locked --features capture,desktop-tools --lib -- page_lines_tests:: desktop_text_cache:: looking_up_a_never_link layout_and_paint_share_lines_bands_and_block_identity a_look_at_a_link_gives_its_frame_on_the_line_and_selects_nothing a_look_finds_a_word_and_leaves_the_selection_alone more_clicks_take_a_word_a_paragraph_or_the_whole_text --test-threads=1 2>&1 | tee "$RUNNER_TEMP/page.log"
+          grep -E 'test result: ok\. [1-9][0-9]* passed; 0 failed' "$RUNNER_TEMP/page.log"
+          grep -E 'page_lines_tests::.*ok' "$RUNNER_TEMP/page.log"
