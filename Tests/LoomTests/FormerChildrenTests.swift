@@ -31,7 +31,7 @@ final class FormerChildrenTests: XCTestCase {
     }
 
     func testALazyListNamesItsRowsWhenDataRemovesSomeAndNotWhenScrollingDropsThem() throws {
-        let edits: [(change: (LoomListPublisher) -> Void, removed: [Int]?)] = [
+        let edits: [(change: (LoomRustSession) -> Void, removed: [Int]?)] = [
             ({ $0.set("rows", .list((0..<90).filter { $0 != 52 }.map { .int($0) })) }, [52]),
             ({ _ = $0.applyListOps("rows", [.remove(key: 51), .remove(key: 53)]) }, [51, 53]),
             ({ $0.set("rows", .list([])) }, nil),
