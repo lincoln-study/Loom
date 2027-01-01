@@ -1,0 +1,87 @@
+name: Record native Mac text placement
+on:
+  push:
+    branches: ['check-record-placement-*']
+permissions:
+  contents: read
+jobs:
+  mac:
+    if: github.repository == 'lincoln-study/Loom' && github.event.repository.fork == true
+    runs-on: macos-26
+    timeout-minutes: 75
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      SWIFT_DETERMINISTIC_HASHING: '1'
+      TZ: UTC
+      ORIGINAL: '58d1b433453714472a1d4e2266f307c7c03eb904'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.ORIGINAL }}
+          persist-credentials: false
+          path: original
+      - name: Record unchanged text placement before the move
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          mkdir record-mac
+          printf '%s' 'H4sIAAAAAAAAA+1a3W8cx5HX8/4V7bHg7OaWw/3ih1fH6CSKtBnLpkBSFwfUQhrO9HJHmp0Zz8yKpAUBuYN9BxyQBAkQ5MWOAMOOnSB5yFNiHIL8GaLeiHsI7lF/wv2qumc4uzsj0Ybtwx2mAHKnv6qqq6vro7tveZYtx9JPdqQdRI7rH+7JOInN+MgdJpe+GWgBlns9+m2vdFvqt9Ph+lar0+osdS+1l7rtpeXlXqu3fAmtKF0SrW+I/gthEidWJMQlO3Dk8VEQPSjp97L2/6PgjsMgSsRmMPEdK3EDv6Zr3l0nRai96g6FbflbXFlfDyK5J4+TRtorrai9Kn3HHdb+KcEg68CTQne4GQRj6lTccnurVhu6vuUJ27PiWNwq1sa+5mbdiqV4VBOA4cS3BaFUPaWTDa03RDKKgqNY9yTwZCKk/1CsiVtRYMs43vKHgRnmvtHqRoFPCKZGhVYywrAkOiEebvtHkRXW0XnfuLm9/fbdWzevrW+8vfHO3t3t23vGoJGNfQilipi1GMP3d5MIkxnUzzvwBA7cJK7fFcd9sf7GphdYSUMs/ECozuKR/qjfCCaQW/24YaL/LStJZOQ3RWQ5Lga2lxvi8TTWMHAhhrsiJLS3qMBoUyaAeJ8Jh+Zxoyn050ljMIsH/BOaiNBAzHNYFJ3IDCL30PUb4h803sg8cp1klOKOzJF0D0fJPIGJr+YPCu/s7lj+oVQktvyEuYxML7BZKzFd05P+YTLKI6EFirFi0rclpGz8iMXd7nSF5Tvi2b+e/unZf5x+IZ59+OzfxOnnzz549uHpH0//fPo78fdff/b3j/7w37//jTj79MuzT/929ukXZ5/99OzT35599hNx9uUHZ3/59dlfPhHPn3z+i+dPfv7X//rJT58/+eV/Cnln8qjbaj8WT3/39KOnv3r6sSmM6RnFMnIlTcm3xrKvF7Ap7kJVj5N8mSUExd7XCz9oCstzD/2+uEY/mI1JhilpAlMyiSyvL64HgYf6oeXFspmRzYPrO5BGpkzo3ILgSPYzo8XQPZZO1vEqGnzXawrPHbvoC/mrsfYEpdsornK5kOgh9homNUshcu3RdF3BvswW8SRO5BgdyZbscqGejCSJ0PRYd6aGqO5mPLIi6VwPjmWsJjDViXZgGMmHbjCBnAkxel6d6jIMIlEHqrCp1qMBCeqVgUGYjGVkJdKBQXk0N3Pi2vXDCQlKS0Bc5VXGNtD7NpKhhPaSbFIthUhhaSFUotoQfR4xh5xYHwa8CJv42Q2lXY/d9yGNdq8x1xsWmrjhJcWuoYEQmi/f5F3H+5/ko9ofFxJ7IE+08N+SJ3Wlqzy7JqPr839SD1/eVCrCmpLpLP80ManIfQAutQrApciIxvRfpLTTkETYRrzl+6R9pKlRnNwEki2t3ErJm/o33oyC8Y5Scdb0bMPwPhrzEF1TKLp08eaXmACCMXlRYV2M0h5xaPkkYog9Tur7pjL89X2Dhhp92sqsECzSxqAxmOdkfl3AG+2hb5KxUvmXcmxsh9KndX8gDNhzg77yzaMkCeP+4qI8tsahJ+EKDg1Mr3ylyymNXAcLqsjEcC2ejKj5ABakDq2QXxPt8yc/+xfGKcfBfTff0v26nN7xDWxytZhA/N4kSCS1ZwNcJ9/9PSZvB14Q5ast24ZyGqwOxVxcSE1o6x8Ex3MxiraRaKrDzPVJHbSV64vUPZOTmqcBHNdiOLJk472J5dWBgc1JbLLpahI17fKzqmJEHAORwUcApMMGuDf/ZJCPg1JgW+wqG8N2+JzuS0xxKoWIAgjQokGmDd9g2YiUOKwoHaPmgUG5Se27g9L+I5dtaeq16wttiLGluDbHEnO0YxN75EckYbEoOjNNLPmiOihUe2COrbBkgszA1MTqVpLFd3UEgpfBxklftBrzsiWY15zcEvXF1PrQDEu5MFjO0GQVvXGJFFxJD/UqLNRBIRogM9SS5FCIEs/o65nAp1iQN1vvveCmHCblu9FgKWEoh5Tz8iNCyjbNd0jX4wWb3XggQ+IyDRiuZiqveKwfjWQEP/YIYhZra0rJxOOGuHr1Zb7NgEeL0zk7LgXV8G47qFTLLfZnJHq5ZWZCVeJCjTslJmEkwQPpp017VBgIK55ZxscldqU4eByqHZTF3OIHKn6crvxHtVeUFdMxedaJS4VdxMIsonI9h0JqozsQU6jiyYG2nkcu2TElpq+g7mXZbFFf2hqH3kk44g1PKUkdKxIGsUvs543agFsQj7i2zHUuxEpmDgpBBm59j8KaN2TyBlEhhagr42fFr8DC7KFm8CJrAHPE5hcUuXOKaZ0q6yBSzAEBiUENxRJDBUnNXX8iS8SWisN1tPFjOoN8gNvKIlv+KSfNYXmg8bDxmsJjvi+j4KvgCobDWGqjvEkx4vHX44vEaXmUrKxvss+op5rKSJQWvxTL1ELEtAgUIyOzeg2ye/mwW6l25UdCWi8fqTRxS+lgfrSWTzkGpeOmFSLSc+qkCRRWbw/7tNzaREGhYZYaMHilaLKNUYQJjYSpzq6hxEER6D1UhOKF8yhWW7YjanpsSdRneddsCtw7K5UP0Oxyd/1dbHYkPMSFWGQnoVdEiX7GJ7xoqtP8z6NSpzNAlR374NtyHlpITKcOZ6Z554O9EqLZUuH7otEq5RCxNuzkDWMVoOp474HSlDt6vvNIOdTjSPuiUYthWzG5V4pSKblA6m2oDJyDBoTxRpbuTscZWWhB+a9B6XexRzU4ATb45KTO32D/6J8tb8JeXOefRpaJMl1KX1NCqsQen9y8kSazxdQ4lUcf/mVxERIORgw/8KXBmdqY4y6dqBs2z5L4s1XaohNfVOovJm6PmLY9KiGt/K/Rz7llijvSgy2DjinQqlSN+6Bi+jwwq02PBUtI6aMAnimNycq0ShHpXdqiSzQBqCRNAD9lEwgmkS2nUWLP7HL17J6bziKw+UjE+2UMs/aqSE9rMal3mja/CZz5RtBJVX4+lDfHrvMux/Pq+8cNtbpGWUyXpsxxujSquMP7qzHFDOeraT9V0PzwgS8IDiPK50pJcSadIuBCjkwODRMswjIfgNKmdqzE0mnsD3e339mVkYut9D4vj0mNHPVR0/bBfaDuazPQFEHIZg9qZ8YI7KTzljxBsmFS/2CSbMS2FUI9dz0rHsm4IK3WJ/WpMdPndw5qHTYvRB0OFRRu722umrH0hgWWKU0elG2baj63hDOn13xsggEXODLMHf3R0LkTZLJ/3WXEKu3X+V+7KTqdJfxbXUaxhy+0noue5KyPq41IDr3gCGZD8aMPCnLONt+ZUqUF1SE3Yr/TI4LdVfoHgqpIVDu91/FvqUv/VvBvuX1+2G3SGYiMigl5SHXmeJod2sxOvTs9c6kYkbKp5Ziw5tNoslNzOnjKTsvbr5vdlTISSNSwt559ePqn0z+efnH6OV9D0MezD06/VJcPd/z03kA8/QQ/Hz39WB0lzfKVHfkr8iln7ZUpvooZUb5hfq4zOPWUOi2zUzIj8gp+foHbK1jCqX+DObTZZUA5g4x3IWXzAnrf6TRIvVZJd/S/OQU6X6NVc2XpQnxoM9jMEdzvdGnndPCv224N0kuMchy+FUW8b4znT37xRe6qKL0pev7k3/+Av8+vGyRAoAV6YF/qDEq0r71aTEmOw+SECBksi5wNo4wyd0+DxHKfJtGksyeQ683mkHmsGLdwhwMCQr1JR+0cN2q1PBfMco/kwnu7VSB8fW9kTzij7IqryCr7xAAzRvhL7B+ss7pDSS3wffhA6dRjGcLzJhQX0nEr3S3S75Ro1Fg4fzeR9STYhL/r830t+EuCsWsjATpJFRPz0LbcnCTDnJD17ckBQkQ+01kTRbe716/tbhizkuRb5eMQrkg62nFpdT5PXBRXKfZ5PuCoPTeZm+8UnZkD2VRU+uw15cAsSE3VoSolxU1Ixo34YPV9N0xxnI9uvOyUNWNiD/KsEzKzxVMwpcf37rHijlvaanLQqexaXiCLGCI+wdroxRZ3FGt09NmYmfKsv3xce1z7334q8f8Sdjau3Xh7wxw73yKNF7//abURFsy8/+kiXKne/3wXcDuWYmzZQbzQWRYUL5NHdx9KsUsPwPgdRTKSFARIvgSGydje5eqDies5YgyxiIBuazCUTrpN8ZaUIQa5MQZ4jozIUMcuunEf25OWL+yRtB9QvSl2Jr4YRsGY6dCjIGRvQWLWrtNjn6VVp33Q63Z7S92Vdq+30rHaTk92OsvLw25rxV6xW1158HqrV7t37148qsHOjsSidRAH3iSRi+QMFpNgUdmbBcxzESya6HMgh/QoCaNquxZmq8rm/TjwvWzSaoZecGgKElNODjyttJt+wBSM4QPZ4t67MBvWEO7znlnbsOwRJz3qXiF9OIRUXj8yIFp09YRkFEZW5beUiyy0l9UpOIr6+qqpzrnE1o04O5TOnVsjqJETup2nFBwlvtEi9JTtRJY6whM3XNjsmM+50RleAoSFeodESTy5WXqFFJM/GaEVg92x5Zlij4QETEBIx9yQChybjIV8KOEeteEHl6QP6lFXKsdcZ1aUITwnPk8SyUKlD7PyAd80KEX8dmm8zP4v4XvG/rc61fvP7wRefWXxwPUXyWLVYsSzC3JSo6vOtct12xHG5brjRnRuis+W0TDEa6+J8MhpkKWVaxe2znQACwxtA1sf8Zyytg1+v0k0Dl2KCR8uYPej35sISUBpDS1Exbgi4FbAWkFILq5cATq2og0KZfld6Xy3NeMyzWkxb+WBlskvxKBTFO0r3N8nvGCvQ0UZW3atmMz27b2UyuW2plDL8729s3ft+s2NGhN9RSwMBT9tXVTPYNV3yfNX9Ri7ZodCU3hhP6MAcS2JrFB8Lxp/DbrfExvvbu2l016/tvPG9t3rt7du3rj7w+3ru2uryunu2pEbAhX7zIUIu8okjeIgQsn5vlgVC8j7PSxW2UNfs/BFb610oejRbe3IFgteSVs8suIJZm2JztJySR9kgPtKOdeUKonBFe2QxmGZchSiugKnVbmoCiqooIIKKqigggoqqKCCCiqooIIKKqigggoqqKCCCiqooIIKKqjgO4b/AZZx1yYAUAAA' | base64 -D | tar -xzf - -C record-mac
+          cd record-mac
+          echo "3f6641f16bee40ed534e4b30b0daeb8f6dd871e01bee52f68290d18312ebcb3f  PlacementRecordingTests.swift" | shasum -a 256 -c -
+          echo "a64edb34050bf276829856b9eb47e0371576f9ec8a73b739708b049e091b68e4  run.sh" | shasum -a 256 -c -
+          cd ../original
+          { sw_vers; xcodebuild -version; swift --version; git rev-parse HEAD; } | tee ../record-mac/host.txt
+          bash "$GITHUB_WORKSPACE/record-mac/run.sh" before 2>&1 | tee ../record-mac/before.log
+          git diff --exit-code HEAD -- Sources Tests
+      - uses: actions/checkout@v4
+        with:
+          ref: 'dd959ffe6dd89bf715a6e3466bf24b2a335158f9'
+          persist-credentials: false
+          path: candidate
+      - name: Compare last-line hard breaks and attributes on native CoreFoundation
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir check
+          printf '%s' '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' | base64 -D | tar xzf - -C check
+          bash check/native-break.sh 2>&1 | tee record-mac/hard-break.log
+          grep -q '^480 equal CoreFoundation strings' record-mac/hard-break.log
+      - name: Compare original and candidate geometry and run serial tests
+        if: always() && !cancelled()
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          cd candidate
+          test "$(git rev-parse HEAD)" = 'dd959ffe6dd89bf715a6e3466bf24b2a335158f9'
+          git rev-parse HEAD >> ../record-mac/host.txt
+          bash "$GITHUB_WORKSPACE/check/mac.sh" 'dd959ffe6dd89bf715a6e3466bf24b2a335158f9' 2>&1 | tee ../record-mac/after.log
+      - name: Check both recordings and retain exact hashes
+        if: always() && !cancelled()
+        shell: bash
+        run: |
+          set -euo pipefail
+          git -C candidate diff --exit-code HEAD -- Sources Tests
+          cd record-mac
+          printf '%s\n' 'Earlier recording 53115575930 a829c29221d360c80cf88044e26cf032d01e374190b3ad73c33531dfbe99d3ef' | tee hashes.txt
+          shasum -a 256 before.jsonl after.jsonl | tee -a hashes.txt
+          test "$(wc -l < before.jsonl)" -eq 74
+          cmp before.jsonl after.jsonl
+      - name: Run the identical serial suites on the original
+        if: always() && !cancelled()
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd original
+          test "$(git rev-parse HEAD)" = "$ORIGINAL"
+          unset LOOM_PORTABLE
+          swift test -j 8 --no-parallel --filter 'TextFlowTests|CoreTextBackendTests|CoreTextBackendQuotesTests|PreparedTextSharingTests|SharedTypesetterTests|SharedTextBoxTests|TextCacheLRUTests|TextWidthTests|WidenedTextTests|NarrowTextTests|TextBoxHeightTests|DrawnTextBoxTests|HostTextTests|LabelLayoutOptionsTests|HostTextActionTests|HostTextRichTests|HostTextSpanTests|SpoilerTests|CaretOffsetTests|LoomShownTextSelectionTests|AccessibilityGroupRefreshTests' 2>&1 | tee ../record-mac/serial-before.log
+      - name: Preserve exact input and output
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mac-placement
+          path: record-mac/
+          retention-days: 10
