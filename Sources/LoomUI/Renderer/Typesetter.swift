@@ -220,12 +220,13 @@ public final class TextBlock {
             return [LoomTextInterval(lowerBound: min(edge, edge + lineBreak), upperBound: max(edge, edge + lineBreak))]
         }
         let room = Int(intervalCounts[line])
-        if id == 0 {
-            guard room == 0 else { return [] }
-            return [LoomTextInterval(lowerBound: 0, upperBound: !runsRightToLeft && b == last ? widths[line] : 0)]
-        }
         var spans = [LoomTextInterval](repeating: LoomTextInterval(), count: max(1, room))
-        let count = loom_text_ranges(id, UInt32(line), UInt32(a), UInt32(b), runsRightToLeft, &spans, spans.count)
+        let count = id == 0 ? 0 : loom_text_ranges(id, UInt32(line), UInt32(a), UInt32(b), runsRightToLeft, &spans, spans.count)
+        if count == 0, room == 0 {
+            let edge = !runsRightToLeft && b == last ? widths[line] : min(widths[line], 0)
+            spans[0] = LoomTextInterval(lowerBound: min(0, edge), upperBound: max(0, edge))
+            return spans[...]
+        }
         return spans.prefix(count)
     }
 
