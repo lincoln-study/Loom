@@ -1,0 +1,99 @@
+name: Hosted editor input checks
+on:
+  push:
+    branches: ['check-editor-ime-sample']
+permissions:
+  contents: read
+jobs:
+  profiles:
+    runs-on: windows-latest
+    timeout-minutes: 6
+    steps:
+      - name: Test composition in an empty native control
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $l = Get-WinUserLanguageList
+          foreach ($tag in 'ja-JP', 'zh-CN', 'ko-KR') { $l.Add($tag) }
+          Set-WinUserLanguageList -LanguageList $l -Force
+          Add-Type -AssemblyName System.Windows.Forms
+          Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @'
+          using System;
+          using System.Runtime.InteropServices;
+          using System.Threading;
+          using System.Windows.Forms;
+          public class InputCheck : TextBox {
+              [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+              [DllImport("imm32.dll")] static extern IntPtr ImmGetContext(IntPtr hwnd);
+              [DllImport("imm32.dll")] static extern bool ImmReleaseContext(IntPtr hwnd, IntPtr context);
+              [DllImport("imm32.dll")] static extern bool ImmSetOpenStatus(IntPtr context, bool open);
+              [DllImport("imm32.dll")] static extern bool ImmSetConversionStatus(IntPtr context, uint conversion, uint sentence);
+              int starts, changes, ends;
+              protected override void WndProc(ref Message m) {
+                  if (m.Msg == 0x10D) starts++;
+                  if (m.Msg == 0x10F) changes++;
+                  if (m.Msg == 0x10E) ends++;
+                  base.WndProc(ref m);
+              }
+              static void Wait(int n) { for (int i=0;i<n;i++) { Application.DoEvents(); Thread.Sleep(20); } }
+              public static void Check() {
+                  using (Form form = new Form()) using (InputCheck field = new InputCheck()) {
+                      field.Multiline = true;
+                      field.Dock = DockStyle.Fill;
+                      form.Controls.Add(field);
+                      form.Show(); form.Activate(); field.Focus(); Wait(25);
+                      foreach (InputLanguage lang in InputLanguage.InstalledInputLanguages) {
+                          string tag = lang.Culture.Name;
+                          Console.WriteLine("Profile "+tag+" "+lang.LayoutName);
+                          string letters = tag.StartsWith("ja") ? "nihon" : tag.StartsWith("zh") ? "nihao" : tag.StartsWith("ko") ? "gksrmf" : "";
+                          if (letters.Length == 0) continue;
+                          try {
+                              field.Clear(); field.Focus(); InputLanguage.CurrentInputLanguage = lang; Wait(20);
+                              field.ImeMode = tag.StartsWith("ja") ? ImeMode.Hiragana : tag.StartsWith("ko") ? ImeMode.Hangul : ImeMode.On;
+                              IntPtr context = ImmGetContext(field.Handle);
+                              if (context != IntPtr.Zero) {
+                                  ImmSetOpenStatus(context,true);
+                                  ImmSetConversionStatus(context,tag.StartsWith("ja") ? 25u : 1u,0);
+                                  ImmReleaseContext(field.Handle,context);
+                              }
+                              Wait(25);
+                              field.starts=field.changes=field.ends=0;
+                              foreach (char c in letters + " ") {
+                                  if (!field.Focused || GetForegroundWindow()!=form.Handle) throw new Exception("Own control lost focus");
+                                  SendKeys.SendWait(c.ToString()); Wait(6);
+                              }
+                              Wait(15);
+                              if (!field.Focused || GetForegroundWindow()!=form.Handle) throw new Exception("Own control lost focus");
+                              SendKeys.SendWait("{ENTER}"); Wait(25);
+                              Console.WriteLine("Outcome "+tag+" active="+InputLanguage.CurrentInputLanguage.Culture.Name+" start="+field.starts+" composition="+field.changes+" end="+field.ends+" result="+BitConverter.ToString(System.Text.Encoding.UTF8.GetBytes(field.Text.Trim())));
+                          } catch (Exception e) { Console.WriteLine(tag+" unavailable "+e.Message); }
+                      }
+                      form.Close();
+                  }
+              }
+          }
+          '@
+          [InputCheck]::Check()
+  editor:
+    name: Compiler and editor tests
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test compiler and editor calls
+        if: always()
+        shell: pwsh
+        run: |
+          rustc --version
+          cargo test --locked --manifest-path rust/Cargo.toml -p loom-bridge --features language-server --lib -- compiler::editor::tests text_editor::tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Test editor layout
+        if: always()
+        shell: pwsh
+        run: |
+          cargo test --locked --manifest-path rust/Cargo.toml -p loom-render --lib -- text::editor::tests
