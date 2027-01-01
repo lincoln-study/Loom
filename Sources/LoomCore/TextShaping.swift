@@ -141,15 +141,12 @@ public struct LoomParagraphFlow {
     public let rows: [Row]
     public let boxes: [LoomBlockBackdrop]
     public let width: CGFloat
-    public let turnedWidth: CGFloat
     public let height: CGFloat
     public let boxWidth: CGFloat
     public let truncated: Bool
 
-    public init(rows: [Row], boxes: [LoomBlockBackdrop], width: CGFloat, turnedWidth: CGFloat, height: CGFloat,
-                boxWidth: CGFloat, truncated: Bool) {
-        (self.rows, self.boxes, self.width, self.turnedWidth, self.height, self.boxWidth, self.truncated) =
-            (rows, boxes, width, turnedWidth, height, boxWidth, truncated)
+    public init(rows: [Row], boxes: [LoomBlockBackdrop], width: CGFloat, height: CGFloat, boxWidth: CGFloat, truncated: Bool) {
+        (self.rows, self.boxes, self.width, self.height, self.boxWidth, self.truncated) = (rows, boxes, width, height, boxWidth, truncated)
     }
 }
 
@@ -159,6 +156,5 @@ public protocol LoomParagraphText {
     func ellipsis(font: LoomFont, color: LoomColor) -> LoomShapedLine
     func layParagraph(ask: LoomLabelAsk, options: LoomBlockOptions, blocks: [LoomLayoutBlock],
                       mark: (_ at: Int) -> LoomShapedLine) -> LoomParagraphFlow?
-    func foregroundColor(at location: Int, effectiveRange: inout NSRange) -> LoomColor?
     func forEachDecorationRun(in range: NSRange, _ body: (NSRange, LoomDecorationRun) -> Void)
 }
