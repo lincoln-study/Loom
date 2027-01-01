@@ -1,0 +1,609 @@
+name: Intel Mac candidate placement acceptance
+on:
+  push:
+    branches: ['check-record-placement-*']
+permissions:
+  contents: read
+jobs:
+  placement:
+    if: github.repository == 'lincoln-study/Loom' && github.event.repository.fork == true
+    runs-on: macos-26-intel
+    timeout-minutes: 100
+    env:
+      CANDIDATE: 'dd959ffe6dd89bf715a6e3466bf24b2a335158f9'
+      MACOSX_DEPLOYMENT_TARGET: '14.0'
+      CARGO_BUILD_JOBS: '8'
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      SWIFT_DETERMINISTIC_HASHING: '1'
+      TZ: UTC
+      SUITES: 'TextFlowTests|CoreTextBackendSharedTests|TextLineGeometryTests|CoreTextBackendTests|CoreTextBackendQuotesTests|PreparedTextSharingTests|SharedTypesetterTests|CaretOffsetTests|LabelLayoutOptionsTests|TextBoxHeightTests|NarrowTextTests|LoomShownTextSelectionTests'
+    steps:
+      - name: Check out only the pinned candidate
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CANDIDATE }}
+          persist-credentials: false
+          path: candidate
+      - name: Verify native Intel host and candidate
+        id: host
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p acceptance/check
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(uname -m)" = x86_64
+          test "$(git -C candidate rev-parse HEAD)" = "$CANDIDATE"
+          git -C candidate diff --exit-code HEAD -- Sources Tests rust
+          {
+            sw_vers
+            xcodebuild -version
+            swift --version
+            rustc -vV
+            uname -m
+            echo "Swift target x86_64-apple-macosx14.0"
+            git -C candidate rev-parse HEAD
+            echo "$GITHUB_REPOSITORY $GITHUB_REF $GITHUB_SHA $GITHUB_RUN_ID $GITHUB_RUN_ATTEMPT"
+            echo "$SUITES"
+          } | tee acceptance/host.txt
+          echo 'Candidate-only placement acceptance. The separate 255-test comparison and full Intel suites retain their own results, including failures.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Stage unchanged recorder and native CoreFoundation probe
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd acceptance
+          cat > PlacementRecordingTests.swift <<'END_INPUT'
+          import Foundation
+          import XCTest
+          #if canImport(CoreText)
+          import CoreText
+          #endif
+          @testable import LoomCore
+          @testable import LoomUI
+
+          final class PlacementRecordingTests: XCTestCase {
+              func testRecordedPlacement() throws {
+                  let env = ProcessInfo.processInfo.environment
+                  let path = try XCTUnwrap(env["LOOM_PLACEMENT_OUT"])
+                  var records = [String]()
+                  func bits(_ x: CGFloat) -> String { String(Double(x).bitPattern, radix: 16) }
+                  func point(_ p: CGPoint) -> [String] { [bits(p.x), bits(p.y)] }
+                  func rect(_ r: CGRect) -> [String] { point(r.origin) + [bits(r.width), bits(r.height)] }
+                  func units(_ r: NSRange) -> [Int] { [r.location, r.length] }
+                  let sentence = "Words 123 and قريب من المحطة 日本語 हिन्दी ไทย 🧑🏽‍💻 e\u{301} שלום. "
+                  func series(_ name: String, _ text: String, _ widths: [CGFloat], align: Align = .start, natural: Bool = false,
+                              indent: CGFloat = 0, right: Bool = false, fixed: CGFloat? = nil, limit: Int = 0, cut: UInt8 = 0,
+                              growing: Bool = false, rich: Bool = false) throws {
+                      let system = TextSystem(theme: .light)
+                      system.sharedBoxes = nil
+                      var previous: TextBox?
+                      for (step, width) in widths.enumerated() {
+                          let input = growing ? text + String(repeating: sentence, count: step) : text
+                          var font = FontSpec(size: 14)
+                          if let fixed { font.lineHeightPoints = fixed }
+                          var key = TextKey(text: input, font: font, lineLimit: limit, align: align, strike: false, underline: false,
+                                            truncation: cut, firstLineIndent: indent, indentsFromRight: right, naturalAlignment: natural)
+                          if growing {
+                              key.text = ""
+                              key.spans = .list([.record(["text": .string(input)])])
+                          }
+                          if rich {
+                              key.text = ""
+                              key.spans = .list([
+                                  .record(["text": .string("Open link "), "link": .string("https://example.org")]),
+                                  .record(["text": .string("hidden "), "spoiler": .bool(true)]),
+                                  .record(["text": .string("🎁"), "emoji": .string("3")]),
+                                  .record(["text": .string("\n" + input), "quote": .record(["id": .string("q"), "color": .string("accent")])]),
+                              ])
+                          }
+                          let box = try XCTUnwrap(system.box(for: key, width: width), name)
+                          XCTAssertEqual(box.lines.count, box.origins.count, name)
+                          var rows = [[String: Any]]()
+                          for (i, line) in box.lines.enumerated() {
+                              let range = line.characterRange
+                              let origin = box.origins[i]
+                              let hits = [CGFloat(-1), 0, line.metrics.inkWidth / 2, line.metrics.width, line.metrics.width + 1].map {
+                                  line.character(at: CGPoint(x: $0, y: 0))
+                              }
+                              var row: [String: Any] = [
+                                  "range": units(range), "origin": point(origin), "hit": hits, "rtl": line.containsRightToLeft,
+                                  "width": bits(line.metrics.width), "ink": bits(line.metrics.inkWidth),
+                                  "kept": previous?.lines.contains(where: { $0 === line }) ?? false,
+                                  "runs": line.directionRuns.map { ["range": units($0.range), "rtl": $0.isRightToLeft, "token": $0.isToken] as [String: Any] },
+                              ]
+                              if range.location >= 0, range.location <= box.string.length, range.length <= box.string.length - range.location {
+                                  row["text"] = box.string.substring(with: range)
+                              }
+                              #if canImport(CoreText)
+                              var glyphs = [Int](), positions = [[String]](), indices = [Int]()
+                              for run in CTLineGetGlyphRuns(line) as! [CTRun] {
+                                  let count = CTRunGetGlyphCount(run)
+                                  if count == 0 { continue }
+                                  var ids = [CGGlyph](repeating: 0, count: count)
+                                  var pos = [CGPoint](repeating: .zero, count: count)
+                                  var offsets = [CFIndex](repeating: 0, count: count)
+                                  let all = CFRange(location: 0, length: count)
+                                  CTRunGetGlyphs(run, all, &ids)
+                                  CTRunGetPositions(run, all, &pos)
+                                  CTRunGetStringIndices(run, all, &offsets)
+                                  glyphs.append(contentsOf: ids.map { Int($0) })
+                                  positions.append(contentsOf: pos.map(point))
+                                  indices.append(contentsOf: offsets)
+                              }
+                              row["glyphs"] = glyphs
+                              row["positions"] = positions
+                              row["indices"] = indices
+                              #else
+                              row["glyphs"] = line.glyphs.map { units($0.range) }
+                              row["positions"] = line.glyphs.map { [bits($0.x), bits($0.advance)] }
+                              #endif
+                              rows.append(row)
+                          }
+                          let links = box.rects(for: box.links.map(\.range))
+                          let record: [String: Any] = [
+                              "case": name, "step": step, "input": input, "width": bits(width), "font": 14,
+                              "align": Int(align.rawValue), "natural": natural, "indent": bits(indent), "right": right,
+                              "fixed": fixed.map(bits) ?? "none", "limit": limit, "cut": Int(cut), "growing": growing, "rich": rich,
+                              "string": box.string as String, "size": [bits(box.size.width), bits(box.size.height)],
+                              "truncated": box.truncated, "wrapped": box.wrapped, "rows": rows,
+                              "source": box.truncationSource.map { units($0.characterRange) } ?? [],
+                              "links": links.map(rect), "linkHits": links.map { box.link(at: CGPoint(x: $0.midX, y: $0.midY)) ?? "" },
+                              "spoilers": box.spoilerRects().map(rect), "quotes": box.quotes.map { rect($0.frame) },
+                              "emojis": box.emojiRects().map { rect($0.rect) },
+                          ]
+                          let data = try JSONSerialization.data(withJSONObject: record, options: [.sortedKeys, .withoutEscapingSlashes])
+                          records.append(String(decoding: data, as: UTF8.self))
+                          previous = box
+                      }
+                  }
+                  let sample = String(repeating: sentence, count: 4)
+                  let widths: [CGFloat] = [360, 190, 191, 225, 286, 145, 360]
+                  try series("reflow", sample, widths)
+                  try series("kept-widths", sample, [241, 238, 236, 241, 245, 249, 253, 257, 261], align: .center)
+                  try series("left", sample, widths, align: .center, indent: 24.5)
+                  try series("right", sample, widths, align: .end, indent: 24.5, right: true, fixed: 19.375)
+                  try series("rtl", "مرحبا 123 بالعالم\nשלום עולם\n" + sample, widths, natural: true, indent: 17, right: true)
+                  try series("fixed", sample, widths, natural: true, fixed: 20.25)
+                  try series("grown", sample, [173, 173, 173, 173], natural: true, growing: true)
+                  try series("grown-fixed", String(repeating: sentence, count: 22), [287, 287, 287], align: .center, fixed: 18.75, growing: true)
+                  try series("quotes", sentence, [230, 120, 310], rich: true)
+                  try series("narrow", "👨🏽‍💻e\u{301}🇬🇧B", [1, 3, 10, 52], align: .end, indent: 18)
+                  try series("empty", "", [28])
+                  for cut: UInt8 in [0, 1, 2, 3, 4] {
+                      try series("cut-\(cut)", "First line\n" + sentence, [64, 128, 230], align: .center, limit: cut == 3 ? 0 : 2, cut: cut)
+                  }
+                  let output = records.joined(separator: "\n") + "\n"
+                  try output.write(toFile: path, atomically: true, encoding: .utf8)
+                  if let baseline = env["LOOM_PLACEMENT_BASE"] {
+                      let expected = try String(contentsOfFile: baseline, encoding: .utf8).split(separator: "\n")
+                      XCTAssertEqual(records.count, expected.count)
+                      for (index, pair) in zip(records, expected).enumerated() {
+                          XCTAssertTrue(pair.0.utf8.elementsEqual(pair.1.utf8), "Placement differs at record \(index + 1)")
+                      }
+                  }
+              }
+          }
+          END_INPUT
+          echo "3f6641f16bee40ed534e4b30b0daeb8f6dd871e01bee52f68290d18312ebcb3f  PlacementRecordingTests.swift" | shasum -a 256 -c -
+          cat > check/attributes.c <<'END_INPUT'
+          #include <CoreFoundation/CoreFoundation.h>
+          #include <stdio.h>
+          #include <assert.h>
+
+          static CFStringRef str(const char *text) {
+              return CFStringCreateWithCString(NULL, text, kCFStringEncodingUTF8);
+          }
+          int main() {
+              const char *starts[]={"", "a", "क्‍ष 🫶🏽", "אحد\t", "abc\nnext", "🤾🏿‍♀️"};
+              const char *breaks[]={"\n","\r","\r\n","\xE2\x80\xA8","\xE2\x80\xA9"};
+              const char *marks[]={"m", "…", "😀!", "mm"};
+              int comparisons=0;
+              for(int s=0; s<6; ++s) for(int b=0;b<5;++b) for(int m=0;m<4;++m) for(int change=0;change<4;++change) {
+                  CFStringRef prefix=str(starts[s]), br=str(breaks[b]), mark=str(marks[m]);
+                  CFMutableStringRef text=CFStringCreateMutableCopy(NULL,0,prefix);
+                  CFIndex at=CFStringGetLength(prefix);
+                  CFStringAppend(text,br);
+                  CFStringAppend(text,CFSTR("different suffix"));
+                  CFMutableAttributedStringRef full=CFAttributedStringCreateMutable(NULL,0);
+                  CFAttributedStringReplaceString(full,CFRangeMake(0,0),text);
+                  CFAttributedStringSetAttribute(full,CFRangeMake(0,CFStringGetLength(text)),CFSTR("color"),CFSTR("base"));
+                  if(change&1) CFAttributedStringSetAttribute(full,CFRangeMake(at,1),CFSTR("color"),CFSTR("red"));
+                  if(change&2) CFAttributedStringSetAttribute(full,CFRangeMake(at,1),CFSTR("kern"),CFSTR("old"));
+                  CFAttributedStringSetAttribute(full,CFRangeMake(at+1,1),CFSTR("color"),CFSTR("blue"));
+                  double width=64.25;
+                  CFNumberRef value=CFNumberCreate(NULL,kCFNumberFloat64Type,&width);
+                  CFMutableDictionaryRef attrs=CFDictionaryCreateMutableCopy(NULL,0,CFAttributedStringGetAttributes(full,at,NULL));
+                  CFDictionarySetValue(attrs,CFSTR("kern"),value);
+                  CFAttributedStringRef ending=CFAttributedStringCreate(NULL,mark,attrs);
+                  CFAttributedStringRef old=CFAttributedStringCreateWithSubstring(NULL,full,CFRangeMake(0,at));
+                  CFMutableAttributedStringRef a=CFAttributedStringCreateMutableCopy(NULL,0,old);
+                  CFAttributedStringReplaceAttributedString(a,CFRangeMake(at,0),ending);
+                  CFAttributedStringRef kept=CFAttributedStringCreateWithSubstring(NULL,full,CFRangeMake(0,at+1));
+                  CFMutableAttributedStringRef c=CFAttributedStringCreateMutableCopy(NULL,0,kept);
+                  CFAttributedStringReplaceString(c,CFRangeMake(at,1),mark);
+                  CFAttributedStringSetAttribute(c,CFRangeMake(at,CFAttributedStringGetLength(c)-at),CFSTR("kern"),value);
+                  assert(CFEqual(a,c));
+                  assert(CFEqual(CFAttributedStringGetString(a),CFAttributedStringGetString(c)));
+                  for(CFIndex i=0;i<CFAttributedStringGetLength(c);++i)
+                      assert(CFEqual(CFAttributedStringGetAttributes(a,i,NULL),CFAttributedStringGetAttributes(c,i,NULL)));
+                  ++comparisons;
+                  CFRelease(prefix);CFRelease(br);CFRelease(mark);CFRelease(text);CFRelease(full);CFRelease(value);CFRelease(attrs);
+                  CFRelease(ending);CFRelease(old);CFRelease(a);CFRelease(kept);CFRelease(c);
+              }
+              printf("%d equal CoreFoundation strings and attribute dictionaries\n",comparisons);
+          }
+          END_INPUT
+          echo "76b2eecb105cd16a1ee78b822d194cff840f14a17ed9749e2222b715161cbfc6  check/attributes.c" | shasum -a 256 -c -
+          cat > check/native-break.sh <<'END_INPUT'
+          #!/bin/bash
+          set -eu
+          here=$(cd "$(dirname "$0")" && pwd)
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          xcrun clang -fblocks "$here/attributes.c" -framework CoreFoundation -o "$tmp/compare"
+          "$tmp/compare"
+          END_INPUT
+          echo "722f58c02604e78a3352c3770866a077e6719cef3dfcc701e7d602ad90b12a1b  check/native-break.sh" | shasum -a 256 -c -
+      - name: Stage the independent Swift assertions and evidence checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd acceptance
+          cat > NativePlacementAcceptanceTests.swift <<'END_INPUT'
+          import AppKit
+          import CLoomBridge
+          import CoreText
+          import XCTest
+          @testable import LoomCore
+
+          final class NativePlacementAcceptanceTests: XCTestCase {
+              private let font = LoomFont.systemFont(ofSize: 16)
+
+              private func attributed(_ string: String) -> NSAttributedString {
+                  NSAttributedString(string: string, attributes: [.font: font])
+              }
+
+              private func ink(_ line: CTLine) -> Double {
+                  CTLineGetTypographicBounds(line, nil, nil, nil) - CTLineGetTrailingWhitespaceWidth(line)
+              }
+
+              private func glyphs(_ line: CTLine) -> [CGGlyph] {
+                  var result = [CGGlyph]()
+                  for run in CTLineGetGlyphRuns(line) as! [CTRun] {
+                      let count = CTRunGetGlyphCount(run)
+                      if count == 0 { continue }
+                      var ids = [CGGlyph](repeating: 0, count: count)
+                      CTRunGetGlyphs(run, CFRange(location: 0, length: count), &ids)
+                      result.append(contentsOf: ids)
+                  }
+                  return result
+              }
+
+              func testLastVisibleHardBreakUsesThePrefixAndMark() throws {
+                  let token = CTLineCreateWithAttributedString(attributed("…"))
+                  let prefix = CTLineCreateWithAttributedString(attributed("ABC"))
+                  let visible = glyphs(prefix) + glyphs(token)
+                  XCTAssertEqual(visible.count, 4)
+                  var cases = 0
+                  for lead in ["", "Head\n"] {
+                      for separator in ["\n", "\r", "\r\n", "\u{2028}", "\u{2029}"] {
+                          let input = NSMutableAttributedString(attributedString: attributed(lead + "ABC" + separator + "hidden"))
+                          let start = lead.utf16.count
+                          let split = start + 3
+                          let number = lead.isEmpty ? 1 : 2
+                          let label = "row \(number), break \(Array(separator.utf16))"
+                          input.addAttribute(.kern, value: 2.5, range: NSRange(location: split, length: 1))
+                          input.addAttribute(.foregroundColor, value: NSColor.red, range: NSRange(location: split, length: 1))
+                          let width: CGFloat = 240
+                          var ask = LoomLabelAsk.wrapped(width: width, limit: number)
+                          (ask.height, ask.spacing) = (18, 1)
+                          var requests = 0
+                          let laid = try XCTUnwrap(LoomTypesetter.Breaker(input).lay(ask, makeMark: { _, _ in
+                              requests += 1
+                              return token
+                          }), label)
+                          XCTAssertEqual(requests, 1, label)
+                          XCTAssertTrue(laid.found.truncated, label)
+                          XCTAssertTrue(laid.found.hasSource, label)
+                          XCTAssertNotNil(laid.source, label)
+                          XCTAssertEqual(laid.lines.count, number, label)
+                          XCTAssertEqual(laid.rows.count, number, label)
+                          let row = try XCTUnwrap(laid.rows.last, label)
+                          let line = try XCTUnwrap(laid.lines.last, label)
+                          XCTAssertEqual(row.location, start, label)
+                          XCTAssertEqual(row.length, 4, label)
+                          XCTAssertEqual(row.y, number == 1 ? 16.0 : 35.0, label)
+                          XCTAssertEqual(glyphs(line), visible, label)
+
+                          let old = NSMutableAttributedString(attributedString: input.attributedSubstring(from: NSRange(location: 0, length: split)))
+                          var attributes = input.attributes(at: split, effectiveRange: nil)
+                          attributes[.kern] = Double(width)
+                          old.append(NSAttributedString(string: "m", attributes: attributes))
+                          let setter = CTTypesetterCreateWithAttributedString(old)
+                          let whole = CTTypesetterCreateLine(setter, CFRange(location: start, length: 4))
+                          let room = ceil(ink(prefix) + ink(token))
+                          let expected = try XCTUnwrap(CTLineCreateTruncatedLine(whole, room, .end, token), label)
+                          XCTAssertEqual(glyphs(expected), visible, label)
+                          XCTAssertEqual(row.width, ink(expected), accuracy: 0.000001, label)
+                          XCTAssertEqual(ink(line), ink(expected), accuracy: 0.000001, label)
+                          cases += 1
+                      }
+                  }
+                  XCTAssertEqual(cases, 10)
+                  print("Verified \(cases) last-visible hard breaks through LoomTypesetter.Breaker")
+              }
+
+              func testResumedNativeRowsMatchIndependentCoreTextRangesAndGrid() throws {
+                  var cases = 0
+                  for firstIsWidest in [false, true] {
+                      let first = firstIsWidest ? "שלום עולם ארוך\n" : "אב\n"
+                      let second = "x\n"
+                      let last = firstIsWidest ? "Q" : "MMMMMMMM"
+                      let kept = first + second
+                      let initial = attributed(kept + (firstIsWidest ? "MMMMMMMMMMMMMMMM" : "i"))
+                      var seed = LoomLabelAsk.wrapped(width: 480)
+                      (seed.height, seed.spacing) = (15, 1)
+                      let previous = try XCTUnwrap(LoomTypesetter.Breaker(initial).lay(seed))
+                      let input = attributed(kept + last)
+                      let setter = CTTypesetterCreateWithAttributedString(input)
+                      let ranges = [
+                          CFRange(location: 0, length: first.utf16.count),
+                          CFRange(location: first.utf16.count, length: second.utf16.count),
+                          CFRange(location: kept.utf16.count, length: last.utf16.count)
+                      ]
+                      let reference = ranges.map { CTTypesetterCreateLine(setter, $0) }
+                      let widths = reference.map { ink($0) }
+                      let wide = firstIsWidest ? 0 : 2
+                      let extent = ceil(widths[wide])
+                      XCTAssertGreaterThan(widths[wide], max(widths[2 - wide], widths[1]))
+                      XCTAssertNotEqual(previous.found.width, extent)
+                      XCTAssertEqual(previous.lines.count, 3)
+                      for fixed in [false, true] {
+                          for natural in [false, true] {
+                              var ask = LoomLabelAsk.wrapped(from: kept.utf16.count, above: 2, width: 480)
+                              ask.natural = natural
+                              ask.alignment = natural ? Align.start.rawValue : Align.center.rawValue
+                              ask.fixed = fixed
+                              ask.fixedBaseline = fixed ? 13.25 : 0
+                              ask.height = fixed ? 18.75 : 15
+                              ask.spacing = fixed ? 0 : 1
+                              let laid = try XCTUnwrap(LoomTypesetter.Breaker(input).lay(ask, keeping: previous))
+                              let label = "retained widest \(firstIsWidest), fixed \(fixed), natural \(natural)"
+                              XCTAssertFalse(laid.found.truncated, label)
+                              XCTAssertEqual(laid.found.width, extent, label)
+                              XCTAssertEqual(laid.found.height, fixed ? 56.25 : 48.0, label)
+                              let baselines = fixed ? [13.5, 32.0, 51.0] : [13.0, 29.0, 45.0]
+                              XCTAssertEqual(laid.rows.map(\.y), baselines, label)
+                              XCTAssertEqual(laid.rows.map(\.containsRTL), [true, false, false], label)
+                              XCTAssertEqual(laid.lines.count, 3, label)
+                              XCTAssertEqual(laid.rows.count, 3, label)
+                              guard laid.rows.count == 3, laid.lines.count == 3 else { return }
+                              let oldLines = Array(previous.lines.prefix(2))
+                              XCTAssertEqual(oldLines.count, 2, label)
+                              for (old, new) in zip(oldLines, laid.lines) {
+                                  XCTAssertTrue(old === new, label)
+                              }
+                              for (i, pair) in zip(laid.rows, laid.lines).enumerated() {
+                                  let (row, line) = pair
+                                  let range = CTLineGetStringRange(line)
+                                  XCTAssertEqual(range.location, ranges[i].location, label)
+                                  XCTAssertEqual(range.length, ranges[i].length, label)
+                                  XCTAssertEqual(row.location, ranges[i].location, label)
+                                  XCTAssertEqual(row.length, ranges[i].length, label)
+                                  XCTAssertEqual(glyphs(line), glyphs(reference[i]), label)
+                                  XCTAssertEqual(row.width, widths[i], accuracy: 0.000001, label)
+                                  let free = extent - widths[i]
+                                  let expectedX = natural ? (i == 0 ? free : 0) : free / 2
+                                  XCTAssertEqual(row.x, expectedX, accuracy: 0.000001, label)
+                              }
+                              cases += 1
+                          }
+                      }
+                  }
+                  XCTAssertEqual(cases, 8)
+                  print("Verified \(cases) native resume and bidi geometry combinations")
+              }
+          }
+          END_INPUT
+          shasum -a 256 NativePlacementAcceptanceTests.swift
+          cat > verify.py <<'END_INPUT'
+          from collections import Counter
+          import json
+          import math
+          from pathlib import Path
+          import re
+          import struct
+          import sys
+
+          def require(condition, detail):
+              if not condition:
+                  raise SystemExit(detail)
+
+          def suite(name, counts, required):
+              text = Path(name + ".log").read_text()
+              events = re.findall(r"^Test Case '-\[([\w.]+) (\w+)\]' (passed|failed|skipped) ", text, re.M)
+              started = re.findall(r"^Test Case '-\[([\w.]+) (\w+)\]' started\.", text, re.M)
+              actual = Counter(cls for cls, _, _ in events)
+              print(name, dict(actual), flush=True)
+              require(actual == counts, f"Suite count mismatch. Expected {counts}, got {actual}")
+              require(len(set(started)) == len(started) and started == [(c, t) for c, t, _ in events],
+                      "Duplicate, incomplete or unexpected XCTest cases")
+              for cls, method, result in events:
+                  require(result == "passed", f"{cls}.{method} {result}")
+              for case in required:
+                  require(case in started, f"Missing {case}")
+              n = sum(counts.values())
+              require("Test Suite 'Selected tests' passed" in text and
+                      re.search(rf"Executed {n} tests?, with 0 failures \(0 unexpected\)", text),
+                      f"Missing clean XCTest summary for {n} tests")
+              print(f"{n} distinct XCTest passes, zero skips or failures")
+
+          def number(bits):
+              value = struct.unpack(">d", int(bits, 16).to_bytes(8, "big"))[0]
+              require(math.isfinite(value), f"Invalid geometry {bits}")
+              return value
+
+          def recording():
+              groups = {"reflow": 7, "kept-widths": 9, "left": 7, "right": 7, "rtl": 7,
+                        "fixed": 7, "grown": 4, "grown-fixed": 3, "quotes": 3, "narrow": 4, "empty": 1}
+              groups.update({f"cut-{i}": 3 for i in range(5)})
+              data = [json.loads(line) for line in Path("candidate.jsonl").read_text(encoding="utf-8").splitlines()]
+              require(len(data) == 74 and [(r["case"], r["step"]) for r in data] ==
+                      [(case, i) for case, n in groups.items() for i in range(n)], "Wrong 74-case recording sequence")
+              rows = kept = glyphs = rtl = 0
+              for r in data:
+                  case, step, lines = r["case"], r["step"], r["rows"]
+                  tag = f"{case} step {step}"
+                  width, height = map(number, r["size"])
+                  require(lines and width >= 0 and height > 0, tag + " missing geometry")
+                  if r["fixed"] != "none":
+                      require(height == len(lines) * number(r["fixed"]), tag + " fixed height")
+                  if case in ("grown", "grown-fixed") and step:
+                      require(lines[0]["kept"] and not lines[-1]["kept"], tag + " missing retained prefix or new tail")
+                  if case == "rtl":
+                      require(lines[0]["rtl"] and number(lines[0]["origin"][0]) > 0, tag + " natural RTL placement")
+                  if case == "quotes":
+                      require(r["quotes"] and r["emojis"] and r["spoilers"] and r["links"] and
+                              r["linkHits"] == ["https://example.org"], tag + " missing rich readers")
+                  if case in ("cut-0", "cut-1", "cut-2", "cut-4"):
+                      require(r["truncated"] and len(lines) == 2, tag + " missing line limit")
+                      token = any(run["token"] for run in lines[-1]["runs"])
+                      require(token == (case != "cut-4"), tag + " clip/token mismatch")
+                  if case in ("reflow", "left", "right", "rtl", "fixed"):
+                      if step == 0:
+                          initial = r
+                      if step == 6:
+                          def geometry(record):
+                              return (record["size"], [{k: v for k, v in row.items() if k != "kept"} for row in record["rows"]])
+                          require(r["width"] == initial["width"] and geometry(r) == geometry(initial), tag + " width round trip")
+                  for line in lines:
+                      x, y = map(number, line["origin"])
+                      require(len(line["hit"]) == 5 and len(line["range"]) == 2, tag + " incomplete line readers")
+                      n = len(line["glyphs"])
+                      require(len(line["positions"]) == len(line["indices"]) == n, tag + " incomplete CoreText run")
+                      rows += 1
+                      glyphs += n
+                      kept += int(line["kept"])
+                      rtl += int(line["rtl"])
+              require(glyphs and kept and rtl, "Missing glyph, reuse or bidi coverage")
+              print(f"74 records in 16 groups, {rows} rows, {5 * rows} hits, {glyphs} glyphs, {kept} kept, {rtl} RTL")
+
+          if sys.argv[1] == "shared":
+              suite("shared", {
+                  "LoomTests.TextFlowTests": 16,
+                  "LoomUIPortableTests.CoreTextBackendSharedTests": 7,
+                  "LoomUIPortableTests.TextLineGeometryTests": 13,
+                  "LoomUITests.CoreTextBackendTests": 24,
+                  "LoomUITests.CoreTextBackendQuotesTests": 2,
+                  "LoomUITests.PreparedTextSharingTests": 10,
+                  "LoomUITests.SharedTypesetterTests": 15,
+                  "LoomUITests.CaretOffsetTests": 10,
+                  "LoomUITests.LabelLayoutOptionsTests": 8,
+                  "LoomUITests.TextBoxHeightTests": 2,
+                  "LoomUITests.NarrowTextTests": 1,
+                  "LoomTests.LoomShownTextSelectionTests": 1,
+              }, [
+                  ("LoomTests.TextFlowTests", "testFlowWrapsIndentsAndStopsAtTheLimit"),
+                  ("LoomTests.TextFlowTests", "testAnIndentFromTheRightMirrorsTheLines"),
+                  ("LoomTests.TextFlowTests", "testReusedLineKeepsItsDirectionWhenWrappingResumes"),
+                  ("LoomTests.TextFlowTests", "testPortableLinesMatchCoreText"),
+                  ("LoomUITests.CoreTextBackendTests", "testReadersOfAStreamedTextSeeTheSamePlacesAsInAFreshLayout"),
+                  ("LoomUITests.CoreTextBackendTests", "testStreamedTailKeepsEveryLineOfAFreshLayout"),
+                  ("LoomUITests.SharedTypesetterTests", "testEveryGrowthOfSeveralParagraphsMatchesAFullLayout"),
+              ])
+          elif sys.argv[1] == "record":
+              suite("record", {"LoomUITests.PlacementRecordingTests": 1},
+                    [("LoomUITests.PlacementRecordingTests", "testRecordedPlacement")])
+              recording()
+          elif sys.argv[1] == "oracle":
+              cls = "LoomTests.NativePlacementAcceptanceTests"
+              suite("oracle", {cls: 2}, [(cls, "testLastVisibleHardBreakUsesThePrefixAndMark"),
+                                        (cls, "testResumedNativeRowsMatchIndependentCoreTextRangesAndGrid")])
+          else:
+              raise SystemExit("Unknown suite")
+          END_INPUT
+          shasum -a 256 verify.py
+      - name: Check all 480 native hard breaks and attribute dictionaries
+        if: ${{ !cancelled() && steps.host.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd acceptance
+          bash check/native-break.sh 2>&1 | tee hard-break.log
+          test "$(grep -Fxc '480 equal CoreFoundation strings and attribute dictionaries' hard-break.log)" -eq 1
+      - name: Build the native bridge once
+        id: build
+        if: ${{ !cancelled() && steps.host.outcome == 'success' }}
+        working-directory: candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          unset LOOM_PORTABLE
+          bash Scripts/build-rust.sh 2>&1 | tee "$GITHUB_WORKSPACE/acceptance/rust.log"
+      - name: Run 109 tests across twelve complete placement and reader suites
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        working-directory: candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          unset LOOM_PORTABLE LOOM_PLACEMENT_OUT LOOM_PLACEMENT_BASE
+          out="$GITHUB_WORKSPACE/acceptance"
+          swift test -j 8 --no-parallel -Xswiftc -target -Xswiftc x86_64-apple-macosx14.0 --filter "$SUITES" 2>&1 | tee "$out/shared.log"
+          cd "$out"
+          python3 verify.py shared | tee shared-counts.txt
+      - name: Record 74 candidate layouts and check geometry and readers
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        working-directory: candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          unset LOOM_PORTABLE LOOM_PLACEMENT_BASE
+          out="$GITHUB_WORKSPACE/acceptance"
+          export LOOM_PLACEMENT_OUT="$out/candidate.jsonl"
+          test ! -e "$LOOM_PLACEMENT_OUT"
+          fixture="$PWD/Tests/LoomUITests/PlacementRecordingTests.swift"
+          test ! -e "$fixture"
+          cp "$out/PlacementRecordingTests.swift" "$fixture"
+          trap 'rm -f "$fixture"' EXIT
+          swift test -j 8 --no-parallel -Xswiftc -target -Xswiftc x86_64-apple-macosx14.0 --filter PlacementRecordingTests 2>&1 | tee "$out/record.log"
+          cd "$out"
+          test "$(wc -l < candidate.jsonl)" -eq 74
+          shasum -a 256 candidate.jsonl | tee recording.sha256
+          python3 verify.py record | tee record-counts.txt
+      - name: Test ten actual hard-break layouts and eight CoreText resume cases
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        working-directory: candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          unset LOOM_PORTABLE LOOM_PLACEMENT_OUT LOOM_PLACEMENT_BASE
+          out="$GITHUB_WORKSPACE/acceptance"
+          fixture="$PWD/Tests/LoomTests/NativePlacementAcceptanceTests.swift"
+          test ! -e "$fixture"
+          cp "$out/NativePlacementAcceptanceTests.swift" "$fixture"
+          trap 'rm -f "$fixture"' EXIT
+          swift test -j 8 --no-parallel -Xswiftc -target -Xswiftc x86_64-apple-macosx14.0 --filter NativePlacementAcceptanceTests 2>&1 | tee "$out/oracle.log"
+          cd "$out"
+          python3 verify.py oracle | tee oracle-counts.txt
+      - name: Verify the tested revision and removal of temporary inputs
+        if: ${{ !cancelled() && steps.host.outcome == 'success' }}
+        working-directory: candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          git diff --exit-code HEAD -- Sources Tests rust
+          test ! -e Tests/LoomUITests/PlacementRecordingTests.swift
+          test ! -e Tests/LoomTests/NativePlacementAcceptanceTests.swift
+      - name: Preserve logs, counts, exact inputs and native recording on any result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mac-placement-acceptance-intel
+          path: acceptance/
+          if-no-files-found: error
+          retention-days: 10
