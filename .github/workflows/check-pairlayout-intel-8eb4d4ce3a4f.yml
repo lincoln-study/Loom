@@ -1,0 +1,67 @@
+name: Desktop attachment and picture coverage on Intel Mac
+on:
+  push:
+    branches: ['check-pairlayout-*']
+permissions:
+  contents: read
+jobs:
+  mac-desktop:
+    if: github.repository == 'lincoln-study/Loom' && github.event.repository.fork == true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - side: parent
+            rev: '02a1967b076df8cb2cafe03bf9f6576e5f17149a'
+          - side: change
+            rev: '8eb4d4ce3a4f12d67419b66c0abccf85276e687c'
+    runs-on: macos-26-intel
+    timeout-minutes: 55
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      LOOM_REV: ${{ matrix.rev }}
+      LOOM_PORTABLE: '1'
+      MACOSX_DEPLOYMENT_TARGET: '14.0'
+      TZ: UTC
+      SWIFT_DETERMINISTIC_HASHING: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.LOOM_REV }}
+          persist-credentials: false
+      - name: Build the matching portable desktop host on Mac
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(git rev-parse HEAD)" = "$LOOM_REV"
+          test "$(uname -m)" = x86_64
+          swift --version
+          cargo rustc --manifest-path Devkit/gpui/Cargo.toml --target-dir "$RUNNER_TEMP/native" --locked --lib --crate-type cdylib --features capture,loom-bridge/language-server -j 4
+          nm -gU "$RUNNER_TEMP/native/debug/libloom_gpui.dylib" | grep ' _loom_text_' > "$RUNNER_TEMP/layout-symbols.txt"
+          cat "$RUNNER_TEMP/layout-symbols.txt"
+      - name: Desktop tests at the same revision
+        shell: bash
+        run: |
+          set -euo pipefail
+          export LOOM_HOST_LIBRARY="$RUNNER_TEMP/native/debug"
+          export DYLD_LIBRARY_PATH="$LOOM_HOST_LIBRARY"
+          focus='SpanStyleTests|DocumentPictureTests|TypesetterTests'
+          swift test --package-path Devkit/desktop -j 4 -Xswiftc -gnone -Xswiftc -target -Xswiftc "$(uname -m)-apple-macosx14.0" --filter "$focus" 2>&1 | tee "$RUNNER_TEMP/layout-desktop.txt"
+          grep -Eq 'testAPictureKeepsItsOwnSizeAndAnEmojiFillsItsPlace.*passed' "$RUNNER_TEMP/layout-desktop.txt"
+          grep -Eq 'testStandaloneTextPictureUsesTheWholeRow.*passed' "$RUNNER_TEMP/layout-desktop.txt"
+          grep -Eq "Test Suite 'TypesetterTests' passed" "$RUNNER_TEMP/layout-desktop.txt"
+      - name: Check cut ink at the attachment in the new Rust test
+        if: matrix.side == 'change' && !cancelled()
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --manifest-path Devkit/gpui/Cargo.toml --target-dir "$RUNNER_TEMP/native" --locked --lib --features capture,loom-bridge/language-server -j 4 the_cut_uses_the_ink_at_its_utf16_position_even_on_an_attachment -- --test-threads=1 2>&1 | tee "$RUNNER_TEMP/layout-ink.txt"
+          grep -Fq "1 passed; 0 failed" "$RUNNER_TEMP/layout-ink.txt"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: layout-attachments-${{ matrix.side }}
+          path: ${{ runner.temp }}/layout-*.txt
+          retention-days: 5
