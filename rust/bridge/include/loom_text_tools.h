@@ -32,11 +32,10 @@ typedef struct {
     intptr_t alike;
     bool attached, token;
 } LoomLabelLook;
-typedef struct { uint64_t id; size_t seam; } LoomLabelText;
-LoomLabelText loom_label_open(uint64_t earlier, intptr_t offset, size_t same, size_t first, const uint16_t *_Nullable units, size_t length,
-                              const LoomLabelLetter *_Nullable letters, size_t count, const LoomLabelSpan *_Nullable spans, size_t spanCount,
-                              const LoomLabelLook *_Nullable looks, size_t lookCount, const intptr_t *_Nullable breaks, size_t total,
-                              const LoomBreakScalar *_Nullable fallback, size_t scalars, const LoomBidiPart *_Nullable parts, size_t readings);
+LoomBridgeAnswer loom_label_open(const uint16_t *_Nullable units, size_t length,
+                                 const LoomLabelLetter *_Nullable letters, size_t count, const LoomLabelSpan *_Nullable spans, size_t spanCount,
+                                 const LoomLabelLook *_Nullable looks, size_t lookCount, const intptr_t *_Nullable breaks, size_t total,
+                                 const LoomBreakScalar *_Nullable fallback, size_t scalars, const LoomBidiPart *_Nullable parts, size_t readings);
 LoomBridgeAnswer loom_text_question(uint64_t options, const uint8_t *_Nonnull data, size_t count);
 
 typedef struct {
@@ -110,24 +109,18 @@ CFArrayRef _Nullable loom_label_stacked(CFAttributedStringRef _Nonnull text, CFT
                                         LoomStacked *_Nonnull found) CF_RETURNS_RETAINED;
 #endif
 #endif
-typedef struct { double primary, secondary; } LoomLabelCaret;
-typedef struct { double min, max; bool found; } LoomLabelExtent;
-typedef struct { LoomLabelCaret from, to; LoomLabelExtent extent; } LoomLabelSpot;
-typedef struct { intptr_t location, length; bool ink; } LoomLabelWant;
-typedef struct { size_t line, want; LoomLabelSpot spot; } LoomWantedSpot;
 typedef struct {
     double width, turnedWidth, height, boxWidth;
-    size_t lines, glyphs, runs, boxes, spots;
+    size_t lines, glyphs, runs, boxes;
     intptr_t wantedStart, wantedLength, markAt;
     bool laid, truncated, wantsMark, markStyled, isShort, hasSource;
     LoomClusterWidths keeps;
 } LoomLabelLay;
 LoomLabelLay loom_label_lay(uint64_t text, LoomLabelAsk ask, LoomLabelMark mark, const LoomBlockOptions *_Nullable options, size_t described,
-                            const LoomLayoutBlock *_Nullable blocks, size_t total, const LoomLabelWant *_Nullable wants, size_t wantCount,
+                            const LoomLayoutBlock *_Nullable blocks, size_t total,
                             intptr_t wantedStart, intptr_t wantedLength, const LoomLabelLetter *_Nullable letters, size_t count,
                             LoomLabelRow *_Nullable rows, size_t rowRoom, LoomPlacedGlyph *_Nullable placed, size_t places,
-                            LoomLabelRun *_Nullable runs, size_t runRoom, LoomBlockBackdrop *_Nullable boxes, size_t boxRoom,
-                            LoomWantedSpot *_Nullable spots, size_t spotRoom);
+                            LoomLabelRun *_Nullable runs, size_t runRoom, LoomBlockBackdrop *_Nullable boxes, size_t boxRoom);
 
 #define LOOM_TEXT_SAVE 1u
 #define LOOM_TEXT_CONFIGURE 2u
