@@ -91,9 +91,8 @@ extension WebPane {
     private var opener: Screen? { Desktop.windows[windowID]?.stage.map { $0.embeddedScreens.first ?? $0.screen } }
 
     func offer(_ options: [HostWebOption], over area: CGRect?, chosen: @escaping (Int?) -> Void) {
-        let commands = ["cut": LoomEditCommand.cut, "copy": .copy, "paste": .paste, "selectAll": .selectAll, "copyLink": .copyLink]
         let rows = options.map { option in
-            DocumentMenu.Row(title: option.command.flatMap { commands[$0]?.title { opener?.localized($0) } } ?? option.title, isEnabled: option.isEnabled, isHeader: option.isHeader, isChecked: option.isChecked)
+            DocumentMenu.Row(title: option.key.map { LoomAppText($0, option.title).text { opener?.localized($0) } } ?? option.title, isEnabled: option.isEnabled, isHeader: option.isHeader, isChecked: option.isChecked)
         }
         list = window.flatMap { window in
             let area = area.map { convert($0, to: nil) } ?? CGRect(origin: window.mouseLocationOutsideOfEventStream, size: .zero)
