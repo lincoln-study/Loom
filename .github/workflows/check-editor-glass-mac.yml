@@ -1,0 +1,60 @@
+name: Mac live editor module and glass installation time
+on:
+  push:
+    branches: ['check-editor-glass-mac']
+permissions:
+  contents: read
+jobs:
+  mac:
+    if: github.repository == 'lincoln-study/Loom' && github.event.repository.fork == true
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      LOOM_REV: '93692941477078e30cbf2a5bd221d8630f5ae513'
+      APP_REV: '89e15d714379b4d76142c7993bdefea4ae397f3b'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.LOOM_REV }}
+          persist-credentials: false
+      - name: Check the real installation key on the animation and on its layer copy
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(git rev-parse HEAD)" = "$LOOM_REV"
+          sw_vers
+          swift --version
+          curl -fsSL "https://raw.githubusercontent.com/TelegramMessenger/telegram-macos/$APP_REV/packages/LoomTelegram/Tests/LoomTelegramUITests/GlassGroupTests.swift" -o "$RUNNER_TEMP/GlassGroupTests.swift"
+          test "$(git hash-object "$RUNNER_TEMP/GlassGroupTests.swift")" = 6581a1fde77830b2b5a0478431672e96729de4a6
+          python3 - <<'PY'
+          from pathlib import Path
+          import os
+          temp=Path(os.environ["RUNNER_TEMP"])
+          test=(temp/"GlassGroupTests.swift").read_text().splitlines()
+          policy=Path("Sources/LoomUI/Portable/GlassInteractionPolicy.swift").read_text().splitlines()
+          motion=Path("Sources/LoomUI/Mac/GlassInteractionCA.swift").read_text().splitlines()
+          assert "installationKey" in policy[5] and "installationTime" in motion[17]
+          assert "a.setValue(sc.now" in test[578] and "for (ls, aspd)" in test[573]
+          code=["import AppKit","import QuartzCore",*policy[4:6],"}",motion[3],*motion[17:20],"}",
+                "struct Clock { var now: CFTimeInterval = 100 }","var checked = 0",test[573],
+                "    let sl = CALayer(), sc = Clock()", "    sl.speed = ls", *test[577:579],
+                "    precondition(LoomGlassPlacementMotion.installationTime(of: a) == sc.now)",
+                '    let copy = sl.animation(forKey: "testBounds")!',
+                "    precondition(LoomGlassPlacementMotion.installationTime(of: copy) == sc.now)",
+                "    checked += 1","}","precondition(checked == 4)",'print("Installation times verified", checked)']
+          (temp/"Timing.swift").write_text("\n".join(code)+"\n")
+          PY
+          swift "$RUNNER_TEMP/Timing.swift"
+      - name: Compile the real Mac target with TextKit and the live editor changes
+        if: always() && !cancelled()
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$LOOM_REV"
+          export LOOM_RUST_LIBRARY="$PWD/rust/target/debug"
+          cargo build --manifest-path rust/Cargo.toml --locked -p loom-bridge --features language-server -j 4
+          bash Scripts/build-rust.sh --check
+          swift build --target LoomUI -c debug -j 4 -Xswiftc -gnone
