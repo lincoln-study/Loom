@@ -1,0 +1,154 @@
+name: maclayout styled text pair (arm64)
+on:
+  push:
+    branches: ['check-styled-text-arm64-*']
+permissions:
+  contents: read
+jobs:
+  mac:
+    if: github.repository == 'lincoln-study/Loom' && github.event.repository.fork == true
+    runs-on: macos-26
+    timeout-minutes: 100
+    env:
+      ORIGINAL: '58d1b433453714472a1d4e2266f307c7c03eb904'
+      CANDIDATE: 'dd959ffe6dd89bf715a6e3466bf24b2a335158f9'
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - name: Check host and prepare the identical command for both revisions
+        id: host
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir evidence
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(uname -m)" = arm64
+          {
+            echo "$GITHUB_REPOSITORY $GITHUB_REF $GITHUB_SHA $GITHUB_RUN_ID $GITHUB_RUN_ATTEMPT"
+            uname -m
+            sw_vers
+            xcodebuild -version
+            swift --version
+            rustc -vV
+          } | tee evidence/host.txt
+          cat > evidence/run-side.sh <<'SIDE'
+          set -euo pipefail
+          side="$1"
+          expected="$2"
+          out="$GITHUB_WORKSPACE/evidence"
+          trap 'echo "$?" > "$out/$side.exit"' EXIT
+          cd "$GITHUB_WORKSPACE/$side"
+          test "$(uname -m)" = arm64
+          git rev-parse HEAD | tee "$out/$side.sha"
+          test "$(cat "$out/$side.sha")" = "$expected"
+          testfile=Tests/LoomUITests/StyledTextMeasureTests.swift
+          echo "e3fc0a14c9f955ebc5c4630f10c6bf6dd14b16ad24bb6044121ac6101d836fd9  $testfile" | shasum -a 256 -c -
+          cp "$testfile" "$out/$side.swift"
+          unset LOOM_PORTABLE CARGO_TARGET_DIR
+          export LOOM_RUST_LIBRARY="$PWD/rust/target/debug"
+          cargo build --manifest-path rust/Cargo.toml --locked -p loom-bridge --features language-server -j 4 2>&1 | tee "$out/$side-rust.log"
+          bash Scripts/build-rust.sh --check 2>&1 | tee "$out/$side-bridge.log"
+          export DYLD_LIBRARY_PATH="$LOOM_RUST_LIBRARY"
+          swift test -c debug -j 4 -Xswiftc -gnone --filter StyledTextMeasureTests 2>&1 | tee "$out/$side.log"
+          SIDE
+      - name: Check out the exact parent
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.ORIGINAL }}
+          path: original
+          persist-credentials: false
+      - name: Check out the exact candidate
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CANDIDATE }}
+          path: candidate
+          persist-credentials: false
+      - name: Confirm both trees before building
+        id: pair
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C original rev-parse HEAD)" = "$ORIGINAL"
+          test "$(git -C candidate rev-parse HEAD)" = "$CANDIDATE"
+          cmp original/Tests/LoomUITests/StyledTextMeasureTests.swift candidate/Tests/LoomUITests/StyledTextMeasureTests.swift
+      - name: Run all StyledTextMeasureTests on the parent
+        shell: bash
+        run: bash evidence/run-side.sh original "$ORIGINAL"
+      - name: Run all StyledTextMeasureTests on the candidate
+        if: ${{ !cancelled() && steps.pair.outcome == 'success' }}
+        shell: bash
+        run: bash evidence/run-side.sh candidate "$CANDIDATE"
+      - name: Compare all named outcomes and assertion messages even when red
+        if: ${{ !cancelled() && steps.pair.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd evidence
+          python3 -u - <<'PYTHON' | tee comparison.txt
+          import difflib
+          import os
+          import re
+          from collections import Counter
+          from pathlib import Path
+
+          theme = "testStyleMeasuresWithTheRendererFontAndFollowsThemeChanges"
+          methods = [
+              theme,
+              "testStyleWeightVariantAndUnregisteredStyleMatchTheRenderer",
+              "testMarkdownMeasuresTheParsedTextWithBoldInTheMarkdownWeight",
+              "testMiddleTruncationKeepsBothEndsOfTheLastLine",
+          ]
+          prefix = "-[LoomUITests.StyledTextMeasureTests "
+          expected = Counter(prefix + m + "]" for m in methods)
+          issues = []
+          results = {}
+          messages = {}
+          for side in ("original", "candidate"):
+              sha = Path(side + ".sha").read_text().strip()
+              status = Path(side + ".exit").read_text().strip()
+              print(side, sha, "command exit", status)
+              if sha != os.environ[side.upper()] or status != "0":
+                  issues.append(side + " revision or command failed")
+              log = Path(side + ".log").read_text()
+              starts = re.findall(r"^Test Case '([^']+)' started\.", log, re.M)
+              ends = re.findall(r"^Test Case '([^']+)' (passed|failed|skipped) ", log, re.M)
+              if Counter(starts) != expected or Counter(k for k, _ in ends) != expected:
+                  issues.append(side + " missing, duplicate or unexpected tests")
+              results[side] = dict(ends)
+              print("Outcomes", dict(Counter(v for _, v in ends)))
+              summaries = re.findall(r"^Test Suite 'Selected tests' (?:passed|failed) at [^\n]+\n\s*(Executed [^\n]+)", log, re.M)
+              print("XCTest summary", summaries)
+              if len(summaries) != 1 or not summaries[0].startswith("Executed 4 tests, with 0 failures (0 unexpected)"):
+                  issues.append(side + " missing clean four-test summary")
+              root = str(Path(os.environ["GITHUB_WORKSPACE"]) / side) + "/"
+              messages[side] = [line.replace(root, "") for line in log.splitlines() if ": error: " in line]
+              for line in messages[side]:
+                  print(side, line)
+              if messages[side] or any(outcome != "passed" for _, outcome in ends):
+                  issues.append(side + " failures or skips")
+          print("Parent -> candidate")
+          for method in methods:
+              key = prefix + method + "]"
+              print(method, results["original"].get(key, "missing"), "->", results["candidate"].get(key, "missing"))
+          print("Same ordered diagnostics after removing only checkout paths:", messages["original"] == messages["candidate"])
+          for line in difflib.unified_diff(messages["original"], messages["candidate"], "original", "candidate", lineterm=""):
+              print(line)
+          if issues:
+              raise SystemExit(", ".join(issues))
+          PYTHON
+      - name: Verify unchanged source trees
+        if: ${{ !cancelled() && steps.pair.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for side in original candidate; do
+            git -C "$side" diff --exit-code HEAD -- Sources Tests rust
+          done
+      - name: Preserve the paired evidence on every result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: maclayout-styled-text-arm64
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 10
