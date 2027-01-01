@@ -1,0 +1,256 @@
+name: Windows standalone host on Etc/UTC
+on:
+  push:
+    branches: ['check-hosted-zone-fixed']
+permissions:
+  contents: read
+jobs:
+  hosted:
+    if: github.repository == 'lincoln-study/Loom' && github.event.repository.fork == true
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      LOOM_REV: '4766d91aef31829b823b98d1193d0d83a3694b6d'
+      LOOM_PORTABLE: '1'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_JOBS: '4'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: null00x/Loom
+          ref: ${{ env.LOOM_REV }}
+          persist-credentials: false
+      - name: Verify the tested commit and allocate temporary output
+        id: source
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Write-Host "Runner $env:RUNNER_ENVIRONMENT / $env:RUNNER_OS / $env:RUNNER_ARCH / $env:ImageOS / $env:ImageVersion"
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') { throw 'Disposable Windows runner required' }
+          if ($env:LOOM_REV -cnotmatch '^[a-f0-9]{40}$' -or (git rev-parse HEAD) -cne $env:LOOM_REV) { throw 'Wrong source revision' }
+          Write-Host "Verified null00x/Loom HEAD $(git rev-parse HEAD)"
+          $dir = Join-Path $env:RUNNER_TEMP ("loom-" + [guid]::NewGuid().ToString('N').Substring(0,12))
+          $null = New-Item -ItemType Directory -Path $dir
+          $acl = Get-Acl -LiteralPath $dir
+          $acl.SetAccessRuleProtection($true, $false)
+          $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+          $acl.SetAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new(
+            $user, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'))
+          Set-Acl -LiteralPath $dir -AclObject $acl
+          $null = New-Item -ItemType Directory -Path "$dir\evidence"
+          "MATRIX_WORK=$dir" >> $env:GITHUB_ENV
+          "LOOM_HOST_LIBRARY=$dir\native\debug" >> $env:GITHUB_ENV
+          "LOOM_RUST_LIBRARY=$dir\native\debug" >> $env:GITHUB_ENV
+          "Loom $env:LOOM_REV", "Runner $env:RUNNER_ENVIRONMENT / $env:RUNNER_OS / $env:RUNNER_ARCH / $env:ImageOS / $env:ImageVersion" | Set-Content "$dir\evidence\source.txt"
+          Get-FileHash Devkit/gpui/src/desktop/time_zone.rs, Devkit/desktop/Tests/ime/hosted/main.swift |
+            ForEach-Object { "$($_.Hash) $([IO.Path]::GetFileName($_.Path))" } >> "$dir\evidence\source.txt"
+      - uses: compnerd/gha-setup-swift@main
+        with:
+          swift-version: swift-6.2.3-release
+          swift-build: 6.2.3-RELEASE
+      - name: Build GPUI with the matching Rust bridge
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          swift --version
+          rustc --version
+          python --version
+          cargo rustc --manifest-path Devkit/gpui/Cargo.toml --target-dir "$env:MATRIX_WORK\native" --locked --lib --crate-type cdylib --features capture,loom-bridge/language-server
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item "$env:LOOM_HOST_LIBRARY\loom_gpui.dll.lib" "$env:LOOM_HOST_LIBRARY\loom_gpui.lib"
+      - name: Build HostedEditorInput with its embedded Windows manifest
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $argsForBuild = @('--package-path', 'Devkit/desktop', '--scratch-path', "$env:MATRIX_WORK\swift")
+          swift build @argsForBuild --product HostedEditorInput -j 4
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $bin = swift build @argsForBuild --show-bin-path
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exe = Join-Path $bin 'HostedEditorInput.exe'
+          Copy-Item "$env:LOOM_HOST_LIBRARY\loom_gpui.dll" $bin
+          Get-FileHash $exe, "$bin\loom_gpui.dll" |
+            ForEach-Object { "$($_.Hash) $([IO.Path]::GetFileName($_.Path))" } >> "$env:MATRIX_WORK\evidence\source.txt"
+          "HOSTED_EXE=$exe" >> $env:GITHUB_ENV
+          Get-Content "$env:MATRIX_WORK\evidence\source.txt"
+      - name: Verify the native Windows zone and require ready, reply and clean exit
+        timeout-minutes: 3
+        shell: python
+        run: |
+          import ctypes as C
+          from ctypes import wintypes as W
+          import json, os, queue, subprocess, threading, time
+          from pathlib import Path
+
+          evidence = Path(os.environ["MATRIX_WORK"]) / "evidence"
+          exe = Path(os.environ["HOSTED_EXE"]).resolve(strict=True)
+          def record(**fields):
+              line = json.dumps(fields, sort_keys=True)
+              print(line, flush=True)
+              with (evidence / "startup.jsonl").open("a", encoding="utf-8") as log:
+                  print(line, file=log)
+
+          if "TZ" in os.environ:
+              raise RuntimeError("TZ must be absent, including an empty override")
+          class Zone(C.Structure):
+              _fields_ = [
+                  ("Bias", W.LONG), ("StandardName", W.WCHAR * 32),
+                  ("StandardDate", W.WORD * 8), ("StandardBias", W.LONG),
+                  ("DaylightName", W.WCHAR * 32), ("DaylightDate", W.WORD * 8),
+                  ("DaylightBias", W.LONG), ("TimeZoneKeyName", W.WCHAR * 128),
+                  ("DynamicDaylightTimeDisabled", C.c_ubyte)]
+          get_zone = C.WinDLL("kernel32", use_last_error=True).GetDynamicTimeZoneInformation
+          get_zone.argtypes = [C.POINTER(Zone)]
+          get_zone.restype = W.DWORD
+          zone = Zone()
+          season = get_zone(C.byref(zone))
+          if season not in (0, 1, 2):
+              raise C.WinError(C.get_last_error())
+          minutes = -(zone.Bias + (0, zone.StandardBias, zone.DaylightBias)[season])
+          key = zone.TimeZoneKeyName
+          record(api="GetDynamicTimeZoneInformation", TZ="absent", windows_id=key,
+                 season=season, bias=zone.Bias, standard_bias=zone.StandardBias,
+                 daylight_bias=zone.DaylightBias, offset_minutes=minutes,
+                 dynamic_daylight_disabled=bool(zone.DynamicDaylightTimeDisabled))
+          icu = C.CDLL(str(Path(os.environ["SystemRoot"]) / "System32" / "icu.dll"))
+          convert = icu.ucal_getTimeZoneIDForWindowsID
+          convert.argtypes = [W.LPCWSTR, C.c_int32, C.c_char_p, W.LPWSTR, C.c_int32, C.POINTER(C.c_int32)]
+          convert.restype = C.c_int32
+          result, status = C.create_unicode_buffer(128), C.c_int32(0)
+          count = convert(key, len(key), None, result, len(result), C.byref(status))
+          record(api="ucal_getTimeZoneIDForWindowsID", windows_id=key, region=None,
+                 iana=result.value, length=count, icu_status=status.value)
+          if not key or status.value != 0 or count != len("Etc/UTC") or result.value != "Etc/UTC" or minutes != 0:
+              raise RuntimeError("This runner does not establish a native Etc/UTC clock")
+
+          user = C.WinDLL("user32", use_last_error=True)
+          callback = C.WINFUNCTYPE(W.BOOL, W.HWND, W.LPARAM)
+          user.EnumWindows.argtypes = [callback, W.LPARAM]
+          user.GetWindowThreadProcessId.argtypes = [W.HWND, C.POINTER(W.DWORD)]
+          user.IsWindowVisible.argtypes = [W.HWND]
+          user.GetWindowTextW.argtypes = [W.HWND, W.LPWSTR, C.c_int]
+          user.PostMessageW.argtypes = [W.HWND, W.UINT, W.WPARAM, W.LPARAM]
+          def own_window(hwnd):
+              pid = W.DWORD()
+              user.GetWindowThreadProcessId(hwnd, C.byref(pid))
+              if pid.value != child.pid or not user.IsWindowVisible(hwnd):
+                  return False
+              title = C.create_unicode_buffer(128)
+              user.GetWindowTextW(hwnd, title, len(title))
+              return title.value == "Hosted editor"
+          def find_window():
+              found = []
+              @callback
+              def visit(hwnd, unused):
+                  if own_window(hwnd):
+                      found.append(hwnd)
+                      return False
+                  return True
+              user.EnumWindows(visit, 0)
+              return found[0] if found else None
+
+          lines = queue.Queue()
+          def read_stdout():
+              try:
+                  with (evidence / "stdout.log").open("wb") as stream:
+                      for line in child.stdout:
+                          stream.write(line)
+                          stream.flush()
+                          if line.startswith(b"hosted: "):
+                              print(line.decode("utf-8").rstrip(), flush=True)
+                              lines.put(json.loads(line[8:]))
+              except Exception as error:
+                  lines.put(error)
+              finally:
+                  lines.put(None)
+          def expect(event):
+              deadline = time.monotonic() + 30
+              while True:
+                  try:
+                      message = lines.get(timeout=max(0, deadline - time.monotonic()))
+                  except queue.Empty:
+                      raise TimeoutError("Missing hosted event " + event)
+                  if message is None:
+                      raise RuntimeError("EOF before " + event)
+                  if isinstance(message, Exception):
+                      raise message
+                  if message == {"editor": "first", "event": event}:
+                      record(received=message)
+                      return
+
+          env = {k:v for k,v in os.environ.items() if k not in ("HOSTED_TEXT", "HOSTED_SELECTION")}
+          if "TZ" in env:
+              raise RuntimeError("Unexpected TZ in child environment")
+          with (evidence / "stderr.log").open("wb") as errors:
+              child = subprocess.Popen([str(exe), "--size", "420x300", "--scale", "1"],
+                  cwd=exe.parent, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors)
+              reader = threading.Thread(target=read_stdout, daemon=True)
+              reader.start()
+              hwnd = None
+              try:
+                  record(pid=child.pid, executable=exe.name, TZ="absent")
+                  expect("ready")
+                  deadline = time.monotonic() + 30
+                  while child.poll() is None and time.monotonic() < deadline:
+                      hwnd = find_window()
+                      if hwnd:
+                          break
+                      time.sleep(0.1)
+                  if not hwnd or child.poll() is not None or not own_window(hwnd):
+                      raise RuntimeError("No visible Hosted editor window for this process")
+                  record(visible=True, pid=child.pid, stdin="replace")
+                  child.stdin.write(b"replace\n")
+                  child.stdin.flush()
+                  expect("replace")
+                  if child.poll() is not None or not own_window(hwnd):
+                      raise RuntimeError("Sample disappeared before close")
+                  if not user.PostMessageW(hwnd, 0x0010, 0, 0):
+                      raise C.WinError(C.get_last_error())
+                  record(sent="WM_CLOSE", pid=child.pid)
+                  child.stdin.close()
+                  child.wait(timeout=20)
+                  if child.returncode != 0:
+                      raise RuntimeError("Sample did not exit successfully")
+              finally:
+                  if child.poll() is None:
+                      record(failure="Still running after failure, cleaning up sample only")
+                      child.kill()
+                      child.wait(timeout=5)
+                  reader.join(timeout=5)
+                  record(exit_code=child.returncode, stdout_drained=not reader.is_alive())
+                  if reader.is_alive():
+                      raise RuntimeError("Sample stdout did not close")
+      - name: Run desktop::time_zone tests and verify the actual pass count
+        if: "!cancelled() && steps.source.outcome == 'success'"
+        timeout-minutes: 30
+        shell: python
+        run: |
+          import os, re, subprocess
+          from pathlib import Path
+          work = Path(os.environ["MATRIX_WORK"])
+          command = ["cargo", "test", "--manifest-path", "Devkit/gpui/Cargo.toml",
+                     "--target-dir", str(work / "native"), "--locked", "--lib",
+                     "--features", "capture,loom-bridge/language-server", "desktop::time_zone::",
+                     "--", "--test-threads=1", "--color", "never"]
+          print(subprocess.list2cmdline(command), flush=True)
+          run = subprocess.run(command, stdout=subprocess.PIPE)
+          (work / "evidence" / "time-zone-tests.log").write_bytes(run.stdout)
+          output = run.stdout.decode("utf-8", errors="replace")
+          print(output, flush=True)
+          run.check_returncode()
+          names = re.findall(r"^test (desktop::time_zone::tests::\w+) \.\.\. ok\r?$", output, re.M)
+          totals = re.findall(r"^test result: ok\. (\d+) passed; 0 failed; 0 ignored;", output, re.M)
+          if not names or totals != [str(len(names))] or len(names) != len(set(names)):
+              raise RuntimeError("Missing or inconsistent desktop::time_zone test results")
+          if "desktop::time_zone::tests::every_other_name_of_gmt_becomes_gmt" not in names:
+              raise RuntimeError("The Etc/UTC regression test did not pass")
+          print(f"Verified {len(names)} passing desktop::time_zone tests")
+      - name: Retain only source hashes, clock, host and test logs
+        if: always() && env.MATRIX_WORK != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: hosted-zone-${{ env.LOOM_REV }}-${{ github.run_attempt }}
+          path: ${{ env.MATRIX_WORK }}/evidence/
+          if-no-files-found: error
+          retention-days: 3
