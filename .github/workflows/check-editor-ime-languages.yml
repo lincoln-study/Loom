@@ -1,0 +1,31 @@
+name: Check input support on the Windows test image
+on:
+  push:
+    branches: ['check-editor-ime-languages']
+permissions: {}
+jobs:
+  input:
+    runs-on: windows-latest
+    timeout-minutes: 14
+    steps:
+      - name: Check Windows input profiles
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Write-Host "Interactive session $([Environment]::UserInteractive)"
+          $tags = 'ja-JP', 'zh-CN', 'ko-KR'
+          foreach ($tag in $tags) {
+            $name = "Language.Basic~~~$tag~0.0.1.0"
+            try {
+              $feature = Add-WindowsCapability -Online -Name $name -ErrorAction Stop
+              Write-Host "$tag restart needed $($feature.RestartNeeded)"
+              Get-WindowsCapability -Online -Name $name | Format-Table Name, State
+            } catch {
+              Write-Host "$tag unavailable $($_.Exception.Message)"
+            }
+          }
+          $languages = Get-WinUserLanguageList
+          foreach ($tag in $tags) { $languages.Add($tag) }
+          Set-WinUserLanguageList -LanguageList $languages -Force
+          Get-WinUserLanguageList | Format-Table LanguageTag, InputMethodTips
+          Get-WindowsCapability -Online -Name 'Language.Basic*' | Where-Object { $_.Name -match 'zh-CN|ja-JP|ko-KR' } | Format-Table Name, State
