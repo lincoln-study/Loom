@@ -1,0 +1,36 @@
+name: Check native text layout on macOS
+on:
+  push:
+    branches: ['check-maclayout-*']
+permissions:
+  contents: read
+jobs:
+  mac:
+    if: github.repository == 'lincoln-study/Loom' && github.event.repository.fork == true
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      LOOM_REV: 'dd959ffe6dd89bf715a6e3466bf24b2a335158f9'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.LOOM_REV }}
+          persist-credentials: false
+      - name: Check native Mac text, host registration and selection
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(git rev-parse HEAD)" = "$LOOM_REV"
+          unset LOOM_PORTABLE
+          swift --version
+          export LOOM_RUST_LIBRARY="$PWD/rust/target/debug"
+          cargo build --manifest-path rust/Cargo.toml --locked -p loom-bridge --features language-server -j 4
+          bash Scripts/build-rust.sh --check
+          export DYLD_LIBRARY_PATH="$LOOM_RUST_LIBRARY"
+          suites='ArabicLineTests|CoreTextBackendQuotesTests|EmbeddedHostTextTests|HostTextActionTests|HostTextRichTests|HostTextSpanTests|HostTextTests|NativeHostTextParityTests|SharedTypesetterTests|SpanTextMeasureTests|StyledTextMeasureTests|TextFlowTests|TextMeasureDocumentTests|TextLineGeometryTests|TypesetterRunTests|TextEditorTypesetterEditTests|LetterLineBreaksTests|TextActionAndQuoteRulesTests|HostTextPlanTests|HostTextRegistryTests|PortableTextMetricsTests|PortableTextParagraphTests'
+          swift test -c debug -j 4 -Xswiftc -gnone --filter "$suites" 2>&1 | tee "$RUNNER_TEMP/layout.log"
+          grep -Eq 'Executed [1-9][0-9]* tests?, with 0 failures' "$RUNNER_TEMP/layout.log"
+          git diff --exit-code HEAD -- Sources Tests rust
