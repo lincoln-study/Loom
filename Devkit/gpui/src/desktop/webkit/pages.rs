@@ -263,12 +263,20 @@ impl Page {
         sent
     }
 
+    fn clear_keys(&mut self, id: u32) {
+        if let Some(script) = self.keys.clear() {
+            self.push(id, "run", &format!("\"script\":{}", quoted(&script)));
+        }
+    }
+
     fn hide(&mut self, id: u32) -> bool {
+        self.clear_keys(id);
         self.held = None;
         self.place.take().is_some() && self.push(id, "hide", "")
     }
 
     fn end(&mut self, id: u32) {
+        self.clear_keys(id);
         self.ended = true;
         (self.field, self.fills_screen) = (None, false);
         self.composed.clear();
@@ -295,6 +303,7 @@ impl Page {
         let question = values.get("question").and_then(Json::whole);
         let mut event = event(name, id, values)?;
         match event.kind {
+            Kind::Started | Kind::Committed | Kind::Closed => self.clear_keys(id),
             Kind::Ended => self.end(id),
             Kind::Options if event.options.is_empty() => self.dismiss(id),
             Kind::Options => {
@@ -349,6 +358,7 @@ impl Page {
         match action {
             "answer" => self.answer(id, ticket, values),
             "load" | "reload" | "go" => {
+                self.clear_keys(id);
                 self.awaiting = true;
                 self.dismiss(id);
                 self.attempt += u64::from(action == "load");
@@ -552,18 +562,19 @@ pub fn loom_webkit_receive() {
     }
 }
 
-fn with_keys(options: &Parts) -> String {
-    let Some(message) = options.get("message") else { return options.without(&["scrolls"]) };
-    let script = quoted(&page_keys::script(&format!("window.webkit.messageHandlers[{}]", message.source())));
+fn with_keys(options: &Parts) -> (String, PageKeys) {
+    let Some(message) = options.get("message") else { return (options.without(&["scrolls"]), PageKeys::default()) };
+    let channel = format!("window.webkit.messageHandlers[{}]", message.source());
+    let script = quoted(&page_keys::script(&channel));
     let first = format!("{{\"source\":{script},\"end\":false,\"main\":false}}");
     let scripts = [vec![first], options.list("scripts").iter().map(Json::source).collect()].concat().join(",");
-    format!("{},\"scripts\":[{scripts}]", options.without(&["scrolls", "scripts"]))
+    (format!("{},\"scripts\":[{scripts}]", options.without(&["scrolls", "scripts"])), PageKeys::new(channel))
 }
 
 #[ffi_export]
 pub fn loom_webkit_open(options: char_p::Ref<'_>) -> u32 {
     let Some(options) = Parts::read(options.to_str()) else { return 0 };
-    let rest = with_keys(&options);
+    let (rest, keys) = with_keys(&options);
     let (last, ticket) = LAST.get();
     let id = last + 1;
     LAST.set((id, ticket));
@@ -587,7 +598,7 @@ pub fn loom_webkit_open(options: char_p::Ref<'_>) -> u32 {
         fills_screen: false,
         field: None,
         composed: String::new(),
-        keys: PageKeys::default(),
+        keys,
         visits: Visits::default(),
     };
     if !page.push(id, "open", &rest) {
@@ -659,9 +670,12 @@ pub fn loom_webkit_input(page: u32, input: LoomWebkitInput) -> bool {
 #[ffi_export]
 pub fn loom_webkit_focus(page: u32, focused: bool, step: i32) {
     if focused {
-        FOCUS.set(Some((panes::current(), page)));
+        if let Some((_, previous)) = FOCUS.replace(Some((panes::current(), page))) && previous != page {
+            with(previous, |state| state.clear_keys(previous));
+        }
     } else {
         unfocus(page);
+        with(page, |state| state.clear_keys(page));
         compose(page, String::new());
     }
     with(page, |state| {
@@ -1319,6 +1333,50 @@ pub mod tests {
         assert_eq!(kinds(&helper.hear(page, "message", left)), []);
         assert_eq!(kinds(&helper.hear(page, "message", ",\"body\":\"71\"")), [Kind::Message]);
         assert_eq!(kinds(&helper.hear(page, "message", ",\"body\":{\"a\":\"key left by the page 71\"}")), [Kind::Message]);
+    }
+
+    #[test]
+    fn page_keys_ignore_a_capture_in_transit_when_the_page_is_refocused() {
+        let mut helper = Helper::new();
+        let page = loom_webkit_open(c"{\"message\":\"find\"}".into());
+        let _ = helper.command();
+        loom_webkit_focus(page, true, 0);
+        assert!(strike(page, "g", "", DOWN | 2));
+        let _: [String; 2] = helper.commands();
+        loom_webkit_focus(page, false, 0);
+        let reset = helper.command();
+        let command = Parts::read(&reset).unwrap();
+        assert_eq!(command.text("do").as_deref(), Some("run"));
+        assert_eq!(command.text("script").as_deref(), Some("(window.webkit.messageHandlers[\"find\"]).postMessage('key left by the page reset 1')"));
+        loom_webkit_focus(page, true, 0);
+        assert!(strike(page, "g", "", DOWN | 2));
+        for message in ["down 71 0 f.1", "offer f.1", "reset 1", "down 71 0 f.2"] {
+            assert!(helper.hear(page, "message", &format!(",\"body\":\"key left by the page {message}\"")).is_empty());
+        }
+        let heard = helper.hear(page, "message", ",\"body\":\"key left by the page offer f.2\"");
+        assert_eq!(heard.iter().map(|e| (e.kind, e.code)).collect::<Vec<_>>(), [(Kind::Key, 18)]);
+    }
+
+    #[test]
+    fn page_keys_expire_on_focus_loss_and_navigation() {
+        let mut helper = Helper::new();
+        let page = helper.open();
+        let other = helper.open();
+        let reply = ",\"body\":\"key left by the page 71\"";
+        for step in 0..3 {
+            loom_webkit_focus(page, true, 0);
+            assert!(strike(page, "g", "", DOWN | 3));
+            match step {
+                0 => loom_webkit_focus(page, false, 0),
+                1 => loom_webkit_focus(other, true, 0),
+                _ => assert!(send(page, "reload", 0, "{}")),
+            }
+            assert!(helper.hear(page, "message", reply).is_empty());
+            assert!(strike(page, "g", "", DOWN | 2));
+            let heard = helper.hear(page, "message", reply);
+            assert_eq!(heard.iter().map(|e| (e.kind, e.code)).collect::<Vec<_>>(), [(Kind::Key, 18)]);
+        }
+        loom_webkit_close(other);
     }
 
     #[test]

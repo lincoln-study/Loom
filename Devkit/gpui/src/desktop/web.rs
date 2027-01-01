@@ -63,6 +63,9 @@ struct Pages;
 impl Shell for Pages {
     fn act(&self, id: u32, act: Act) {
         let Some(page) = page(id) else { return };
+        if matches!(&act, Act::Navigate(_) | Act::Reload) {
+            Bridge(id).clear_keys();
+        }
         match act {
             Act::Navigate(url) => page.navigate(&url),
             Act::Reload => page.reload(),
@@ -95,6 +98,15 @@ impl Bridge {
         KEYS.with_borrow_mut(|keys| keys.get_mut(&self.0).map(ask))
     }
 
+    fn clear_keys(&self) {
+        if let Some(script) = self.keys(PageKeys::clear).flatten()
+            && let Some(page) = page(self.0)
+        {
+            let expression = super::page_json::quoted(&script);
+            page.call("Runtime.evaluate", &format!("{{\"expression\":{expression}}}"), |_| {});
+        }
+    }
+
     fn send(&self, kind: Kind, value: i32) {
         tell(self.0, web_visits::Event { value, ..web_visits::Event::new(kind) });
     }
@@ -122,6 +134,9 @@ impl Client for Bridge {
 
     fn receive(&self, event: Event) {
         let id = self.0;
+        if matches!(&event, Event::Focused(false) | Event::Left { .. } | Event::Committed(_) | Event::Closed | Event::Crashed) {
+            self.clear_keys();
+        }
         match event {
             Event::Committed(navigation) => web_visits::commit(id, navigation),
             Event::Completed(navigation, status) => web_visits::complete(id, navigation, status),
@@ -232,9 +247,10 @@ fn start(id: u32, options: &Parts) -> Option<()> {
     let Setup { folder, profile, is_private: private, is_inspectable: inspectable, is_transparent: transparent, schemes, scripts } = web_visits::setup(options);
     fs::create_dir_all(&folder).ok()?;
     let (owner, page) = open(Options { folder, profile, private, inspectable, transparent, schemes })?;
-    page.add_script(&page_keys::script("window.chrome && window.chrome.webview"));
+    let channel = "window.chrome && window.chrome.webview";
+    page.add_script(&page_keys::script(channel));
     scripts.iter().for_each(|script| page.add_script(script));
-    KEYS.with_borrow_mut(|keys| keys.insert(id, PageKeys::default()));
+    KEYS.with_borrow_mut(|keys| keys.insert(id, PageKeys::new(channel.into())));
     PAGES.with_borrow_mut(|pages| pages.insert(id, page));
     owner.0.set(Bridge(id)).ok()
 }
@@ -292,6 +308,7 @@ pub fn loom_web_focus(id: u32, step: i32) {
 
 #[ffi_export]
 pub fn loom_web_unfocus(id: u32) {
+    Bridge(id).clear_keys();
     if let Some(page) = page(id) {
         page.unfocus();
     }
@@ -299,6 +316,7 @@ pub fn loom_web_unfocus(id: u32) {
 
 #[ffi_export]
 pub fn loom_web_hide(id: u32) {
+    Bridge(id).clear_keys();
     if let Some(page) = page(id) {
         page.hide();
     }
@@ -364,6 +382,18 @@ mod tests {
 
     const PAGE: u32 = 900;
     const INSET: i32 = 10;
+
+    #[test]
+    fn page_keys_expire_when_the_web_view_loses_focus_or_changes_page() {
+        let bridge = Bridge(PAGE);
+        KEYS.with_borrow_mut(|keys| keys.insert(PAGE, PageKeys::default()));
+        for event in [Event::Focused(false), Event::Left { back: false }, Event::Committed(1)] {
+            bridge.keys(|keys| keys.asks_first("g", 19));
+            bridge.receive(event);
+            assert_eq!(bridge.keys(|keys| keys.left("key left by the page 71")), Some(Some(None)));
+        }
+        KEYS.with_borrow_mut(|keys| keys.remove(&PAGE));
+    }
 
     fn place(window: &HWND, is_dark: bool) {
         let area = WebArea { x: INSET, y: INSET, width: 300, height: 200 };
