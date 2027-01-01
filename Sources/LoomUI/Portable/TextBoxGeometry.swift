@@ -60,7 +60,7 @@ extension TextBox {
     }
 
     func visualSpans(_ range: NSRange, in line: LoomShapedLine) -> [ClosedRange<CGFloat>] {
-        line.leftToRightSpan(of: range, in: string).map { [$0] } ?? line.visualSpans(range, skipsTokens: truncationSource != nil)
+        line.visualSpans(range, skipsTokens: truncationSource != nil)
     }
 
     func highlightSpans(_ range: NSRange, in line: LoomShapedLine) -> [ClosedRange<CGFloat>] {

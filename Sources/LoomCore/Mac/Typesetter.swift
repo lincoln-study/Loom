@@ -570,8 +570,6 @@ extension CTLine: LoomLineGeometry, LoomFlowLine {
         return nil
     }
 
-    package func hit(at x: CGFloat) -> (character: Int, glyph: Int?) { (character(at: CGPoint(x: x, y: 0)), glyphIndex(at: x)) }
-
     package struct Spot {
         fileprivate let line: CTLine
         fileprivate let range: NSRange
@@ -589,17 +587,9 @@ extension CTLine: LoomLineGeometry, LoomFlowLine {
         asks.flatMap { line, ranges in zip(ranges, line.glyphExtents(of: ranges)).map { Spot(line: line, range: $0, known: $1) } }
     }
 
-    package static func offsets(_ asks: [(line: CTLine, range: NSRange)], in text: NSString) -> LazyMapSequence<[(line: CTLine, range: NSRange)], (start: CGFloat, end: CGFloat)> {
-        asks.lazy.map { $0.line.offsets(of: $0.range, in: text) }
-    }
-
     package func character(at point: CGPoint) -> Int {
         let index = CTLineGetStringIndexForPosition(self, point)
         return index == kCFNotFound ? index : index + textStart
-    }
-
-    package func glyphIndex(at x: CGFloat) -> Int? {
-        runs.lazy.filter { !$0.isToken }.flatMap(\.glyphs).first { x >= $0.x && x < $0.x + $0.advance }?.index
     }
 
     package func pen(flush: CGFloat, width: CGFloat) -> CGFloat {
@@ -657,16 +647,6 @@ extension CTLine {
     package func draw(in context: CGContext, at origin: CGPoint) {
         context.textPosition = origin
         CTLineDraw(self, context)
-    }
-
-    package func offsets(of range: NSRange, in text: NSString) -> (start: CGFloat, end: CGFloat) {
-        GlyphCarets(self, text: text).offsets(from: range.location, to: NSMaxRange(range))
-            ?? (caret(at: range.location).primary, caret(at: NSMaxRange(range)).primary)
-    }
-
-    package func leftToRightSpan(of range: NSRange, in text: NSString) -> ClosedRange<CGFloat>? {
-        GlyphCarets(self, text: text).offsets(from: range.location, to: NSMaxRange(range), onlyLeftToRight: true)
-            .map { min($0.start, $0.end)...max($0.start, $0.end) }
     }
 
     package func draw(in context: CGContext, at origin: CGPoint, ink: (NSDictionary) -> CGColor) {
@@ -847,140 +827,5 @@ extension CTRun: LoomGlyphRun, LoomClusteredRun {
         context.textPosition = baseline
         CTRunDraw(self, context, CFRange(location: glyphs?.lowerBound ?? 0, length: glyphs?.count ?? 0))
     }
-}
-
-struct GlyphCarets {
-    private struct Glyph {
-        var index = 0
-        var pen: CGFloat = 0
-        var advance: CGFloat = 0
-    }
-
-    private let text: NSString
-    private let runs: [CTRun]
-    private let start: Int
-    private let end: Int
-    private let textStart: Int
-
-    init(_ line: CTLine, text: NSString) {
-        let units = CTLineGetStringRange(line)
-        textStart = line.textStart
-        self.text = text
-        runs = CTLineGetGlyphRuns(line) as! [CTRun]
-        start = units.location
-        end = units.location + units.length
-    }
-
-    func offsets(from first: Int, to second: Int, onlyLeftToRight: Bool = false) -> (start: CGFloat, end: CGFloat)? {
-        let first = first - textStart, second = second - textStart
-        guard start >= 0, first >= start, first < second, second <= end, end + textStart <= text.length else { return nil }
-        if second < end, isBehindEllipsis(first) { return (0, 0) }
-        var advances = [CGSize](repeating: .zero, count: end - start)
-        var indices = [CFIndex](repeating: 0, count: end - start)
-        var offsets: (start: CGFloat?, end: CGFloat?) = (nil, nil)
-        var previousRun: CTRun?
-        var previous = Glyph()
-        var pen: CGFloat = 0
-        var next = start
-        for run in runs {
-            let count = CTRunGetGlyphCount(run), glyphs = CFRange(location: 0, length: count)
-            let units = CTRunGetStringRange(run), unitsEnd = units.location + units.length
-            guard count > 0, count <= advances.count, units.location >= next else { return nil }
-            let isForward = CTRunGetStatus(run).isEmpty
-            guard isForward || !onlyLeftToRight else { return nil }
-            if isForward { CTRunGetAdvances(run, glyphs, &advances) } else { CTRunGetBaseAdvancesAndOrigins(run, glyphs, &advances, nil) }
-            guard advances[..<count].allSatisfy({ $0.width >= 0 }), isWidth(of: run, advances[..<count]) else { return nil }
-            guard offsets.end == nil else {
-                CTRunGetStringIndices(run, CFRange(location: 0, length: 1), &indices)
-                guard !isForward || indices[0] == units.location else { return nil }
-                continue
-            }
-            var origin = CGPoint.zero
-            CTRunGetPositions(run, CFRange(location: 0, length: 1), &origin)
-            guard isForward, abs(origin.x - pen) < 0.001 else { return nil }
-            CTRunGetStringIndices(run, glyphs, &indices)
-            for index in 0..<count {
-                guard next < end, next < unitsEnd, indices[index] == next else { return nil }
-                let glyph = Glyph(index: index, pen: pen, advance: advances[index].width)
-                let following = index + 1 < count ? indices[index + 1] : unitsEnd
-                if next == first || next == second {
-                    guard following == next + 1, LoomGlyphCaretRules.isPlainEdge(in: text, at: next + textStart, start: start + textStart, end: end + textStart),
-                          let offset = caret(after: previous, of: index == 0 ? previousRun : run, before: glyph, of: run) else { return nil }
-                    if next == second {
-                        offsets.end = offset
-                        next = unitsEnd
-                        break
-                    }
-                    offsets.start = offset
-                }
-                guard LoomGlyphCaretRules.isCharacter(in: text, from: next + textStart, to: following + textStart, startsRun: index == 0) else { return nil }
-                previous = glyph
-                next = following
-                pen += glyph.advance
-            }
-            previousRun = run
-        }
-        if second == end, next == end, LoomGlyphCaretRules.endsWithSpaceAfterWord(in: text, start: start + textStart, end: end + textStart), let previousRun,
-           let natural = natural(previous, of: previousRun), natural.kern == 0, natural.advance == previous.advance { offsets.end = pen }
-        guard let start = offsets.start, let end = offsets.end else { return nil }
-        return (start, end)
-    }
-
-    private func caret(after previous: Glyph, of previousRun: CTRun?, before glyph: Glyph, of run: CTRun) -> CGFloat? {
-        guard let previousRun else { return glyph.pen }
-        guard let before = natural(previous, of: previousRun) else { return nil }
-        let after = before.kern != 0 && before.advance + before.kern == previous.advance && previous.advance - before.kern == before.advance && glyph.advance > 0
-            ? natural(glyph, of: run)
-            : nil
-        return LoomGlyphCaretRules.kernedCaretOffset(
-            previousPen: previous.pen,
-            previousAdvance: previous.advance,
-            beforeAdvance: before.advance,
-            beforeKern: before.kern,
-            glyphPen: glyph.pen,
-            glyphAdvance: glyph.advance,
-            afterAdvance: after?.advance,
-            afterKern: after?.kern,
-            centersInKerning: GlyphCarets.centersCaretsInKerning
-        )
-    }
-
-    private func natural(_ glyph: Glyph, of run: CTRun) -> (advance: CGFloat, kern: CGFloat)? {
-        let attributes = CTRunGetAttributes(run) as NSDictionary
-        guard attributes[GlyphCarets.trackingName] == nil,
-              let font = attributes[GlyphCarets.fontName] as AnyObject?, CFGetTypeID(font) == CTFontGetTypeID() else { return nil }
-        let kern = attributes[GlyphCarets.kernName] as? CGFloat ?? 0
-        guard kern == 0 || attributes[GlyphCarets.delegateName] == nil else { return nil }
-        var name: CGGlyph = 0
-        var advance = CGSize.zero
-        CTRunGetGlyphs(run, CFRange(location: glyph.index, length: 1), &name)
-        CTFontGetAdvancesForGlyphs(font as! CTFont, .horizontal, &name, &advance, 1)
-        return (advance.width, kern)
-    }
-
-    private func isWidth(of run: CTRun, _ advances: ArraySlice<CGSize>) -> Bool {
-        let width = CGFloat(CTRunGetTypographicBounds(run, CFRange(location: 0, length: 0), nil, nil, nil))
-        return abs(advances.reduce(0) { $0 + $1.width } - width) < 0.001
-    }
-
-    private func isBehindEllipsis(_ index: Int) -> Bool {
-        guard let ellipsis = runs.last else { return false }
-        let hidden = CTRunGetStringRange(ellipsis)
-        return index > hidden.location && hidden.location + hidden.length >= end && CTRunGetGlyphCount(ellipsis) == 1 && CTRunGetStatus(ellipsis).isEmpty
-            && (CTRunGetAttributes(ellipsis) as NSDictionary)[GlyphCarets.ellipsisName] != nil
-            && runs.dropLast().allSatisfy { CTRunGetStringRange($0).location + CTRunGetStringRange($0).length <= hidden.location }
-    }
-
-    private static let ellipsisName = CTLine.tokenKey.rawValue as NSString
-    private static let fontName = kCTFontAttributeName as NSString
-    private static let trackingName = kCTTrackingAttributeName as NSString
-    private static let delegateName = kCTRunDelegateAttributeName as NSString
-    private static let kernName = kCTKernAttributeName as NSString
-
-    private static let centersCaretsInKerning: Bool = {
-        let font = LoomFont.systemFont(ofSize: 16)
-        let plain = LoomTypesetter.line("oo", font: font), kerned = LoomTypesetter.line("oo", font: font, kern: 8)
-        return CTLineGetOffsetForStringIndex(kerned, 1, nil) == CTLineGetOffsetForStringIndex(plain, 1, nil) + 4
-    }()
 }
 #endif

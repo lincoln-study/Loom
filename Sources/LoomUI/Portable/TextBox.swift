@@ -248,7 +248,7 @@ package final class TextBox {
     }
 
     private func computeServingLimit() -> CGFloat {
-        var asked: [(line: LoomShapedLine, range: NSRange)] = [], widths: [CGFloat] = []
+        var limit = CGFloat.greatestFiniteMagnitude
         let totalLength = string.length
         for i in 0 ..< lines.count - 1 {
             let r0 = lines[i].characterRange
@@ -273,14 +273,10 @@ package final class TextBox {
                 }
             }
             guard p > r1.location else { return width }
-            asked.append((lines[i + 1], NSRange(location: r1.location, length: p - r1.location)))
-            widths.append(lines[i].metrics.width)
-        }
-        var limit = CGFloat.greatestFiniteMagnitude
-        for (((next, range), lineFull), (x0, x1)) in zip(zip(asked, widths), LoomShapedLine.offsets(asked, in: string)) {
-            if next.mixesDirections, let first = next.directionRuns.first(where: { $0.range.location == range.location })?.extent, first.minX >= 1 { return width }
-            guard abs(x0) < 0.5, x1 > x0 else { return width }
-            let needed = floor(lineFull + (x1 - x0) - 2)
+            let next = lines[i + 1]
+            if next.mixesDirections, let first = next.directionRuns.first(where: { $0.range.location == r1.location })?.extent, first.minX >= 1 { return width }
+            guard let word = next.glyphExtent(of: NSRange(location: r1.location, length: p - r1.location)), abs(word.minX) < 0.5, word.maxX > word.minX else { return width }
+            let needed = floor(lines[i].metrics.width + (word.maxX - word.minX) - 2)
             if needed < limit { limit = needed }
         }
         return limit
