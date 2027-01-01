@@ -1,0 +1,39 @@
+name: Check code field completion on both native hosts
+on:
+  push:
+    branches: ['check-field-host-exact']
+permissions:
+  contents: read
+jobs:
+  field:
+    if: github.repository == 'lincoln-study/Loom' && github.event.repository.fork == true
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      LOOM_REV: 'dea0b9cc759f748dd30ad06a315b6e96e2918326'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.LOOM_REV }}
+          persist-credentials: false
+      - name: Run existing bridge completion cases in order
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(git rev-parse HEAD)" = "$LOOM_REV"
+          rustc --version
+          echo "$RUNNER_OS $LOOM_REV"
+          python3 -c 'import sys,base64;sys.stdout.buffer.write(base64.b64decode("LS0tIGEvcnVzdC9icmlkZ2Uvc3JjL3BhZ2UvY29kZV9maW5pc2hlZF90ZXN0cy5ycworKysgYi9ydXN0L2JyaWRnZS9zcmMvcGFnZS9jb2RlX2ZpbmlzaGVkX3Rlc3RzLnJzCkBAIC0zMiw2ICszMiwyMiBAQAogICAgIGZvcm1hdCEoInt9fHtzZW50fSIsIHRvbGRfdGhpbmdzKCZkYXRhKSkKIH0KIAorY29uc3QgSE9TVF9GT0NVUzogYm9vbCA9IGNmZyEodGFyZ2V0X29zID0gIm1hY29zIik7Citjb25zdCBSRU5ERVJFUjogWyZzdHI7IDJdID0gWyIwIDEgMTIzfHN1Ym1pdHRlZDsiLCAiMSAxIDEyM3xzdWJtaXR0ZWQ7Il07Citjb25zdCBESVJFQ1Q6IFsmc3RyOyAyXSA9IGlmIEhPU1RfRk9DVVMgeworICAgIFsKKyAgICAgICAgIjAgNSBuYW1lPWNvZGUgdGV4dD0xMjN8c3VibWl0dGVkOyIsCisgICAgICAgICIxIDUgbmFtZT1jb2RlIHRleHQ9MTIzfHN1Ym1pdHRlZDsiLAorICAgIF0KK30gZWxzZSB7CisgICAgUkVOREVSRVIKK307Citjb25zdCBMRUdBQ1k6IFsmc3RyOyAyXSA9IGlmIEhPU1RfRk9DVVMgeworICAgIFsiMCAxIDEyM3wiLCAiMSAxIDEyM3wiXQorfSBlbHNlIHsKKyAgICBSRU5ERVJFUgorfTsKKwogI1t0ZXN0XQogZm4gYV9maW5pc2hlZF9jb2RlX2ZvbGxvd3NfaXRzX2ZpZWxkX3doZW5fb25fY2hhbmdlX21vdmVzX2l0KCkgewogICAgIGxldCB0ZXh0X2ZpZWxkID0gZm9ybWF0ISgiaWYgcmVhZHkge3sge09USEVSfSB9fSIpOwpAQCAtNDAsMTIgKzU2LDIwIEBACiAgICAgbGV0IHNoYXBlID0gciMiaWYgcmVhZHkgeyBSZWN0KCkuZnJhbWUoaGVpZ2h0OiAxMCkgfSIjOwogICAgIGxldCBvcmRpbmFyeSA9IHIjIkNvZGVGaWVsZChjb3VudDogMywgY29kZTogJGNvZGUpLm9uQ2hhbmdlIHsgaWYgY29kZSA9PSAiMTIzIiB7IHJlYWR5ID0gdHJ1ZSB9IH0ub25UYXAgeyBzZW50ICs9IGNvZGUgfSIjOwogICAgIGZvciBjb21tYW5kIGluIFsxMiwgMTNdIHsKLSAgICAgICAgZm9yIGJlZm9yZSBpbiBbdGV4dF9maWVsZC5hc19zdHIoKSwgdGFwcGFibGUsIHNoYXBlXSB7Ci0gICAgICAgICAgICBhc3NlcnRfZXEhKGVudGVyZWQodHJ1ZSwgY29tbWFuZCwgYmVmb3JlLCBTRUNSRVQpLCAiMCA1IG5hbWU9Y29kZSB0ZXh0PTEyM3xzdWJtaXR0ZWQ7IiwgIntjb21tYW5kfSB7YmVmb3JlfSIpOworICAgICAgICBmb3IgKGRpcmVjdCwgW2ZpcnN0LCBzZWNvbmRdKSBpbiBbKHRydWUsIERJUkVDVCksIChmYWxzZSwgTEVHQUNZKV0geworICAgICAgICAgICAgbGV0IGVudGVyID0gfGJlZm9yZXwgZW50ZXJlZChkaXJlY3QsIGNvbW1hbmQsIGJlZm9yZSwgU0VDUkVUKTsKKyAgICAgICAgICAgIGZvciBiZWZvcmUgaW4gW3RleHRfZmllbGQuYXNfc3RyKCksIHRhcHBhYmxlLCBzaGFwZV0geworICAgICAgICAgICAgICAgIGFzc2VydF9lcSEoZW50ZXIoYmVmb3JlKSwgZmlyc3QsICJ7Y29tbWFuZH0ge2RpcmVjdH0ge2JlZm9yZX0iKTsKKyAgICAgICAgICAgIH0KKyAgICAgICAgICAgIGFzc2VydF9lcSEoZW50ZXIoY29kZV9maWVsZCksIHNlY29uZCwgIntjb21tYW5kfSB7ZGlyZWN0fSIpOworICAgICAgICAgICAgbGV0IGV4cGVjdGVkID0gaWYgSE9TVF9GT0NVUyAmJiAhZGlyZWN0IHsKKyAgICAgICAgICAgICAgICAiMCAxIDEyM3wiCisgICAgICAgICAgICB9IGVsc2UgeworICAgICAgICAgICAgICAgICJ8MTIzIgorICAgICAgICAgICAgfTsKKyAgICAgICAgICAgIGxldCBzZW50ID0gZW50ZXJlZChkaXJlY3QsIGNvbW1hbmQsICZ0ZXh0X2ZpZWxkLCBvcmRpbmFyeSk7CisgICAgICAgICAgICBhc3NlcnRfZXEhKHNlbnQsIGV4cGVjdGVkLCAie2NvbW1hbmR9IHtkaXJlY3R9Iik7CiAgICAgICAgIH0KLSAgICAgICAgYXNzZXJ0X2VxIShlbnRlcmVkKHRydWUsIGNvbW1hbmQsIGNvZGVfZmllbGQsIFNFQ1JFVCksICIxIDUgbmFtZT1jb2RlIHRleHQ9MTIzfHN1Ym1pdHRlZDsiLCAie2NvbW1hbmR9Iik7Ci0gICAgICAgIGFzc2VydF9lcSEoZW50ZXJlZCh0cnVlLCBjb21tYW5kLCAmdGV4dF9maWVsZCwgb3JkaW5hcnkpLCAifDEyMyIsICJ7Y29tbWFuZH0iKTsKLSAgICAgICAgYXNzZXJ0X2VxIShlbnRlcmVkKGZhbHNlLCBjb21tYW5kLCBjb2RlX2ZpZWxkLCBTRUNSRVQpLCAiMSAxIDEyM3wiLCAie2NvbW1hbmR9Iik7CiAgICAgfQogfQogCkBAIC02NSw3ICs4OSwxMCBAQAogZm4gYV9maW5pc2hlZF9jb2RlX2lzX3N0aWxsX3NlbnRfd2hlbl9vbl9jaGFuZ2VfZGlzYWJsZXNfaXRzX2ZpZWxkKCkgewogICAgIGxldCBkaXNhYmxlZCA9IGZvcm1hdCEoIntTRUNSRVR9LmRpc2FibGVkKHJlYWR5KSIpOwogICAgIGZvciBjb21tYW5kIGluIFsxMiwgMTNdIHsKLSAgICAgICAgYXNzZXJ0X2VxIShlbnRlcmVkKHRydWUsIGNvbW1hbmQsICIiLCAmZGlzYWJsZWQpLCAiMCA1IG5hbWU9Y29kZSB0ZXh0PTEyM3xzdWJtaXR0ZWQ7IiwgIntjb21tYW5kfSIpOworICAgICAgICBmb3IgKGRpcmVjdCwgW2ZpcnN0LCBfXSkgaW4gWyh0cnVlLCBESVJFQ1QpLCAoZmFsc2UsIExFR0FDWSldIHsKKyAgICAgICAgICAgIGxldCBzZW50ID0gZW50ZXJlZChkaXJlY3QsIGNvbW1hbmQsICIiLCAmZGlzYWJsZWQpOworICAgICAgICAgICAgYXNzZXJ0X2VxIShzZW50LCBmaXJzdCwgIntjb21tYW5kfSB7ZGlyZWN0fSIpOworICAgICAgICB9CiAgICAgfQogfQogCg=="))' > "$RUNNER_TEMP/field-tests.diff"
+          git apply --check --ignore-space-change "$RUNNER_TEMP/field-tests.diff"
+          git apply --ignore-space-change "$RUNNER_TEMP/field-tests.diff"
+          test "$(git diff --name-only)" = rust/bridge/src/page/code_finished_tests.rs
+          test "$(git hash-object rust/bridge/src/page/code_finished_tests.rs)" = 306d55edf10e0cb62586d92ef57fcb86e7d98ae4
+          git hash-object rust/bridge/src/page/code_finished_tests.rs
+          cargo test --locked --manifest-path rust/Cargo.toml -j 4 -p loom-bridge --features language-server --lib -- code_finished:: --test-threads=1
