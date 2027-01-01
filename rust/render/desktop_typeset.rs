@@ -73,6 +73,8 @@ pub struct LoomLaidText {
     pub ellipsis: u32,
     pub boxes: u32,
     pub truncated: bool,
+    pub runs_right_to_left: bool,
+    pub middle: f64,
 }
 
 thread_local! {
@@ -209,6 +211,7 @@ fn lay<'a>(
         );
         let end = row.bytes.start + row.bytes.count;
         let right_to_left = text::loom_text_right_to_left(laid.block.handle(), index as u32);
+        answer.runs_right_to_left |= right_to_left;
         *line = LoomLaidLine {
             row: LoomTextRow {
                 start: row.bytes.start,
@@ -216,7 +219,6 @@ fn lay<'a>(
                 head: cut.start,
                 tail: cut.start + cut.count,
                 cut: row.cut.is_some(),
-                right_to_left,
                 ..Default::default()
             },
             right_to_left,
@@ -232,6 +234,11 @@ fn lay<'a>(
         let (start, end) = (text.len() as u32, text.len() as u32);
         *line = LoomLaidLine { row: LoomTextRow { start, end, ..Default::default() }, baseline: laid.grid.baseline(rows), ascent, descent, ..Default::default() };
     }
+    answer.middle = if asked.is_empty() {
+        lines.first().map_or(0., |line| line.baseline) - answer.advance / 2.
+    } else {
+        (answer.ascent - answer.descent) / 2.
+    };
     if ask.editing {
         let starts: Vec<_> = lines.iter().map(|line| line.row.start).collect();
         for (line, rtl) in lines.iter_mut().zip(FieldLines::paragraph_directions(text, starts.into_iter())) {

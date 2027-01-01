@@ -86,8 +86,8 @@ void loom_text_base(const char *_Nonnull family, float size, float weight, uint3
 typedef struct {
     uint32_t start, end, head, tail;
     float width;
-    uint32_t segments;
-    bool cut, right_to_left;
+    uint32_t intervals;
+    bool cut;
 } LoomTextRow;
 typedef struct { LoomTextRow *_Nonnull data; size_t length; } LoomTextRows;
 uint32_t loom_text_end(LoomTextRows rows);
@@ -141,6 +141,8 @@ typedef struct {
     uint32_t ellipsis;
     uint32_t boxes;
     bool truncated;
+    bool runs_right_to_left;
+    double middle;
 } LoomLaidText;
 typedef struct { const LoomLayQuote *_Nonnull data; size_t length; } LoomLayQuotes;
 typedef struct { LoomLaidLine *_Nonnull data; size_t length; } LoomLaidLines;
@@ -163,9 +165,9 @@ LoomTextExtent loom_text_extent(uint32_t id, uint32_t line, uint32_t start, uint
 LoomTextGlyph loom_text_glyph(uint32_t id, uint32_t line, uint32_t byte);
 typedef struct { double lowerBound, upperBound; } LoomTextInterval;
 typedef struct { LoomTextInterval *_Nonnull data; size_t length; } LoomTextIntervals;
-size_t loom_text_extents(uint32_t id, uint32_t line, uint32_t from, uint32_t to, LoomTextIntervals output);
-static inline size_t loom_text_ranges(uint32_t id, uint32_t line, uint32_t from, uint32_t to, LoomTextInterval *_Nonnull data, size_t length) {
-    return loom_text_extents(id, line, from, to, (LoomTextIntervals){data, length});
+size_t loom_text_extents(uint32_t id, uint32_t line, uint32_t from, uint32_t to, bool mixed, LoomTextIntervals output);
+static inline size_t loom_text_ranges(uint32_t id, uint32_t line, uint32_t from, uint32_t to, bool mixed, LoomTextInterval *_Nonnull data, size_t length) {
+    return loom_text_extents(id, line, from, to, mixed, (LoomTextIntervals){data, length});
 }
 void loom_text_paint(uint32_t id, uint32_t line, float x, float baseline, float scale, float opacity, bool tinted, uint32_t color);
 

@@ -32,7 +32,7 @@ typedef struct {
     intptr_t alike;
     bool attached, token;
 } LoomLabelLook;
-typedef struct { uint64_t id; size_t seam; bool tabs; } LoomLabelText;
+typedef struct { uint64_t id; size_t seam; } LoomLabelText;
 LoomLabelText loom_label_open(uint64_t earlier, intptr_t offset, size_t same, size_t first, const uint16_t *_Nullable units, size_t length,
                               const LoomLabelLetter *_Nullable letters, size_t count, const LoomLabelSpan *_Nullable spans, size_t spanCount,
                               const LoomLabelLook *_Nullable looks, size_t lookCount, const intptr_t *_Nullable breaks, size_t total,

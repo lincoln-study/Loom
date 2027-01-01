@@ -82,10 +82,9 @@ final class TextLayout {
         cuts = ranges.map { $0.cut ? Int($0.head)..<Int($0.tail) : nil }
         baselines = lines.map(\.baseline)
         insets = lines.map(\.x)
-        let middle = quotes.isEmpty ? (lines.first?.baseline ?? 0) - answer.advance / 2 : (answer.ascent - answer.descent) / 2
-        middles = lines.map { $0.baseline - middle }
+        middles = lines.map { $0.baseline - answer.middle }
         rightToLeft = key.editing || key.natural ? lines.map(\.right_to_left) : []
-        runsRightToLeft = ranges.contains(where: \.right_to_left)
+        runsRightToLeft = answer.runs_right_to_left
         ellipsisAt = answer.ellipsis == UInt32.max ? nil : Int(answer.ellipsis)
         fillsWidth = key.editing
         boxes = placed.prefix(Int(answer.boxes)).map { (CGRect(x: $0.x, y: $0.y, width: $0.width, height: $0.height), Int($0.quote)) }
@@ -102,7 +101,8 @@ public final class TextBlock {
     let id: UInt32
     let widths: [Double]
     let quotes: [QuoteBox]
-    private let rows: [LoomTextRow]
+    private let intervalCounts: [UInt32]
+    private var rows: [LoomTextRow] { layout.ranges }
     var stamp = 0 { didSet { layout.stamp = stamp } }
 
     var lines: Int { rows.count }
@@ -138,7 +138,7 @@ public final class TextBlock {
         var rows = layout.ranges
         let id = loom_text_end_rows(&rows, rows.count)
         self.id = borrowed ? 0 : id
-        self.rows = rows
+        intervalCounts = rows.map(\.intervals)
         widths = rows.map { Double($0.width) }
     }
 
@@ -219,14 +219,14 @@ public final class TextBlock {
             let edge = x(line, last)
             return [LoomTextInterval(lowerBound: min(edge, edge + lineBreak), upperBound: max(edge, edge + lineBreak))]
         }
-        if rows[line].right_to_left {
-            var spans = [LoomTextInterval](repeating: LoomTextInterval(), count: Int(rows[line].segments))
-            let count = loom_text_ranges(id, UInt32(line), UInt32(a), UInt32(b), &spans, spans.count)
-            return spans.prefix(count)
+        let room = Int(intervalCounts[line])
+        if id == 0 {
+            guard room == 0 else { return [] }
+            return [LoomTextInterval(lowerBound: 0, upperBound: !runsRightToLeft && b == last ? widths[line] : 0)]
         }
-        let edges = runsRightToLeft ? extent(line, a..<b) : nil
-        let left = edges?.left ?? x(line, a), right = min(widths[line], edges?.right ?? (b == last ? widths[line] : x(line, b)))
-        return [LoomTextInterval(lowerBound: min(left, right), upperBound: max(left, right))]
+        var spans = [LoomTextInterval](repeating: LoomTextInterval(), count: max(1, room))
+        let count = loom_text_ranges(id, UInt32(line), UInt32(a), UInt32(b), runsRightToLeft, &spans, spans.count)
+        return spans.prefix(count)
     }
 
     func selectionRects(_ range: Range<Int>, lineHeight: CGFloat, origin: (Int) -> CGPoint) -> [CGRect] {
