@@ -1,0 +1,49 @@
+name: Desktop layout and selection on both hosts
+on:
+  push:
+    branches: ['check-pairlayout-*']
+permissions:
+  contents: read
+jobs:
+  mac-desktop:
+    if: github.repository == 'lincoln-study/Loom' && github.event.repository.fork == true
+    runs-on: macos-26
+    timeout-minutes: 55
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      LOOM_REV: '02a1967b076df8cb2cafe03bf9f6576e5f17149a'
+      LOOM_PORTABLE: '1'
+      MACOSX_DEPLOYMENT_TARGET: '14.0'
+      TZ: UTC
+      SWIFT_DETERMINISTIC_HASHING: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.LOOM_REV }}
+          persist-credentials: false
+      - name: Build the matching portable desktop host on Mac
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(git rev-parse HEAD)" = "$LOOM_REV"
+          swift --version
+          cargo rustc --manifest-path Devkit/gpui/Cargo.toml --target-dir "$RUNNER_TEMP/native" --locked --lib --crate-type cdylib --features capture,loom-bridge/language-server -j 4
+          nm -gU "$RUNNER_TEMP/native/debug/libloom_gpui.dylib" | grep ' _loom_text_' > "$RUNNER_TEMP/layout-symbols.txt"
+          cat "$RUNNER_TEMP/layout-symbols.txt"
+      - name: Desktop tests at the same revision
+        shell: bash
+        run: |
+          set -euo pipefail
+          export LOOM_HOST_LIBRARY="$RUNNER_TEMP/native/debug"
+          export DYLD_LIBRARY_PATH="$LOOM_HOST_LIBRARY"
+          focus='TypesetterTests|RichTextGeometryTests|RightToLeftTests|TextSelectionTests|FoundTextTests|FirstLineIndentTests|QuoteTests|HostedDecorationTests|SpanBackgroundTests|SecretReleaseTests|ThreadMeasureTests|AccessTests.testAPartlyStyledLinkIsOneLink|DocumentPictureTests.testStandaloneTextPictureUsesTheWholeRow|DesktopStageTests.testReactionLabelsMatchTheHostedPagePixelForPixel|DesktopStageTests.testAHostedTextThatIsOneLinkIsReadAsALink'
+          swift test --package-path Devkit/desktop -j 4 -Xswiftc -gnone -Xswiftc -target -Xswiftc "$(uname -m)-apple-macosx14.0" --filter "$focus" 2>&1 | tee "$RUNNER_TEMP/layout-desktop.txt"
+          grep -Fq 'TypesetterTests.test' "$RUNNER_TEMP/layout-desktop.txt"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: layout-mac
+          path: ${{ runner.temp }}/layout-*.txt
+          retention-days: 5
