@@ -1,0 +1,277 @@
+name: Intel desktop attachment pair
+on:
+  push:
+    branches: ['check-pairlayout-*']
+permissions:
+  contents: read
+jobs:
+  attachment-pair:
+    if: github.repository == 'lincoln-study/Loom' && github.event.repository.fork == true && startsWith(github.ref, 'refs/heads/check-pairlayout-')
+    runs-on: macos-26-intel
+    timeout-minutes: 100
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '14.0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      PARENT: 02a1967b076df8cb2cafe03bf9f6576e5f17149a
+      CHANGE: 8eb4d4ce3a4f12d67419b66c0abccf85276e687c
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.PARENT }}
+          path: parent
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CHANGE }}
+          path: change
+          persist-credentials: false
+      - name: Verify the two source trees and prepare an external Swift caller
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          test "$(git -C parent rev-parse HEAD)" = "$PARENT"
+          test "$(git -C change rev-parse HEAD)" = "$CHANGE"
+          test "$(git -C change cat-file -p HEAD | awk '$1=="parent" {print $2; exit}')" = "$PARENT"
+          mkdir -p evidence/{parent,change}
+          sw_vers | tee evidence/macos.txt
+          xcrun swiftc --version | tee evidence/swift.txt
+          cat > "$RUNNER_TEMP/Probe.swift" <<'SWIFT'
+          import Foundation
+          import CLoomHost
+
+          let family = ".SystemUIFont"
+          let red: UInt32 = 0xff0000ff
+          let green: UInt32 = 0x00ff00ff
+          let blue: UInt32 = 0x0000ffff
+          let directory = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
+          struct Part {
+              let text: String
+              let width: Float?
+              let ink: UInt32
+              init(_ text: String, _ width: Float?, _ ink: UInt32) {
+                  self.text = text
+                  self.width = width
+                  self.ink = ink
+              }
+          }
+          struct Record: Encodable {
+              let name: String
+              let width: Float
+              let bytes: [UInt32]
+              let carets: [Float]
+              let extents: [[Float]]
+              let glyphs: [[Float]]
+              let cutUTF16: UInt32?
+              let cutByte: UInt32?
+          }
+          var records: [Record] = []
+          func measure(_ name: String, _ parts: [Part], cut: Int? = nil, paint: Bool = false) throws -> Float {
+              var edges: [UInt32] = [0]
+              for part in parts {
+                  edges.append(edges.last! + UInt32(part.text.utf8.count))
+              }
+              let utf16 = cut.map { index in
+                  parts.prefix(index).reduce(UInt32(0)) { $0 + UInt32($1.text.utf16.count) }
+              }
+              #if PARENT
+              loom_text_begin()
+              #else
+              loom_text_begin(family, 20, 400, 0, parts[0].ink, utf16 ?? .max)
+              #endif
+              for part in parts {
+                  #if PARENT
+                  if let width = part.width {
+                      loom_text_attachment(part.text, 20, width, 0)
+                  } else {
+                      loom_text_span(part.text, family, 20, 400, 0, part.ink, 0, 0)
+                  }
+                  #else
+                  let slot = LoomAttachmentWidth(present: part.width != nil, width: part.width ?? 0)
+                  loom_text_span(part.text, family, 20, 400, 0, part.ink, 0, 0, slot)
+                  #endif
+              }
+              #if PARENT
+              loom_text_base(family, 20, 400, 0, parts[cut ?? 0].ink)
+              #endif
+              var row = LoomTextRow()
+              row.end = edges.last!
+              if let cut {
+                  row.cut = true
+                  row.head = edges[cut]
+                  row.tail = row.end
+              }
+              let id = loom_text_end_rows(&row, 1)
+              precondition(id != 0)
+              defer { loom_text_free(id) }
+              let carets = edges.map { loom_text_x(id, 0, $0) }
+              var extents: [[Float]] = []
+              var glyphs: [[Float]] = []
+              for i in parts.indices {
+                  let e = loom_text_extent(id, 0, edges[i], edges[i + 1])
+                  let g = loom_text_glyph(id, 0, edges[i])
+                  extents.append([e.left, e.right, e.gap])
+                  glyphs.append([g.left, g.right, Float(g.start), Float(g.glyphs)])
+              }
+              records.append(Record(name: name, width: row.width, bytes: edges, carets: carets,
+                                    extents: extents, glyphs: glyphs, cutUTF16: utf16, cutByte: cut.map { edges[$0] }))
+              if paint {
+                  let panel = UInt32(records.count)
+                  loom_panel_begin(240, 56)
+                  loom_text_paint(id, 0, 8, 36, 1, 1, false, 0)
+                  let made = loom_panel_end(panel, 1)
+                  defer { loom_panel_close(panel) }
+                  precondition(made.state == 2 && made.width == 240 && made.height == 56)
+                  var pixels = [UInt8](repeating: 0, count: 240 * 56 * 4)
+                  let count = pixels.count
+                  precondition(loom_panel_copy(panel, &pixels, count))
+                  try Data(pixels).write(to: directory.appendingPathComponent(name + ".rgba"))
+              }
+              return row.width
+          }
+          precondition(loom_ink_begin())
+          defer { loom_ink_end() }
+          let ordinary = try measure("ordinary", [Part("#", nil, green)], paint: true)
+          let advance = try measure("smile-advance", [Part("🙂", nil, green)])
+          precondition(ordinary > 0 && advance > 0)
+          for w in [0, 21, 80] {
+              let slot = Part("🙂", Float(w), green)
+              _ = try measure("single-\(w)", [Part("#", Float(w), green)])
+              let row = [Part("H", nil, red), slot, Part("H", nil, blue)]
+              _ = try measure("whole-\(w)", row, paint: true)
+              _ = try measure("on-\(w)", row, cut: 1, paint: true)
+              _ = try measure("after-\(w)", row, cut: 2, paint: true)
+          }
+          _ = try measure("badge-and-emoji", [Part("#", 80, red), Part("🙂", advance, green), Part("🙂", advance, blue)])
+          let encoder = JSONEncoder()
+          encoder.outputFormatting = [.sortedKeys, .prettyPrinted]
+          try encoder.encode(records).write(to: directory.appendingPathComponent("records.json"))
+          SWIFT
+          cp "$RUNNER_TEMP/Probe.swift" evidence/
+      - name: Build each matching header and library pair and record the shipped API
+        run: |
+          set -euo pipefail
+          for side in parent change; do
+            root="$GITHUB_WORKSPACE/$side"
+            out="$GITHUB_WORKSPACE/evidence/$side"
+            header="$root/Devkit/desktop/Sources/CLoomHost/include/loom_host.h"
+            git -C "$root" rev-parse HEAD | tee "$out/revision.txt"
+            git -C "$root" diff --exit-code HEAD
+            export CARGO_TARGET_DIR="$RUNNER_TEMP/cargo-$side"
+            (
+              cd "$root/Devkit/gpui"
+              rustc -Vv | tee "$out/rust.txt"
+              cargo rustc --locked -j 4 --lib --crate-type cdylib --features capture 2>&1 | tee "$out/build.log"
+            )
+            lib="$CARGO_TARGET_DIR/debug"
+            dylib="$lib/libloom_gpui.dylib"
+            shasum -a 256 "$header" "$dylib" | tee "$out/inputs.txt"
+            nm -gU "$dylib" | awk '$NF ~ /^_loom_text_/ {print $NF}' | LC_ALL=C sort -u > "$out/symbols.txt"
+            printf 'module CLoomHost { header "%s" export * }\n' "$header" > "$out/module.modulemap"
+            flags=()
+            if [ "$side" = parent ]; then flags=(-D PARENT); else flags=(-D CHANGE); fi
+            xcrun swiftc -target x86_64-apple-macosx14.0 -sdk "$(xcrun --show-sdk-path)" \
+              "${flags[@]}" -module-cache-path "$RUNNER_TEMP/modules-$side" \
+              -Xcc "-fmodule-map-file=$out/module.modulemap" -L "$lib" -lloom_gpui \
+              -Xlinker -rpath -Xlinker "$lib" "$RUNNER_TEMP/Probe.swift" -o "$RUNNER_TEMP/probe-$side"
+            otool -L "$RUNNER_TEMP/probe-$side" | tee "$out/linked.txt"
+            DYLD_PRINT_LIBRARIES=1 DYLD_LIBRARY_PATH="$lib" "$RUNNER_TEMP/probe-$side" "$out" 2> "$out/loaded.txt"
+            grep -F "$dylib" "$out/loaded.txt"
+            git -C "$root" diff --exit-code HEAD
+          done
+      - name: Compare advances, drawing positions, cut colors and pixels
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, struct, zlib, hashlib
+          from pathlib import Path
+          root = Path("evidence")
+          def png(path, rgba):
+              def chunk(tag, data):
+                  return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
+              header = struct.pack(">IIBBBBB", 240, 56, 8, 6, 0, 0, 0)
+              scan = bytearray()
+              for y in range(56):
+                  scan.append(0)
+                  for x in range(240):
+                      i = 4*(y*240+x)
+                      r,g,b,a = rgba[i:i+4]
+                      scan.extend([min(255,round(c*255/a)) if a else 0 for c in (r,g,b)] + [a])
+              path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(scan)) + chunk(b"IEND", b""))
+          def close(x,y):
+              assert abs(x-y) < 0.001, (x,y)
+          def check(folder):
+              data = json.loads((folder/"records.json").read_text())
+              records = {row["name"]:row for row in data}
+              assert len(data) == len(records) == 15
+              symbols = set((folder/"symbols.txt").read_text().split())
+              assert {"_loom_text_begin","_loom_text_span","_loom_text_end","_loom_text_free","_loom_text_x"} <= symbols
+              images = {}
+              boxes = {}
+              for path in sorted(folder.glob("*.rgba")):
+                  pixels = path.read_bytes()
+                  assert len(pixels) == 240*56*4
+                  images[path.stem] = hashlib.sha256(pixels).hexdigest()
+                  png(path.with_suffix(".png"), pixels)
+                  colors = {}
+                  for k,channel in enumerate("rgb"):
+                      points = [(i//4%240,i//4//240) for i in range(0,len(pixels),4)
+                                if pixels[i+k] > 80 and all(pixels[i+j] < 40 for j in range(3) if j != k)]
+                      if points:
+                          xs,ys = zip(*points)
+                          colors[channel] = [min(xs),min(ys),max(xs)+1,max(ys)+1,len(points)]
+                  boxes[path.stem] = colors
+              (folder/"pixels.json").write_text(json.dumps([boxes,images],indent=2,sort_keys=True))
+              assert len(images) == 10 and set(boxes["ordinary"]) == {"g"}
+              assert records["ordinary"]["width"] > 0
+              result = []
+              for w in (0,21,80):
+                  single = records[f"single-{w}"]
+                  close(single["width"],w)
+                  close(single["carets"][-1],w)
+                  row = records[f"whole-{w}"]
+                  left,right,gap = row["extents"][1]
+                  close(right-left,w)
+                  close(gap,0)
+                  close(row["carets"][2]-row["carets"][1],w)
+                  close(row["glyphs"][1][1]-row["glyphs"][1][0],w)
+                  close(row["width"]-records["whole-0"]["width"],w)
+                  assert row["bytes"] == [0,1,5,6]
+                  normal = boxes[f"whole-{w}"]
+                  assert set(normal) == {"r","b"} and normal["r"] == boxes["whole-0"]["r"]
+                  x,y,u,v,count = boxes["whole-0"]["b"]
+                  assert normal["b"] == [x+w,y,u+w,v,count]
+                  on,after = records[f"on-{w}"],records[f"after-{w}"]
+                  assert (on["cutUTF16"],on["cutByte"]) == (1,1)
+                  assert (after["cutUTF16"],after["cutByte"]) == (3,5)
+                  assert set(boxes[f"on-{w}"]) == {"r","g"}
+                  assert set(boxes[f"after-{w}"]) == {"r","b"}
+                  assert images[f"on-{w}"] == images["on-0"]
+                  assert images[f"after-{w}"] != images[f"whole-{w}"]
+                  a,b,c,d,n = boxes["after-0"]["b"]
+                  assert boxes[f"after-{w}"]["b"] == [a+w,b,c+w,d,n]
+                  result.append([w,single["width"],right-left,row["width"],normal["b"],boxes[f"on-{w}"]["g"],boxes[f"after-{w}"]["b"]])
+              smile = records["smile-advance"]["width"]
+              badge = records["badge-and-emoji"]
+              assert badge["bytes"] == [0,1,5,9]
+              for actual,expected in zip(badge["carets"],[0,80,80+smile,80+2*smile]):
+                  close(actual,expected)
+              print(folder, "slot, single, extent, row, blue H, green cut, blue cut", result, "badge carets", badge["carets"])
+              return records,images,symbols,result
+          before,after = [check(root/side) for side in ("parent","change")]
+          assert before[2]-after[2] == {"_loom_text_base","_loom_text_attachment"} and not after[2]-before[2]
+          assert before[:2] == after[:2], "Paired measurements or painted RGBA differ"
+          for name in before[1]:
+              assert (root/"parent"/(name+".rgba")).read_bytes() == (root/"change"/(name+".rgba")).read_bytes(), name
+          (root/"pair.json").write_text(json.dumps({"parent":before[3],"change":after[3]},indent=2))
+          print("15 matching records and 10 matching raw panels per revision")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: intel-attachment-pair-${{ github.run_id }}
+          path: evidence/
+          if-no-files-found: error
