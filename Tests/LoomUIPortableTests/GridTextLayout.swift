@@ -30,7 +30,9 @@ final class GridTextLayout: TextEditorLines {
 }
 
 final class GridEditor: LoomTextEditor {
-    let grid = GridTextLayout()
+    var histories: [GridHistory] = []
+    deinit { for history in histories { history.removeActions(of: self) } }
+    let grid = GridTextLayout(storage: TextEditorStorage(string: ""))
     var size = CGSize(width: 100, height: 100)
     var clipboard: NSAttributedString?
     var misspellings: [NSRange] = []
@@ -41,7 +43,7 @@ final class GridEditor: LoomTextEditor {
     private(set) var caret: [TextEditorPaint] = []
 
     init(_ text: String = "", columns: Int = 10) {
-        super.init(grid, history: TextEditorUndoStack(), attributes: [:])
+        super.init(grid, history: GridHistory(), attributes: [:])
         size.width = CGFloat(columns) * GridTextLayout.cell.width
         caretBlinkInterval = 0
         grid.onEdit = { [weak self] range, delta, characters, _ in self?.processEdit(range: range, delta: delta, characters: characters, attributes: false) }

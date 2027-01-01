@@ -1,6 +1,40 @@
 use super::*;
 
 impl Input<'_> {
+    pub(super) fn event(&mut self, tag: u8) -> Option<Event> {
+        Some(match tag {
+            27 => Event::Key {
+                code: self.count()?.try_into().ok()?,
+                letter: self.take::<1>()?[0],
+                flags: self.id()?,
+                host: self.flag()?,
+                height: self.number()?,
+                windows: self.flag()?,
+                ask: self.flag()?,
+                filter: self.flag()?,
+            },
+            28 => Event::Move {
+                selector: self.text()?,
+                height: self.number()?,
+                windows: self.flag()?,
+                filter: self.flag()?,
+            },
+            29 => Event::Delete {
+                selector: self.text()?,
+                windows: self.flag()?,
+                ask: self.flag()?,
+            },
+            30 => Event::Click {
+                point: self.point()?,
+                clicks: self.take::<1>()?[0],
+                extend: self.flag()?,
+                origin: self.some(Input::range)?,
+                filter: self.flag()?,
+            },
+            _ => return None,
+        })
+    }
+
     pub(super) fn live_step(
         &mut self,
         tag: u8,
@@ -20,6 +54,11 @@ impl Input<'_> {
                 goal: self.some(Input::point)?,
             }),
             8 | 9 if runs.is_empty() => {
+                if self.flag()? {
+                    return None;
+                }
+                registrations = self.list(|input| input.registration(styles))?;
+                let typing = self.some(Input::id)?;
                 let replacing = match self.take()? {
                     [0] if range == (0..0) => None,
                     [1] => Some(range),
@@ -27,12 +66,14 @@ impl Input<'_> {
                 };
                 if tag == 8 {
                     NumberedStep::Mark {
+                        typing,
                         replacing,
                         units,
                         clause: self.range()?,
                     }
                 } else {
                     NumberedStep::Insert {
+                        typing,
                         replacing,
                         units,
                         ask: self.flag()?,
@@ -49,11 +90,40 @@ impl Input<'_> {
             14 if blank => NumberedStep::Redo,
             15 if blank => NumberedStep::BreakGroup,
             16 if blank => NumberedStep::ClearHistory,
-            17 | 18 => {
+            19 if blank => NumberedStep::BeginGroup,
+            20 if blank => NumberedStep::EndGroup,
+            21 if blank => NumberedStep::Register(u64::from_le_bytes(self.take()?)),
+            22 if blank => NumberedStep::ContinueHistory,
+            31 if units.is_empty() && runs.is_empty() => NumberedStep::Filtered {
+                range,
+                question: u64::from_le_bytes(self.take()?),
+            },
+            32 if blank => NumberedStep::OfferSelection(Selection {
+                anchor: self.count()?,
+                head: self.count()?,
+                upstream: self.flag()?,
+                goal: self.some(Input::point)?,
+            }),
+            26 if units.is_empty() && runs.is_empty() => NumberedStep::Drop {
+                source: range,
+                target: self.count()?,
+                moving: self.flag()?,
+                ask: self.flag()?,
+            },
+            23 if units.is_empty() && runs.is_empty() => NumberedStep::Erase {
+                range,
+                ask: self.flag()?,
+            },
+            17 | 18 | 24 => {
                 empty = self.some(Input::empty_texts)?;
                 registrations = self.list(|input| input.registration(styles))?;
                 let typing = self.some(Input::id)?;
-                if tag == 17 {
+                if tag == 24 {
+                    if empty.is_some() || typing.is_some() {
+                        return None;
+                    }
+                    NumberedStep::Propose { range, units, runs }
+                } else if tag == 17 {
                     if !units.is_empty() {
                         return None;
                     }
@@ -102,14 +172,233 @@ impl Output {
         self.count(layout.typing_number().unwrap() as usize);
         self.flag(layout.can_undo());
         self.flag(layout.can_redo());
+        self.some(layout.history_action(), |out, id| {
+            out.0.extend(id.to_le_bytes())
+        });
+        let held: Vec<_> = layout.held_actions().collect();
+        self.list(held.into_iter(), |out, id| out.0.extend(id.to_le_bytes()));
         self.some(layout.last_edit(), |out, (old, new)| {
             let text = layout.text();
             let runs: Vec<_> = text.numbers(new.clone()).collect();
             out.replacement(&old, &text.units()[new], &runs);
         });
+        self.some(layout.selection_question(), |out, (id, pose)| {
+            out.0.extend(id.to_le_bytes());
+            out.range(&(pose.anchor.min(pose.head)..pose.anchor.max(pose.head)));
+        });
         self.some(layout.change_question(), |out, (id, range, units, runs)| {
             out.0.extend(id.to_le_bytes());
             out.replacement(&range, units, runs);
         });
+    }
+}
+
+use loom_runtime::controls::input_keys::{self, System};
+
+pub(super) enum Event {
+    Key {
+        code: u16,
+        letter: u8,
+        flags: u32,
+        host: bool,
+        height: f64,
+        windows: bool,
+        ask: bool,
+        filter: bool,
+    },
+    Move {
+        selector: String,
+        height: f64,
+        windows: bool,
+        filter: bool,
+    },
+    Delete {
+        selector: String,
+        windows: bool,
+        ask: bool,
+    },
+    Click {
+        point: Point,
+        clicks: u8,
+        extend: bool,
+        origin: Option<Range<usize>>,
+        filter: bool,
+    },
+}
+
+pub(super) enum KeyResult {
+    Ignored,
+    Handled,
+    Command(&'static str),
+}
+
+impl KeyResult {
+    pub(super) fn write(self, out: &mut Output) {
+        match self {
+            Self::Ignored => out.0.push(0),
+            Self::Handled => out.0.push(1),
+            Self::Command(name) => {
+                out.0.push(2);
+                out.count(name.len());
+                out.0.extend_from_slice(name.as_bytes());
+            }
+        }
+    }
+}
+
+impl Event {
+    fn selection(pose: Selection, filter: bool) -> NumberedStep {
+        if filter {
+            NumberedStep::OfferSelection(pose)
+        } else {
+            NumberedStep::Select(pose)
+        }
+    }
+
+    fn movement(
+        editor: &mut Editor,
+        selector: &str,
+        windows: bool,
+        height: f64,
+        filter: bool,
+    ) -> Option<NumberedStep> {
+        editor.editing.windows = windows;
+        editor.editing.mac = false;
+        let words = Words::Dictionary(crate::page::interaction::field_rules(None).words);
+        let pose = editor.moved(&editor.layout.selection(), selector, height, &words)?;
+        Some(Self::selection(pose, filter))
+    }
+
+    fn erase(editor: &mut Editor, selector: &str, windows: bool, ask: bool) -> NumberedStep {
+        editor.editing.windows = windows;
+        editor.editing.mac = false;
+        let words = Words::Dictionary(crate::page::interaction::field_rules(None).words);
+        let selection = editor.layout.selection();
+        match editor.erased(&selection, selector, &words) {
+            Some(range) if !range.is_empty() => NumberedStep::Erase { range, ask },
+            _ => NumberedStep::Inspect,
+        }
+    }
+
+    pub(super) fn resolve(self, editor: &mut Editor) -> Option<(NumberedStep, KeyResult)> {
+        let old = editor.layout.selection();
+        let step = match self {
+            Self::Key {
+                code,
+                letter,
+                flags,
+                host,
+                height,
+                windows,
+                ask,
+                filter,
+            } => {
+                let system = if windows {
+                    System::Windows
+                } else {
+                    System::Linux
+                };
+                let bytes = [letter];
+                let Some(command) = input_keys::editor_command(
+                    system,
+                    code,
+                    std::str::from_utf8(&bytes).ok(),
+                    flags,
+                ) else {
+                    return Some((NumberedStep::Inspect, KeyResult::Ignored));
+                };
+                if host || editor.layout.marked().is_some() {
+                    return Some((NumberedStep::Inspect, KeyResult::Command(command)));
+                }
+                if command.starts_with("move") || command.starts_with("page") {
+                    Self::movement(editor, command, windows, height, filter)?
+                } else if command.starts_with("delete") {
+                    Self::erase(editor, command, windows, ask)
+                } else if command == "selectAll:" {
+                    Self::selection(
+                        Selection {
+                            head: editor.layout.text().len(),
+                            ..Selection::default()
+                        },
+                        filter,
+                    )
+                } else {
+                    return Some((NumberedStep::Inspect, KeyResult::Command(command)));
+                }
+            }
+            Self::Move {
+                selector,
+                height,
+                windows,
+                filter,
+            } => Self::movement(editor, &selector, windows, height, filter)?,
+            Self::Delete {
+                selector,
+                windows,
+                ask,
+            } => Self::erase(editor, &selector, windows, ask),
+            Self::Click {
+                point,
+                clicks,
+                extend,
+                origin,
+                filter,
+            } => {
+                let hit = editor.layout.pick(point);
+                let length = editor.layout.text().len();
+                let target = match clicks {
+                    1 => hit.index..hit.index,
+                    2 if length > 0 => {
+                        let words =
+                            Words::Dictionary(crate::page::interaction::field_rules(None).words);
+                        let at = hit.character.min(length - 1);
+                        let word = editor.moved(
+                            &Selection {
+                                anchor: at,
+                                head: at,
+                                ..Selection::default()
+                            },
+                            "selectWord:",
+                            0.,
+                            &words,
+                        )?;
+                        word.anchor..word.head
+                    }
+                    2 => 0..0,
+                    3 => editor.layout.paragraph_at(hit.index),
+                    _ => return None,
+                };
+                let pose = if let Some(origin) = origin {
+                    if origin.end > length {
+                        return None;
+                    }
+                    let start = origin.start.min(target.start);
+                    let end = origin.end.max(target.end);
+                    let (anchor, head) = if target.start < origin.start {
+                        (end, start)
+                    } else {
+                        (start, end)
+                    };
+                    Selection {
+                        anchor,
+                        head,
+                        ..Selection::default()
+                    }
+                } else {
+                    Selection {
+                        anchor: if extend && clicks == 1 {
+                            old.anchor
+                        } else {
+                            target.start
+                        },
+                        head: target.end,
+                        upstream: clicks == 1 && !extend && hit.upstream,
+                        goal: None,
+                    }
+                };
+                Self::selection(pose, filter)
+            }
+        };
+        Some((step, KeyResult::Handled))
     }
 }

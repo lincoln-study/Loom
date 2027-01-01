@@ -3,6 +3,9 @@ use super::*;
 fn packet(tag: u8, string: &str) -> Packet {
     let mut packet = Packet(Output(typed(state_runs(0..0, string, 160., &[]))));
     packet.0.0[0] = tag;
+    if matches!(tag, 8 | 9) {
+        packet = packet.flags(&[false]).counts(&[0]).flags(&[false]);
+    }
     packet
 }
 
@@ -49,10 +52,16 @@ fn reply(id: u64, packet: Packet) -> Reply {
     r.id().unwrap();
     let undo = r.flag().unwrap();
     let redo = r.flag().unwrap();
+    assert_eq!(r.flag(), Some(false));
+    assert_eq!(r.count(), Some(0));
     let patch = r.some(patch).unwrap();
+    assert_eq!(r.flag(), Some(false));
     let question = r
         .some(|i| Some((u64::from_le_bytes(i.take()?), self::patch(i)?)))
         .unwrap();
+    if matches!(packet.0.0[0], 27..=30) {
+        assert_eq!(r.take(), Some([1]))
+    }
     r.end(Reply {
         selection,
         marked,
@@ -134,5 +143,86 @@ fn truncated_and_trailing_mark_steps_leave_composition_and_undo_intact() {
     assert_eq!(cancelled.selection, (1, 1));
     assert_eq!(cancelled.marked, None);
     assert!(!cancelled.undo);
+    assert!(free(id));
+}
+
+#[test]
+fn the_finished_word_uses_the_numbered_caret_and_rechecks_after_an_edit() {
+    let id = open(0, &[]).id;
+    let checker = speller();
+    released(id, &with_numbers(0..0, "🦆\nteh, ", true, 1));
+    let mut request = packet(25, "").flags(&[true]);
+    request.0.0.extend(checker.to_le_bytes());
+    let bytes = read(lay(id, &request.0.0));
+    let mut answer = Input(&bytes[bytes.len() - 17..]);
+    assert_eq!(answer.flag(), Some(false));
+    assert_eq!(answer.range(), Some(3..6));
+    let token = u64::from_le_bytes(answer.take().unwrap());
+    assert_ne!(token, 0);
+    assert!(stands(id, token, 8, 3..6));
+    released(id, &with_numbers(3..6, "the", false, 1));
+    assert!(!stands(id, token, 8, 3..6));
+    for handle in [token, id, checker] {
+        assert!(free(handle))
+    }
+}
+
+fn key(code: usize) -> Packet {
+    let mut event = packet(27, "").counts(&[code]);
+    event.0.0.push(0);
+    event
+        .counts(&[0])
+        .flags(&[false])
+        .numbers(&[100.])
+        .flags(&[false, false, false])
+}
+
+fn click(x: f64, y: f64, count: u8) -> Packet {
+    let mut event = packet(30, "").numbers(&[x, y]);
+    event.0.0.push(count);
+    event.flags(&[false, false, false])
+}
+
+#[test]
+fn the_numbered_editor_keeps_its_own_caret_when_clicked_again_after_another_field() {
+    let a = open(0, &[]).id;
+    let b = open(0, &[]).id;
+    released(a, &with_numbers(0..0, "abc", true, 1));
+    released(b, &with_numbers(0..0, "xyz", true, 1));
+    assert_eq!(reply(a, key(123)).selection, (2, 2));
+    assert_eq!(reply(b, click(0., 1., 1)).selection, (0, 0));
+    assert_eq!(
+        reply(b, packet(9, "B").flags(&[false, false])).selection,
+        (1, 1)
+    );
+    assert_eq!(reply(a, click(0., 1., 1)).selection, (0, 0));
+    assert_eq!(reply(a, key(124)).selection, (1, 1));
+    assert_eq!(
+        reply(a, packet(9, "A").flags(&[false, false])).selection,
+        (2, 2)
+    );
+    assert_eq!(text(a), "aAbc");
+    assert_eq!(text(b), "Bxyz");
+    assert_eq!(reply(a, key(51)).selection, (1, 1));
+    assert_eq!(text(a), "abc");
+    assert_eq!(reply(a, packet(13, "")).selection, (2, 2));
+    assert_eq!(text(a), "aAbc");
+    assert_eq!(reply(b, packet(13, "")).selection, (0, 0));
+    assert_eq!(text(b), "xyz");
+    for id in [a, b] {
+        assert!(free(id));
+    }
+}
+
+#[test]
+fn click_and_delete_packets_refuse_other_operations() {
+    let id = open(0, &[]).id;
+    released(id, &with_numbers(0..0, "abc", true, 1));
+    assert_eq!(lay(id, &click(0., 1., 5).0.0).state, REFUSED);
+    let mut event = packet(28, "").counts(&[5]);
+    event.0.0.extend_from_slice(b"undo:");
+    let event = event.numbers(&[100.]).flags(&[false, false]);
+    assert_eq!(lay(id, &event.0.0).state, REFUSED);
+    assert_eq!(text(id), "abc");
     assert!(free(id));
 }

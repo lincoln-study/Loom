@@ -4344,8 +4344,6 @@ mod text_checking {
             let range = if kinds != 0 && editor != 0 { text_editor::typed_range(editor, caret) } else { Span::default() };
             TypingRequest { kinds, range }
         };
-        fn loom_editor_completed_word(editor:u64,caret:usize,typed:bool,speller:u64) -> text_editor::Proposal = text_editor::Proposal::NONE,
-            text_editor::completed(editor, caret, typed, speller);
         fn loom_editor_correction(editor:u64,token:u64,speller:u64,caret:usize,start:usize,length:usize) -> LoomBridgeAnswer = FAILED_ANSWER,
             text_editor::correction(editor, token, speller, caret, start..start.saturating_add(length));
         fn loom_typing_caret(caret:isize,rows:*const isize,count:usize,length:isize,editor:u64,token:u64) -> isize = caret,
@@ -4821,19 +4819,6 @@ extern "C" fn loom_follow_samples(times:*const f64,offsets:*const f64,count:usiz
 
 control_calls! {
     fn loom_course_time(id:u64,from:f64,v:f64,top:f64,bottom:f64,height:f64,now:f64) -> f64 = f64::INFINITY, scroll::course(id,from,v,top,bottom,height,now);
-}
-
-use crate::editor_history::{self, State as HistoryState};
-
-control_calls! {
-    fn loom_history_group(id:u64,limit:usize,begin:bool) -> HistoryState = HistoryState::default(), editor_history::update(editor_history::opened(id,limit), |s| s.group(begin));
-    fn loom_history_add(id:u64,limit:usize,owner:u64,action:u64,edit:editor_history::Edit,text:*const u8,bytes:usize,runs:*const usize,count:usize)
-        -> HistoryState = HistoryState::default(), lend_optional(text, bytes, |text| lend_optional(runs, count, |runs| {
-            let (Some(text), Some(runs)) = (text, runs) else { return HistoryState::default() };
-            editor_history::update(editor_history::opened(id,limit), |s| s.add(owner,action,edit,text,runs))
-        }));
-    fn loom_history_remove(id:u64,owner:u64) -> HistoryState = HistoryState::default(), editor_history::update(id, |s| s.remove(owner));
-    fn loom_history_next(id:u64,undo:bool) -> HistoryState = HistoryState::default(), editor_history::update(id, |s| s.next(undo));
 }
 
 control_calls! {

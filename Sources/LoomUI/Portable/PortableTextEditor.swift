@@ -20,12 +20,7 @@ public final class LoomTypesetEditor: LoomTextEditor, LoomDocumentTextInput {
     public var onProcessEditing: ((NSRange) -> Void)?
 
     override var draggedRange: NSRange? { didSet { if oldValue != nil, draggedRange == nil { Self.dragsText("") } } }
-    let typeset: TextEditorLines
-    public private(set) lazy var editedText: LoomEditorText = {
-        let text = LoomEditorText(typeset)
-        text.refresh = { [weak self] in self?.refreshAll() }
-        return text
-    }()
+    public var editedText: LoomEditorText { lines }
     private let texts = LoomHostText(limit: 1, keepsTextForRegistration: true)
     private let page: LoomView
     private var below: [LoomHostView] = []
@@ -39,14 +34,14 @@ public final class LoomTypesetEditor: LoomTextEditor, LoomDocumentTextInput {
     private(set) var stopAsking: (() -> Void)?
     var checksAgain = false
 
-    public init(attributes: [NSAttributedString.Key: Any]? = nil) {
+    public init(attributes: [NSAttributedString.Key: Any]? = nil, values: LoomEditorAttributes? = nil) {
         let attributes = attributes ?? [.font: LoomFont.systemFont(ofSize: LoomFont.systemFontSize), .foregroundColor: LoomColor.black]
-        typeset = TextEditorLines()
+        let lines = LoomEditorText(formatted: false, attributes: values ?? NativeTextAttributes())
         page = LoomView(document: LoomAttributedTextDocument.document, trust: .app, rendersInitially: false, hostTextRegistry: texts, usesContextInk: true)
         (page.isEventLess, page.acceptsFocus, page.allowsHitTest) = (true, false, { _ in false })
         page.backgroundToken = "clear"
-        super.init(typeset, history: TextEditorUndoStack(), attributes: attributes)
-        typeset.onEdit = { [weak self] range, delta, characters, attributes in
+        super.init(lines, history: lines, attributes: attributes)
+        lines.onEdit = { [weak self] range, delta, characters, attributes in
             self?.processEdit(range: range, delta: delta, characters: characters, attributes: attributes) { self?.onProcessEditing?(range) }
         }
         Self.editors.insert(self)
@@ -98,20 +93,19 @@ public final class LoomTypesetEditor: LoomTextEditor, LoomDocumentTextInput {
 
     public func performCommand(_ name: String) -> Bool {
         var done = true
-        if commandHandler?(name, { done = performAction(name, sender: nil) }) == true { return done }
-        return performAction(name, sender: nil)
+        let before = editState
+        if commandHandler?(name, {
+            guard before == editState else { return }
+            done = performAction(name, sender: nil)
+        }) == true { return done }
+        return before != editState || performAction(name, sender: nil)
     }
 
-    private func refreshAll() {
-        (needsFullRedraw, paintIsCurrent) = (true, false)
-        refresh()
-    }
-
-    public var isApplyingHistory: Bool { (history as? TextEditorUndoStack)?.isApplying == true }
+    public var isApplyingHistory: Bool { editedText.isApplying }
 
     public func registerUndo(_ action: @escaping () -> Void) {
         if !isApplyingHistory { breakUndoCoalescing() }
-        (history as? TextEditorUndoStack)?.register(action)
+        editedText.register(action)
     }
 
     public func clearHistory() {
@@ -301,7 +295,7 @@ public final class LoomTypesetEditor: LoomTextEditor, LoomDocumentTextInput {
 
     private func showText(at origin: CGPoint, in view: LoomView) {
         let area = view.bounds.offsetBy(dx: -origin.x, dy: -origin.y), id = "text"
-        let drawing = typeset.drawing(in: area, scale: view.backingScaleFactor, live: true)
+        let drawing = lines.drawing(in: area, scale: view.backingScaleFactor, live: true)
         page.performPresentationUpdate {
             guard let drawing else {
                 page.publish(LoomAttributedTextDocument.Slot.content, .list([]))

@@ -23,7 +23,7 @@ extension LoomTextEditor {
         switch event.eventKind {
         case .primaryDown:
             takeFocus()
-            if composition != nil, inputMethodTakes(event) { return true }
+            if composing, inputMethodTakes(event) { return true }
             unmark()
             beginSelecting(event, at: point)
             return true
@@ -45,7 +45,7 @@ extension LoomTextEditor {
             extendSelection(from: origin, to: point)
             return true
         case .primaryUp:
-            if composition != nil { _ = inputMethodTakes(event) }
+            if composing { _ = inputMethodTakes(event) }
             if let pending = pendingDrag {
                 pendingDrag = nil
                 let hit = hit(location(of: pending.event))
@@ -60,8 +60,16 @@ extension LoomTextEditor {
     }
 
     private func beginSelecting(_ event: LoomInputEvent, at point: CGPoint) {
-        let hit = hit(point), index = hit.index
         let extending = event.eventModifiers.contains(.shift)
+        if lines.live, event.clickCount >= 2 || extending || !pointInSelection(point) {
+            let count = min(3, max(1, Int(event.clickCount)))
+            let place = CGPoint(x: point.x - textInset.width, y: point.y - textOriginY)
+            guard applyStep(.click(place, count, extending, nil, selectionFilter != nil)) else { return }
+            dragGranularity = count == 2 ? .word : count == 3 ? .paragraph : .character
+            dragOrigin = count == 1 ? NSRange(location: anchor, length: 0) : selection
+            return
+        }
+        let hit = hit(point), index = hit.index
         switch event.clickCount {
         case 2:
             dragGranularity = .word
@@ -86,6 +94,12 @@ extension LoomTextEditor {
     }
 
     private func extendSelection(from origin: NSRange, to point: CGPoint) {
+        if lines.live {
+            let count = dragGranularity == .word ? 2 : dragGranularity == .paragraph ? 3 : 1
+            let place = CGPoint(x: point.x - textInset.width, y: point.y - textOriginY)
+            _ = applyStep(.click(place, count, false, origin, selectionFilter != nil))
+            return
+        }
         let hit = hit(point), index = hit.index
         let target: NSRange
         switch dragGranularity {
@@ -96,11 +110,7 @@ extension LoomTextEditor {
         let start = min(origin.location, target.location)
         let end = max(NSMaxRange(origin), NSMaxRange(target))
         (anchor, head) = target.location < origin.location ? (end, start) : (start, end)
-        applySelectionFilter(from: origin)
-        verticalGoal = nil
-        breakUndoCoalescing()
-        updateTypingAttributes()
-        selectionDidChange()
+        finishSelection(from: origin, user: true)
     }
 
     func setFocused(_ value: Bool) {

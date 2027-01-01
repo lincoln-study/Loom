@@ -69,7 +69,7 @@ final class TextEditorTests: XCTestCase {
 
     func testTheUndoStackKeepsALimitedNumberOfSteps() {
         let editor = GridEditor()
-        for _ in 0..<(TextEditorUndoStack.limit + 5) { editor.replace(NSRange(0), with: NSAttributedString(string: "a")) }
+        for _ in 0..<(GridHistory.limit + 5) { editor.replace(NSRange(0), with: NSAttributedString(string: "a")) }
         while editor.send("undo:") {}
         XCTAssertEqual(editor.string, "aaaaa")
     }
@@ -99,7 +99,7 @@ final class TextEditorTests: XCTestCase {
     }
 
     func testRemovingAnEditorReleasesOnlyItsUndoActions() {
-        let stack = TextEditorUndoStack(), editor = GridEditor()
+        let stack = GridHistory(), editor = GridEditor()
         var owner: NSObject? = NSObject()
         weak var held = owner
         var performed = false
@@ -117,7 +117,7 @@ final class TextEditorTests: XCTestCase {
 
     func testReleasingAnEditorDropsItsOpenStepsAndSharedActions() {
         for undo in [false, true] {
-            let shared = TextEditorUndoStack(), history: TextEditorHistory
+            let shared = GridHistory(), history: TextEditorHistory
             do {
                 let editor = GridEditor("old")
                 history = editor.history

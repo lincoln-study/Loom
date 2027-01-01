@@ -66,7 +66,7 @@ final class TextEditorEventsTests: XCTestCase {
 
         init(_ lines: TextEditorLines, width: CGFloat, alignment: Bool) {
             size = CGSize(width: width + 8, height: 160)
-            super.init(lines, history: TextEditorUndoStack(), attributes: [.font: LoomFont.systemFont(ofSize: 13)])
+            super.init(lines, history: GridHistory(), attributes: [.font: LoomFont.systemFont(ofSize: 13)])
             caretBlinkInterval = 0
             scrollsWithinBounds = true
             textInset = CGSize(width: 4, height: 3)
@@ -174,7 +174,7 @@ final class TextEditorEventsTests: XCTestCase {
 
     private func replayRecorded(_ name: String) {
         replay(name) { round in
-            let lines = RecordedLines(), editor = Editor(lines, width: round.width, alignment: name != "latin")
+            let lines = RecordedLines(storage: TextEditorStorage(string: "")), editor = Editor(lines, width: round.width, alignment: name != "latin")
             lines.onEdit = { [weak editor] in editor?.processEdit(range: $0, delta: $1, characters: $2, attributes: $3) }
             return (editor, { lines.wrong })
         }

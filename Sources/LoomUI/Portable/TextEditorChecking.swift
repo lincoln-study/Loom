@@ -3,7 +3,7 @@ import Foundation
 
 extension LoomTextEditor {
     public func checkTextNow() {
-        if let id = lines.editor?.id { _ = loom_checking_record(id, true, false, .init(), 0, length) }
+        if let id = lines.handle?.id { _ = loom_checking_record(id, true, false, .init(), 0, length) }
         checkText(in: NSRange(location: 0, length: length), skippingCaretWord: false)
         refresh()
     }
@@ -19,13 +19,13 @@ extension LoomTextEditor {
     }
 
     func checkPendingText() {
-        guard let id = lines.editor?.id else { return }
-        let range = loom_checking_rechecks(id, true, composition != nil, .init())
+        guard let id = lines.handle?.id else { return }
+        let range = loom_checking_rechecks(id, true, composing, .init())
         if range.location != NSNotFound { checkText(in: NSRange(range), skippingCaretWord: openGroup?.kind == .typing) }
     }
 
     func recheckSkippedWord() -> Bool {
-        guard let id = lines.editor?.id else { return false }
+        guard let id = lines.handle?.id else { return false }
         let skipped = loom_checking_rechecks(id, false, false, selection.checking)
         guard skipped.location != NSNotFound else { return false }
         checkText(in: NSRange(skipped), skippingCaretWord: false)
@@ -71,7 +71,7 @@ extension LoomTextEditor {
     }
 
     func substituteAfterTyping(_ typed: String) {
-        guard composition == nil, selection.length == 0 else { return }
+        guard !composing, selection.length == 0 else { return }
         defer { correctTypedWord(after: typed) }
         guard let last = typed.unicodeScalars.last,
               isAutomaticQuoteSubstitutionEnabled || isAutomaticDashSubstitutionEnabled || isAutomaticSpellingCorrectionEnabled || isAutomaticTextReplacementEnabled else { return }

@@ -24,13 +24,31 @@ extension LoomView {
     func takesKey(_ event: LoomInputEvent) -> Bool {
         guard let input = documentTextInput else { return false }
         let isComposing = input.markedRange.location != NSNotFound
+        let editor = input as? LoomTypesetEditor
+        let before = editor?.characterRevision
         if !isComposing, input.handleKey(event) { return true }
+        if before != editor?.characterRevision { return true }
         if isComposing, ["delete", "escape"].contains(LoomKeyNames.navigation(event.keyCode)) {
             let current = NSRange(location: NSNotFound, length: 0)
             input.mark("", selecting: current, replacing: current)
             return true
         }
-        guard let command = TextEditorKeys.command(for: event) else { return false }
+        let command: String
+        if let editor {
+            let step = TextEditorStep.key(event, editor.commandHandler != nil || !editor.isEditable, editor.pageHeight,
+                                          editor.shouldChangeText != nil, editor.selectionFilter != nil)
+            guard let answer = editor.lines.send(step) else { return false }
+            switch answer.key {
+            case .ignored: return false
+            case .handled:
+                _ = editor.receive(answer, for: step)
+                return true
+            case let .command(name): command = name
+            }
+        } else {
+            guard let name = TextEditorKeys.command(for: event) else { return false }
+            command = name
+        }
         if !input.performCommand(command), command == "copy:", !copySelectedText() { _ = selectedText.map(LoomTypesetEditor.copiesText) }
         return true
     }

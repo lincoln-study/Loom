@@ -28,7 +28,7 @@ public class LoomTextEditor: NSObject {
 
     public private(set) weak var view: LoomView?
     public var keyHandler: ((LoomPlatformEvent) -> Bool)?
-    public var typingAttributes: [NSAttributedString.Key: Any] { didSet { typeLines() } }
+    public var typingAttributes: [NSAttributedString.Key: Any] { didSet { typeLines(); typingChanged = lines.live } }
     public var defaultAttributes: [NSAttributedString.Key: Any] { didSet { typeLines() } }
     public var textInset = CGSize.zero { didSet { layout() } }
     public var isEditable = true { didSet { restartBlink(); refresh() } }
@@ -69,15 +69,14 @@ public class LoomTextEditor: NSObject {
     public internal(set) var markedRange = NSRange(location: NSNotFound, length: 0)
 
     let lines: TextEditorLines
-    let historyIdentity = NSObject()
-    var historyOwner: UInt64 { UInt64(UInt(bitPattern: ObjectIdentifier(historyIdentity))) }
     let history: TextEditorHistory
-    var sharedHistories = LoomWeakSet<TextEditorUndoStack>()
     var anchor = 0
     var head = 0
     var verticalGoal: CGPoint?
     var openGroup: (kind: EditKind, end: Int)?
     var composition: Composition?
+    var composing: Bool { markedRange.location != NSNotFound }
+    var typingChanged = false
     var focused = false
     var isInKeyWindow = true {
         didSet {
@@ -125,7 +124,6 @@ public class LoomTextEditor: NSObject {
         bounceTimer?.invalidate()
         history.removeActions(of: self)
         breakUndoCoalescing()
-        for stack in sharedHistories.live { stack.removeActions(of: self) }
     }
 
     public func handleKey(_ event: LoomPlatformEvent) -> Bool { keyHandler?(event) ?? false }
@@ -228,6 +226,12 @@ public class LoomTextEditor: NSObject {
             _ = edit(.other, replacing: NSRange(location: 0, length: length), with: text, checks: false)
             return
         }
+        if lines.live {
+            history.removeAllActions()
+            _ = applyStep(.replace(NSRange(location: 0, length: length), text, false))
+            refresh()
+            return
+        }
         breakUndoCoalescing()
         history.removeAllActions()
         mutateText { lines.setText(text) }
@@ -253,12 +257,21 @@ public class LoomTextEditor: NSObject {
     }
 
     public func insert(_ text: String, replacing replacementRange: NSRange) {
-        guard isEditable, allowsInputChanges?() != false else { return }
+        let before = editState
+        guard isEditable, allowsInputChanges?() != false, !lines.live || before == editState else { return }
         guard let insertionHandler else { return performInsert(text, replacing: replacementRange) }
-        insertionHandler(text) { self.performInsert(text, replacing: replacementRange) }
+        insertionHandler(text) {
+            guard !self.lines.live || (self.isEditable && self.editState == before) else { return }
+            self.performInsert(text, replacing: replacementRange)
+        }
     }
 
     func performInsert(_ text: String, replacing replacementRange: NSRange) {
+        if lines.live {
+            let marked = composing
+            if applyStep(.insert(replacementRange, text, shouldChangeText != nil)), !marked { substituteAfterTyping(text) }
+            return
+        }
         let typed = NSAttributedString(string: text, attributes: composition?.attributes ?? typingAttributes)
         if composition != nil {
             let (range, caret) = markRanges(replacementRange, inserting: typed.length, selecting: NSRange(location: typed.length, length: 0))
@@ -312,8 +325,12 @@ public class LoomTextEditor: NSObject {
     }
 
     func performAction(_ name: String, sender: Any?) -> Bool {
+        if lines.live, name.hasPrefix("move") || name.hasPrefix("page") {
+            if composing, !commitMarkedText(forDeletion: false) { return true }
+            return applyStep(.move(name, pageHeight, selectionFilter != nil))
+        }
         if name.hasPrefix("move") || name.hasPrefix("page"), let pose = movement(for: name) {
-            guard composition != nil else {
+            guard composing else {
                 move(to: pose)
                 return true
             }
@@ -359,9 +376,13 @@ public class LoomTextEditor: NSObject {
     }
 
     private func delete(_ name: String) -> Bool {
-        let selectionOnly = name == "cut:" || name == "delete:", wasMarked = composition != nil
+        let selectionOnly = name == "cut:" || name == "delete:", wasMarked = composing
         guard isEditable else { return !selectionOnly }
         guard commitMarkedText(forDeletion: true) else { return true }
+        if lines.live, !selectionOnly {
+            _ = applyStep(.delete(name, shouldChangeText != nil))
+            return true
+        }
         var range = selection
         if range.length == 0 {
             guard !selectionOnly else { return wasMarked }
@@ -377,6 +398,10 @@ public class LoomTextEditor: NSObject {
 
     func edit(_ kind: EditKind, replacing range: NSRange, with text: NSAttributedString, checks: Bool) -> Bool {
         guard isEditable else { return false }
+        if lines.live {
+            if checks, shouldChangeText != nil { return applyStep(.propose(range, text)) }
+            return applyStep(.replace(range, text, true))
+        }
         if checks, let shouldChangeText, !shouldChangeText(range, text) { return false }
         if !groupsEdits {
             let continues = openGroup.map { kind == .typing ? $0.kind == .typing && range.location == $0.end && range.length == 0 : kind == .deleting && text.length == 0 && $0.kind == .deleting && (range.location == $0.end || NSMaxRange(range) == $0.end) } ?? false
@@ -418,6 +443,7 @@ public class LoomTextEditor: NSObject {
 
     public func breakUndoCoalescing() {
         guard openGroup != nil else { return }
+        if lines.live { _ = lines.send(.breakGroup) }
         openGroup = nil
         if history.groupingLevel > 0 { history.endUndoGrouping() }
     }

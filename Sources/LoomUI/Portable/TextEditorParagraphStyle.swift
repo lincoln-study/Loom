@@ -31,6 +31,24 @@ extension TextEditorInlineItem {
 extension LoomTextInlineAttachment: TextEditorInlineItem {}
 
 #if LOOM_PORTABLE
+public struct LoomEditorParagraph: Hashable {
+    public var alignment: LoomLabelAlignment = .natural
+    public var firstIndent: CGFloat = 0
+    public var indent: CGFloat = 0
+    public var spacingBefore: CGFloat = 0
+    public var spacingAfter: CGFloat = 0
+    public var lineHeightMultiple: CGFloat = 0
+
+    public init() {}
+
+    public var attribute: AnyObject {
+        var style = alignment.paragraph
+        (style.firstIndent, style.indent, style.spacingBefore) = (firstIndent, indent, spacingBefore)
+        (style.spacing, style.lineHeightMultiple) = (spacingAfter, lineHeightMultiple)
+        return TextEditorParagraphValue(style)
+    }
+}
+
 final class TextEditorParagraphValue: LoomAttributeValue {
     let style: TextEditorParagraphStyle
 

@@ -10,7 +10,7 @@ final class TextEditorSharedHostTests: XCTestCase {
         var invalidations: [CGRect?] = []
 
         init(_ layout: TextEditorLines) {
-            super.init(layout, history: TextEditorUndoStack(), attributes: [:])
+            super.init(layout, history: GridHistory(), attributes: [:])
             caretBlinkInterval = 0
         }
 
@@ -64,7 +64,7 @@ final class TextEditorSharedHostTests: XCTestCase {
     }
 
     func testSharedLayoutDefaultsAndExternalStorageObservation() {
-        let laid = TextEditorLines(width: 180, padding: 6)
+        let laid = TextEditorLines(width: 180, padding: 6, formatted: false)
         var edits: [(NSRange, Int, Bool, Bool)] = []
         laid.onEdit = { edits.append(($0, $1, $2, $3)) }
         laid.storage.replaceCharacters(in: NSRange(location: 0, length: 0), with: "hi\nשלום")
@@ -94,7 +94,7 @@ final class TextEditorSharedHostTests: XCTestCase {
 
     func testSharedEditorHostLifecycleRefreshAndPaste() throws {
         let view = LoomView(document: try LoomCompiler.compile("Rect().fillWidth().fillHeight()"), context: LoomUIContext(theme: .light, localize: { $0 }), frame: CGRect(x: 0, y: 0, width: 160, height: 80), trust: .app)
-        let editor = ProbeEditor(TextEditorLines(width: 160))
+        let editor = ProbeEditor(TextEditorLines(width: 160, formatted: false))
         editor.attach(to: view)
         XCTAssertTrue(editor.view === view)
         XCTAssertEqual(editor.events, ["attach"])

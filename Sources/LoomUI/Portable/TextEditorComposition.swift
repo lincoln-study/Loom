@@ -10,7 +10,12 @@ extension LoomTextEditor {
     }
 
     public func mark(_ text: String, selecting selectedRange: NSRange, replacing replacementRange: NSRange) {
-        guard isEditable, allowsInputChanges?() != false else { return }
+        let before = editState
+        guard isEditable, allowsInputChanges?() != false, !lines.live || before == editState else { return }
+        if lines.live {
+            _ = applyStep(.mark(replacementRange, text, selectedRange))
+            return
+        }
         let (range, clause) = markRanges(replacementRange, inserting: text.utf16.count, selecting: selectedRange)
         if text.isEmpty {
             if composition != nil {
@@ -42,10 +47,14 @@ extension LoomTextEditor {
     }
 
     func commitMarkedText(forDeletion: Bool) -> Bool {
-        guard composition != nil else { return true }
+        guard composing else { return true }
         let before = editState
         guard allowsInputChanges?() != false else { return false }
-        if forDeletion, !isEditable || editState != before { return false }
+        if forDeletion || lines.live, !isEditable || editState != before { return false }
+        if lines.live {
+            let accepted = applyStep(.unmark(shouldChangeText != nil))
+            return accepted && !composing && (!forDeletion || isEditable)
+        }
         let accepted = finishComposition(committed: markedRange, forDeletion: forDeletion)
         guard composition == nil else { return false }
         discardInputMethodText()
@@ -106,6 +115,10 @@ extension LoomTextEditor {
     }
 
     func cancelComposition() {
+        if lines.live {
+            _ = applyStep(.cancel)
+            return
+        }
         guard let original = composition else { return }
         composition = nil
         markedRange = NSRange(location: NSNotFound, length: 0)
@@ -129,7 +142,7 @@ extension LoomTextEditor {
         let checks = isContinuousSpellCheckingEnabled || isGrammarCheckingEnabled || lines.hasFlags
         if checks {
             lines.hasFlags = loom_checking_record(lines.session, false, true, range.checking, delta, length)
-        } else if length == 0, let id = lines.editor?.id {
+        } else if length == 0, let id = lines.handle?.id {
             lines.hasFlags = loom_checking_record(id, false, false, range.checking, delta, 0)
         }
     }
@@ -183,12 +196,12 @@ extension LoomTextEditor {
     }
 
     func alignParagraphs(around range: NSRange) {
-        guard alignsParagraphsByWritingDirection else { return }
+        guard !lines.live, alignsParagraphsByWritingDirection else { return }
         mutateText { lines.alignParagraphs(around: range, interfaceRightToLeft: interfaceRightToLeft) }
     }
 
     func applyInterfaceAlignment() {
-        guard alignsParagraphsByWritingDirection else { return }
+        guard !lines.live, alignsParagraphsByWritingDirection else { return }
         typingAttributes = lines.aligned(typingAttributes, toRight: interfaceRightToLeft)
         defaultAttributes = lines.aligned(defaultAttributes, toRight: interfaceRightToLeft)
         alignParagraphs(around: NSRange(location: 0, length: length))

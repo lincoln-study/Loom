@@ -17,17 +17,18 @@ extension LoomTextEditor {
               x: TextEditorPacket.finite(verticalGoal?.x ?? 0), y: TextEditorPacket.finite(verticalGoal?.y ?? 0))
     }
 
+    var pageHeight: CGFloat { view.map { $0.bounds.intersection($0.visibleRect).height } ?? viewport?.height ?? 0 }
+
     func movement(for name: String) -> LoomEditorPose? {
-        let height = view.map { $0.bounds.intersection($0.visibleRect).height } ?? viewport?.height ?? 0
-        return lines.target(name, from: pose, height: height)
+        return lines.target(name, from: pose, height: pageHeight)
     }
 
     func move(to pose: LoomEditorPose) {
         let current = selection
         upstreamIndex = pose.isUpstream ? pose.head : nil
         (anchor, head) = (pose.anchor, pose.head)
-        finishSelection(from: current, user: true)
-        verticalGoal = pose.hasGoal ? CGPoint(x: pose.x, y: pose.y) : nil
+        let goal = pose.hasGoal ? CGPoint(x: pose.x, y: pose.y) : nil
+        finishSelection(from: current, user: true, goal: goal)
     }
 
     func moveHead(to index: Int, extending: Bool, upstream: Bool = false) {
@@ -43,9 +44,13 @@ extension LoomTextEditor {
         finishSelection(from: current, user: user)
     }
 
-    private func finishSelection(from current: NSRange, user: Bool) {
+    func finishSelection(from current: NSRange, user: Bool, goal: CGPoint? = nil) {
+        if lines.live {
+            _ = applyStep(.select(anchor, head, upstreamIndex == head, goal, user && selectionFilter != nil))
+            return
+        }
         if user { applySelectionFilter(from: current) }
-        verticalGoal = nil
+        verticalGoal = goal
         if user {
             breakUndoCoalescing()
             updateTypingAttributes()
@@ -54,7 +59,7 @@ extension LoomTextEditor {
     }
 
     func applySelectionFilter(from current: NSRange) {
-        guard let selectionFilter, composition == nil else { return }
+        guard let selectionFilter, !composing else { return }
         let proposed = selection
         let filtered = clamp(selectionFilter(proposed, current))
         guard filtered != proposed else { return }

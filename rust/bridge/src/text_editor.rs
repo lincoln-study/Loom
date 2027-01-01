@@ -288,6 +288,7 @@ fn look(style: Arc<Style>, fields: u8) -> Look<Arc<Style>> {
 type Registration = (u32, Attribute, Look<Arc<Style>>);
 
 enum Change {
+    Event(live::Event),
     Styled {
         formatted: bool,
         range: Range<usize>,
@@ -304,6 +305,7 @@ enum Change {
 
 struct State {
     live: bool,
+    check_word: Option<(bool, u64)>,
     change: Change,
     settings: Settings,
     typing: Typing,
@@ -346,7 +348,16 @@ impl State {
         if tag != 0 && given.is_some() {
             return None;
         }
+        let mut check_word = None;
         let change = match tag {
+            25 if range == (0..0) && units.is_empty() && runs.is_empty() && marks.is_empty() => {
+                check_word = Some((input.flag()?, u64::from_le_bytes(input.take()?)));
+                Change::Numbered {
+                    registrations: vec![],
+                    empty: None,
+                    step: NumberedStep::Inspect,
+                }
+            }
             0 | 5 => Change::Styled {
                 formatted: tag == 5,
                 range,
@@ -354,7 +365,8 @@ impl State {
                 runs,
                 styles,
             },
-            7..=18 => input.live_step(tag, range, units, runs, &styles)?,
+            27..=30 if range == (0..0) && units.is_empty() && runs.is_empty() => Change::Event(input.event(tag)?),
+            7..=24 | 26 | 31 | 32 => input.live_step(tag, range, units, runs, &styles)?,
             1 | 2 => {
                 let empty = input.some(Input::empty_texts)?;
                 let registrations = input.list(|input| input.registration(&styles))?;
@@ -387,7 +399,8 @@ impl State {
             _ => return None,
         };
         input.end(Self {
-            live: matches!(tag, 7..=18),
+            live: matches!(tag, 7..=32),
+            check_word,
             change,
             settings,
             typing,
@@ -400,6 +413,7 @@ impl State {
         let layout = &mut editor.layout;
         let mut released = None;
         let change = match self.change {
+            Change::Event(_) => return None,
             Change::Styled {
                 formatted,
                 range,
@@ -546,8 +560,7 @@ pub fn edit<T: Default>(id: u64, work: impl FnOnce(&mut Editor) -> T) -> T {
     }).unwrap_or_default()
 }
 
-#[repr(C)]
-pub struct Proposal {
+struct Proposal {
     token: LoomBridgeAnswer,
     start: usize,
     length: usize,
@@ -568,7 +581,7 @@ pub(crate) fn proposal(place: Option<Arc<Place>>, speller: Option<Arc<Speller>>,
     keep(|_| 0, || Some(found))
 }
 
-pub fn completed(id: u64, caret: usize, typed: bool, speller: u64) -> Proposal {
+fn completed(id: u64, caret: usize, typed: bool, speller: u64) -> Proposal {
     let place = edit(id, |editor| {
         let units = editor.layout.text().units();
         if !typed { return editor.corrections.resume(units, caret) }
@@ -678,31 +691,50 @@ pub fn spelling_frames(id: u64, x: f64, y: f64) -> LoomBridgeAnswer {
 }
 
 pub fn lay(id: u64, input: &[u8]) -> LoomBridgeAnswer {
-    answer(id, |editor, output| {
-        let released = State::read(&mut Input(input))?.apply(editor)?;
-        let layout = &mut editor.layout;
-        output.some(layout.used(), Output::frame);
-        output.frame(layout.last_empty_line());
-        output.number(layout.typing.height);
-        output.list(layout.attachments().into_iter(), |output, (at, line, glyph)| {
-            output.count(at);
-            output.frame(line);
-            output.point(glyph);
-        });
-        output.flag(!editor.underlines.is_empty() || !editor.inks.is_empty());
-        output.list(editor.underlines.runs().iter(), |output, (range, kind)| {
-            output.range(range);
-            output.flag(*kind == Underline::Clause);
-        });
-        if let Some((released, live)) = released {
-            output.list(released.into_iter(), |output, number| {
-                output.count(number as usize)
-            });
-            if live {
-                output.live(layout);
+    bytes(|| {
+        let mut state = State::read(&mut Input(input))?;
+        let check = state.check_word;
+        let (mut output, caret) = edit(id, |editor| {
+            let mut key = None;
+            if let Change::Event(event) = state.change {
+                let (step, result) = event.resolve(editor)?;
+                state.change = Change::Numbered { registrations: vec![], empty: None, step };
+                key = Some(result);
             }
+            let released = state.apply(editor)?;
+            let mut output = Output::default();
+            let layout = &mut editor.layout;
+            output.some(layout.used(), Output::frame);
+            output.frame(layout.last_empty_line());
+            output.number(layout.typing.height);
+            output.list(layout.attachments().into_iter(), |output, (at, line, glyph)| {
+                output.count(at);
+                output.frame(line);
+                output.point(glyph);
+            });
+            output.flag(!editor.underlines.is_empty() || !editor.inks.is_empty());
+            output.list(editor.underlines.runs().iter(), |output, (range, kind)| {
+                output.range(range);
+                output.flag(*kind == Underline::Clause);
+            });
+            if let Some((released, live)) = released {
+                output.list(released.into_iter(), |output, number| {
+                    output.count(number as usize)
+                });
+                if live {
+                    output.live(layout);
+                    if let Some(result) = key { result.write(&mut output); }
+                }
+            }
+            Some((output, layout.selection().head))
+        })?;
+        if let Some((typed, speller)) = check {
+            let place = completed(id, caret, typed, speller);
+            output.flag(place.pending);
+            output.range(&(place.start..place.start + place.length));
+            output.0.extend(place.token.id.to_le_bytes());
         }
-        Some(())
+        Some(output.0)
     })
 }
 

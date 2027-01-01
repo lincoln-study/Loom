@@ -6,7 +6,7 @@ final class TextEditorTypesetterEditTests: XCTestCase {
     private typealias Sample = TextEditorSample
 
     func testEveryChangeIsReportedAfterTheText() {
-        let laid = TextEditorLines(width: 200)
+        let laid = TextEditorLines(width: 200, formatted: false)
         var edits: [String] = []
         laid.onEdit = { [unowned laid] range, delta, characters, attributes in
             edits.append("\(range.location)+\(range.length) \(delta) \(characters) \(attributes) \(laid.text.length)")
@@ -49,7 +49,7 @@ final class TextEditorTypesetterEditTests: XCTestCase {
         laid.underline(NSRange(location: 5, length: 1), .clause)
         let area = rows[1].line.insetBy(dx: 0, dy: 1)
         let drawing = try XCTUnwrap(laid.drawing(in: area, scale: 2)?.editor)
-        XCTAssertIdentical(drawing.retained, laid.editor)
+        XCTAssertIdentical(drawing.retained, laid.handle)
         XCTAssertEqual(drawing.area, area)
         XCTAssertEqual(drawing.scale, 2)
         XCTAssertEqual(laid.underlines.map(\.range), [NSRange(location: 1, length: 4), NSRange(location: 5, length: 1)])

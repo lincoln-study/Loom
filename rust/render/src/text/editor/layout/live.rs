@@ -1,5 +1,18 @@
-use super::{Layout, Numbered, NumberedStep, Replacement, Run, Selection, Text};
+use super::{HistoryItem, Layout, Numbered, NumberedStep, Replacement, Run, Selection, Text};
 use std::ops::Range;
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Group {
+    Typing,
+    Deleting,
+    Separate,
+}
+
+pub(super) enum Follow {
+    Apply(Group),
+    AskDestination(usize),
+    Move(Range<usize>),
+}
 
 pub(super) struct Composition {
     pub(super) original: Replacement,
@@ -25,10 +38,24 @@ impl Layout {
         Some((old.clone(), old.start..old.start + length))
     }
 
+    pub fn history_action(&self) -> Option<u64> {
+        self.numbered.as_ref()?.action
+    }
+
+    pub fn held_actions(&self) -> impl Iterator<Item = u64> + '_ {
+        self.numbered
+            .iter()
+            .flat_map(|s| s.history.values())
+            .filter_map(|value| match value {
+                HistoryItem::Action(id) => Some(*id),
+                HistoryItem::Edit(_) => None,
+            })
+    }
+
     pub fn can_undo(&self) -> bool {
         self.numbered
             .as_ref()
-            .is_some_and(|s| s.history.can_undo(true, s.typing_end.is_some()))
+            .is_some_and(|s| s.history.can_undo(true, s.group.is_some()))
     }
 
     pub fn can_redo(&self) -> bool {
@@ -47,9 +74,14 @@ impl Layout {
         Some(self.numbered.as_ref()?.composition.as_ref()?.marked.clone())
     }
 
+    pub fn selection_question(&self) -> Option<(u64, Selection)> {
+        let state = self.numbered.as_ref()?;
+        Some((state.question, state.offered?))
+    }
+
     pub fn change_question(&self) -> Option<(u64, Range<usize>, &[u16], &[Run<usize>])> {
         let state = self.numbered.as_ref()?;
-        let edit = state.pending.as_ref()?;
+        let (edit, _) = state.pending.as_ref()?;
         Some((state.question, edit.range.clone(), &edit.units, &edit.runs))
     }
 }
@@ -84,37 +116,89 @@ impl Replacement {
 
 impl Numbered {
     pub(super) fn close_group(&mut self) {
-        if self.typing_end.take().is_some() {
+        if self.group.take().is_some() {
             self.history.end();
         }
     }
 
-    fn perform(&mut self, layout: &mut Layout, edit: Replacement, typing: bool) {
-        if typing {
-            if self.typing_end != Some(edit.range.start) || !edit.range.is_empty() {
-                self.close_group();
+    pub(super) fn advance(&mut self, layout: &mut Layout) {
+        self.action = None;
+        while let Some(item) = self.history.next_action() {
+            match item.value {
+                HistoryItem::Action(id) => {
+                    self.action = Some(id);
+                    return;
+                }
+                HistoryItem::Edit(edit) => self.perform(layout, edit, Group::Separate),
+            }
+        }
+    }
+
+    fn perform(&mut self, layout: &mut Layout, edit: Replacement, group: Group) {
+        let continues = self.group.is_some_and(|(kind, end)| {
+            kind == group
+                && match group {
+                    Group::Typing => edit.range.is_empty() && edit.range.start == end,
+                    Group::Deleting => edit.range.start == end || edit.range.end == end,
+                    Group::Separate => false,
+                }
+        });
+        if !continues {
+            self.close_group();
+            if group != Group::Separate {
                 self.history.begin();
             }
-            self.typing_end = Some(edit.selection.head);
-        } else {
-            self.close_group();
         }
+        self.group = (group != Group::Separate).then_some((group, edit.selection.head));
         self.history.add(
-            None,
-            layout.inverse(
+            Some(0),
+            HistoryItem::Edit(layout.inverse(
                 edit.range.clone(),
                 edit.units.len(),
                 self.typing,
                 self.selection,
-            ),
+            )),
         );
         self.restore(layout, edit);
     }
 
-    fn ask(&mut self, edit: Replacement, typing: bool) {
+    fn ask(&mut self, edit: Replacement, group: Group) {
+        self.propose(edit, Follow::Apply(group));
+    }
+
+    fn propose(&mut self, edit: Replacement, then: Follow) {
         self.question = self.question.wrapping_add(1);
-        self.pending = Some(edit);
-        self.pending_typing = typing;
+        self.pending = Some((edit, then));
+    }
+
+    fn removal(&self, range: Range<usize>) -> Replacement {
+        Replacement {
+            selection: caret(range.start),
+            range,
+            units: Vec::new(),
+            runs: Vec::new(),
+            typing: self.typing,
+        }
+    }
+
+    fn dropped_text(&self, layout: &Layout, source: Range<usize>, target: usize) -> Replacement {
+        let mut selection = caret(target);
+        selection.head += source.len();
+        Replacement {
+            range: target..target,
+            units: layout.text.units()[source.clone()].to_vec(),
+            runs: layout.text.numbers(source).collect(),
+            selection,
+            typing: self.typing,
+        }
+    }
+
+    fn move_text(&mut self, layout: &mut Layout, source: Range<usize>, insertion: Replacement) {
+        self.close_group();
+        self.history.begin();
+        self.perform(layout, self.removal(source), Group::Separate);
+        self.perform(layout, insertion, Group::Separate);
+        self.history.end();
     }
 
     fn range(&self, layout: &Layout, replacing: Option<Range<usize>>) -> Range<usize> {
@@ -186,19 +270,30 @@ impl Numbered {
                 self.selection,
             );
             self.restore(layout, original);
-            self.ask(proposed, false);
+            self.ask(proposed, Group::Separate);
         } else {
-            self.history.add(None, original);
+            self.history.add(Some(0), HistoryItem::Edit(original));
         }
     }
 
     pub(super) fn live(&mut self, layout: &mut Layout, step: NumberedStep) -> Option<()> {
+        if matches!(step, NumberedStep::Inspect) {
+            return Some(());
+        }
         if let NumberedStep::Answer { question, accept } = step {
             if question == self.question
-                && let Some(edit) = self.pending.take()
+                && let Some((edit, then)) = self.pending.take()
                 && accept
             {
-                self.perform(layout, edit, self.pending_typing);
+                match then {
+                    Follow::Apply(group) => self.perform(layout, edit, group),
+                    Follow::AskDestination(target) => {
+                        let source = edit.range;
+                        let insertion = self.dropped_text(layout, source.clone(), target);
+                        self.propose(insertion, Follow::Move(source));
+                    }
+                    Follow::Move(source) => self.move_text(layout, source, edit),
+                }
             }
             return Some(());
         }
@@ -229,12 +324,145 @@ impl Numbered {
             }
             return Some(());
         }
+        if let NumberedStep::Filtered { question, range } = step {
+            if question == self.question
+                && let Some(mut selection) = self.offered.take()
+            {
+                let range = bounded(range, layout.text.len());
+                (selection.anchor, selection.head) = if selection.head < selection.anchor {
+                    (range.end, range.start)
+                } else {
+                    (range.start, range.end)
+                };
+                return self.live(layout, NumberedStep::Select(selection));
+            }
+            return Some(());
+        }
+        if let NumberedStep::Mark {
+            typing: Some(number),
+            ..
+        }
+        | NumberedStep::Insert {
+            typing: Some(number),
+            ..
+        } = &step
+        {
+            self.table.look(*number)?;
+            if self.composition.is_none() {
+                self.typing = *number;
+            }
+        }
+        self.offered = None;
+        if let NumberedStep::Drop {
+            source,
+            target,
+            moving,
+            ask,
+        } = step
+        {
+            if source.is_empty()
+                || source.end > layout.text.len()
+                || target > layout.text.len()
+                || (source.start < target && target < source.end)
+                || self.composition.is_some()
+            {
+                return None;
+            }
+            self.pending = None;
+            let at = if moving && target >= source.end {
+                target - source.len()
+            } else {
+                target
+            };
+            if moving && ask {
+                self.propose(self.removal(source), Follow::AskDestination(at));
+            } else {
+                let edit = self.dropped_text(layout, source.clone(), at);
+                if moving {
+                    self.move_text(layout, source, edit);
+                } else if ask {
+                    self.ask(edit, Group::Separate);
+                } else {
+                    self.perform(layout, edit, Group::Separate);
+                }
+            }
+            return Some(());
+        }
+        if let NumberedStep::Propose { range, units, runs } = step {
+            let length = runs.iter().try_fold(0usize, |length, run| {
+                self.table.look(run.number)?;
+                (run.text > 0).then_some(())?;
+                length.checked_add(run.text)
+            })?;
+            if range.start > range.end || range.end > layout.text.len() || length != units.len() {
+                return None;
+            }
+            let at = range.start + length;
+            let typing = self
+                .table
+                .typing(at, layout.text.len() - range.len() + length, |i| {
+                    if i < range.start {
+                        layout.text.number(i)
+                    } else if i >= at {
+                        layout.text.number(i - at + range.end)
+                    } else {
+                        runs.last().map(|r| r.number)
+                    }
+                })
+                .unwrap_or(self.table.empty.paragraph);
+            self.ask(
+                Replacement {
+                    range,
+                    units,
+                    runs,
+                    selection: caret(at),
+                    typing,
+                },
+                Group::Separate,
+            );
+            return Some(());
+        }
+        if let NumberedStep::Erase { range, ask } = step {
+            if range.is_empty() || range.end > layout.text.len() || self.composition.is_some() {
+                return None;
+            }
+            let edit = self.removal(range);
+            self.pending = None;
+            if ask {
+                self.ask(edit, Group::Deleting);
+            } else {
+                self.perform(layout, edit, Group::Deleting);
+            }
+            return Some(());
+        }
         self.pending = None;
         match step {
             NumberedStep::BreakGroup => self.close_group(),
+            NumberedStep::Register(id) => {
+                self.close_group();
+                self.history.add(None, HistoryItem::Action(id));
+            }
+            NumberedStep::ContinueHistory => {
+                self.action?;
+                self.advance(layout);
+            }
+            NumberedStep::BeginGroup => {
+                self.close_group();
+                self.history.begin();
+            }
+            NumberedStep::EndGroup => {
+                self.close_group();
+                self.history.end();
+            }
             NumberedStep::ClearHistory => {
                 self.close_group();
                 self.history.clear();
+            }
+            NumberedStep::OfferSelection(mut selection) => {
+                selection.anchor = selection.anchor.min(layout.text.len());
+                selection.head = selection.head.min(layout.text.len());
+                self.question = self.question.wrapping_add(1);
+                self.offered = Some(selection);
             }
             NumberedStep::Select(mut selection) => {
                 self.close_group();
@@ -251,6 +479,7 @@ impl Numbered {
                     .unwrap_or(self.table.empty.paragraph);
             }
             NumberedStep::Mark {
+                typing: _,
                 replacing,
                 units,
                 clause,
@@ -267,6 +496,7 @@ impl Numbered {
                 }
             }
             NumberedStep::Insert {
+                typing: _,
                 replacing,
                 units,
                 ask,
@@ -293,9 +523,9 @@ impl Numbered {
                             units,
                         };
                         if ask {
-                            self.ask(edit, true)
+                            self.ask(edit, Group::Typing)
                         } else {
-                            self.perform(layout, edit, true)
+                            self.perform(layout, edit, Group::Typing)
                         }
                     }
                 }

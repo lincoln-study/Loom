@@ -39,6 +39,13 @@ extension LoomTextEditor {
         unmark()
         let index = self.index(at: point), source = fromSelf ? draggedRange : nil
         if fromSelf { guard let source, source.location >= 0, source.length >= 0, source.length <= length, source.location <= length - source.length else { return false } }
+        if lines.live, let source {
+            draggedRange = nil
+            guard isEditable, applyStep(.drop(source, index, action == .move, shouldChangeText != nil)) else { return false }
+            if selectionFilter != nil { setSelection(selection, user: true) }
+            takeFocus()
+            return true
+        }
         guard let inserted = source.map({ lines.text.attributedSubstring(from: $0) }) ?? text() else { return false }
         if fromSelf { draggedRange = nil }
         let moving = action == .move ? source : nil, destination = moving.map { index >= NSMaxRange($0) ? index - $0.length : index } ?? index

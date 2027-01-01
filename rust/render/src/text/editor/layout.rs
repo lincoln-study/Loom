@@ -201,19 +201,46 @@ pub enum NumberedStep {
         remember: bool,
     },
     Select(Selection),
+    OfferSelection(Selection),
+    Filtered {
+        question: u64,
+        range: Range<usize>,
+    },
+    Drop {
+        source: Range<usize>,
+        target: usize,
+        moving: bool,
+        ask: bool,
+    },
+    Erase {
+        range: Range<usize>,
+        ask: bool,
+    },
+    Propose {
+        range: Range<usize>,
+        units: Vec<u16>,
+        runs: Vec<Run<usize>>,
+    },
     Restyle {
         range: Range<usize>,
         runs: Vec<Run<usize>>,
         typing: Option<u32>,
     },
+    Inspect,
     BreakGroup,
     ClearHistory,
+    BeginGroup,
+    EndGroup,
+    Register(u64),
+    ContinueHistory,
     Mark {
+        typing: Option<u32>,
         replacing: Option<Range<usize>>,
         units: Vec<u16>,
         clause: Range<usize>,
     },
     Insert {
+        typing: Option<u32>,
         replacing: Option<Range<usize>>,
         units: Vec<u16>,
         ask: bool,
@@ -224,11 +251,15 @@ pub enum NumberedStep {
     Cancel,
     Answer {
         question: u64,
-
         accept: bool,
     },
     Undo,
     Redo,
+}
+
+enum HistoryItem {
+    Edit(Replacement),
+    Action(u64),
 }
 
 struct Replacement {
@@ -242,13 +273,14 @@ struct Replacement {
 struct Numbered {
     table: Numbers<Arc<Style>>,
     typing: u32,
-    history: History<Replacement>,
+    history: History<HistoryItem>,
+    action: Option<u64>,
     selection: Selection,
     composition: Option<live::Composition>,
-    pending: Option<Replacement>,
+    pending: Option<(Replacement, live::Follow)>,
     question: u64,
-    typing_end: Option<usize>,
-    pending_typing: bool,
+    offered: Option<Selection>,
+    group: Option<(live::Group, usize)>,
 }
 
 impl Numbered {
@@ -259,12 +291,13 @@ impl Numbered {
             table,
             typing: empty.paragraph,
             history: History::new(100),
+            action: None,
             selection: Selection::default(),
             composition: None,
             pending: None,
             question: 0,
-            typing_end: None,
-            pending_typing: false,
+            offered: None,
+            group: None,
         }
     }
 
@@ -278,7 +311,11 @@ impl Numbered {
         for change in self
             .history
             .values()
-            .chain(self.pending.iter())
+            .filter_map(|item| match item {
+                HistoryItem::Edit(change) => Some(change),
+                HistoryItem::Action(_) => None,
+            })
+            .chain(self.pending.iter().map(|(edit, _)| edit))
             .chain(self.composition.iter().map(|mark| &mark.original))
         {
             held.insert(change.typing);
@@ -322,14 +359,20 @@ impl Numbered {
                 self.close_group();
                 let table = &self.table;
                 self.pending = None;
+                self.offered = None;
                 self.composition = None;
                 if remember {
                     self.history.add(
-                        None,
-                        layout.inverse(range.clone(), units.len(), self.typing, self.selection),
+                        Some(0),
+                        HistoryItem::Edit(layout.inverse(
+                            range.clone(),
+                            units.len(),
+                            self.typing,
+                            self.selection,
+                        )),
                     );
                 } else {
-                    self.history.clear();
+                    self.history.remove(0);
                 }
                 let caret = range.start + length;
                 layout.install(table, range, &units, runs);
@@ -345,30 +388,13 @@ impl Numbered {
                     NumberedStep::Redo if self.history.can_redo(true) => Phase::Redoing,
                     _ => return None,
                 };
+                if !self.history.start(phase) {
+                    return None;
+                }
                 self.pending = None;
+                self.offered = None;
                 self.cancel(layout);
-                let table = &self.table;
-                self.history.apply(
-                    phase,
-                    true,
-                    |_| {},
-                    |history, change| {
-                        let Replacement {
-                            range,
-                            units,
-                            runs,
-                            typing,
-                            selection,
-                        } = change.value;
-                        history.add(
-                            None,
-                            layout.inverse(range.clone(), units.len(), self.typing, self.selection),
-                        );
-                        layout.install(table, range, &units, runs);
-                        self.typing = typing;
-                        self.selection = selection;
-                    },
-                );
+                self.advance(layout);
             }
             step => self.live(layout, step)?,
         }

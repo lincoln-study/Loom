@@ -37,7 +37,7 @@ extension LoomTypesetEditor {
         let secret = view.isInSecureTextField || sequence(first: view as LoomHostView, next: \.superview).contains { ($0 as? LoomView)?.accessibility.isSecure == true }
         guard secret != isSecret else { return }
         isSecret = secret
-        if let id = lines.editor?.id { _ = loom_checking_record(id, true, false, .init(), 0, length) }
+        if let id = lines.handle?.id { _ = loom_checking_record(id, true, false, .init(), 0, length) }
         if secret { checkText(in: NSRange(location: 0, length: length), skippingCaretWord: false) }
         checksAgain = true
         askSpellerAgain()
@@ -46,23 +46,24 @@ extension LoomTypesetEditor {
 
     func checkSpellingAgain() {
         let all = NSRange(location: 0, length: length)
-        guard composition == nil else {
+        guard !composing else {
             lines.hasFlags = loom_checking_record(lines.session, false, true, all.checking, 0, length)
             return
         }
-        checkText(in: all, skippingCaretWord: lines.editor.map { loom_checking_mark($0.id, 0).hasSkipped } == true)
+        checkText(in: all, skippingCaretWord: lines.handle.map { loom_checking_mark($0.id, 0).hasSkipped } == true)
         refreshSelection()
         correctWord(typed: false)
     }
 
-    private var canCorrect: Bool { isAutomaticSpellingCorrectionEnabled && isEditable && composition == nil && selection.length == 0 }
+    private var canCorrect: Bool { isAutomaticSpellingCorrectionEnabled && isEditable && !composing && selection.length == 0 }
 
     func correctWord(typed: Bool) {
         guard canCorrect, checker != nil else { return }
-        let place = askSpeller(isPending: \.pending) { loom_editor_completed_word(lines.session, selection.location, typed, $0) }
+        let result = askSpeller(isPending: { $0?.pending == true }) { lines.send(.checkWord(typed, $0))?.correction }
+        guard let place = result else { return }
         waitForSpeller(place.pending)
-        guard place.length > 0, let token = try? LoomBridgeObject(place.token) else { return }
-        let range = NSRange(location: place.start, length: place.length)
+        guard let token = place.token else { return }
+        let range = place.range
         if checker?.answersAtOnce == true { correct(range, of: token) } else { later { [weak self] in self?.correct(range, of: token) } }
     }
 
