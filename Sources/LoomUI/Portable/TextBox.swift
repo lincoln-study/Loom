@@ -38,12 +38,6 @@ package final class TextBox {
     var imageNames: [String] = []
     var paletteIdentity = 0
     var inkColors: [LoomColor]?
-    var inkRanges: [(range: NSRange, ink: Int)] = []
-    var inkBorders: [Int] { inkRanges.dropFirst().map(\.range.location) }
-    var colorRanges: [(range: NSRange, color: LoomColor)] {
-        guard let inkColors else { return [] }
-        return inkRanges.map { ($0.range, inkColors[$0.ink]) }
-    }
     var inkVersion = 0
     var hasStrike = false
     var legacyStrikes: [LoomLegacyStrike] = []
@@ -103,13 +97,6 @@ package final class TextBox {
         truncationInk = key.font.style.flatMap(theme.nativeRichTruncationInk)
     }
 
-    func copyColors(from source: TextBox, theme: LoomTheme) {
-        guard !inks.isEmpty || !backgroundInks.isEmpty else { return }
-        usedInks = truncated && !inks.isEmpty ? Array(inks.indices) : source.usedInks
-        drawnColors = colors(theme)
-        truncationInk = key.font.style.flatMap(theme.nativeRichTruncationInk)
-    }
-
     func keepsColors(_ theme: LoomTheme) -> Bool {
         imageNames.isEmpty && quotes.isEmpty && !drawnColors.isEmpty && colors(theme) == drawnColors
             && (!truncated || key.font.style.flatMap(theme.nativeRichTruncationInk) == truncationInk)
@@ -135,41 +122,6 @@ package final class TextBox {
         inkResolved = false
     }
 
-    func highlighted(_ key: TextKey, _ text: LoomRichText, font: LoomFont, theme: LoomTheme) -> TextBox? {
-        guard string.isEqual(to: text.string) else { return nil }
-        let box = TextBox(key: key, width: width, lines: lines, origins: origins, size: size), runs = text.runs
-        if runs.contains(where: { $0.color != nil }) {
-            for run in runs {
-                let ink = TextSystem.ink(run.color ?? key.ink, "text", &box.inks), last = box.inkRanges.count - 1
-                if last >= 0, box.inkRanges[last].ink == ink { box.inkRanges[last].range.length += run.length } else { box.inkRanges.append((run.range, ink)) }
-            }
-            guard lines.allSatisfy({ $0.keepsGlyphs(recoloredAt: box.inkBorders, in: string) }) else { return nil }
-            if truncated { _ = TextSystem.ink(key.ink, "text", &box.inks) }
-            box.usedInks = Array(box.inks.indices)
-        }
-        for run in runs {
-            guard let ink = run.background else { continue }
-            guard let color = theme.colorOrNil(ink), color.alpha > 0 else { return nil }
-            box.backgrounds.append(LoomSpanBackground(run, range: run.range, color: color, ascent: font.lineAscent, descent: font.lineDescent))
-            box.backgroundInks.append(ink)
-        }
-        box.string = string
-        box.lineHeight = lineHeight
-        box.wrapped = wrapped
-        box.truncated = truncated
-        box.sharesLines = true
-        box.truncationSource = truncationSource
-        box.truncationInk = key.font.style.flatMap(theme.nativeRichTruncationInk)
-        let inherited = Self.inkLock.withLock {
-            (outset: cachedOutset, glyphInk: cachedGlyphInk ?? (backgrounds.isEmpty && images.isEmpty && spoilers.isEmpty && quotes.isEmpty ? cachedInk : nil), lineInk: lineInk)
-        }
-        if !box.needsBackgroundOutset { box.cachedOutset = inherited.outset }
-        box.cachedGlyphInk = inherited.glyphInk
-        box.lineInk = inherited.lineInk
-        box.recolor(theme)
-        return box.inkColors?.contains { $0.alpha == 0 } == true ? nil : box
-    }
-
     enum SpoilerMode {
         case hidden
         case shown
@@ -177,7 +129,6 @@ package final class TextBox {
     }
     var wrapped = false
     var truncated = false
-    var sharesLines = false
     var truncationSource: LoomShapedLine?
     var rasterized = false
     var piece: TextPieceRange?
@@ -191,7 +142,6 @@ package final class TextBox {
     var hostGlyphInk: CGRect?
     static let inkLock = NSLock()
     var cachedInk: CGRect?
-    var cachedGlyphInk: CGRect?
     private(set) var cachedOutset: CGSize?
     private var cachedBackgroundFigures: (inkVersion: Int, figures: [(figure: LoomBackgroundFigure, color: LoomColor)])?
     private var lineInk: [(top: CGFloat, bottom: CGFloat)]?

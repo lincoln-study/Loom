@@ -366,17 +366,6 @@ extension LoomTypesetter {
         return (size, manager.characterRange(forGlyphRange: lineGlyphs, actualGlyphRange: nil))
     }
 
-    public static func truncate(_ original: CTLine, maxWidth: CGFloat, truncation: CTLineTruncationType,
-                                token: () -> CTLine) -> (line: CTLine, truncated: Bool) {
-        guard lineWidth(original) > maxWidth else { return (original, false) }
-        let ellipsis = token()
-        return (CTLineCreateTruncatedLine(original, Double(maxWidth), truncation, ellipsis) ?? ellipsis, true)
-    }
-
-    package static func truncated(_ line: CTLine, width: CGFloat, truncation: CTLineTruncationType, token: CTLine) -> CTLine? {
-        lineWidth(line) > width ? CTLineCreateTruncatedLine(line, Double(width), truncation, token) : line
-    }
-
     public static func lineWidth(_ line: CTLine) -> CGFloat {
         CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil) - CTLineGetTrailingWhitespaceWidth(line))
     }
@@ -489,32 +478,6 @@ extension CTLine: LoomLineGeometry, LoomFlowLine {
         }
     }
 
-    package func directionRuns(splitAt borders: [Int]) -> [LoomLineRun] {
-        let start = textStart
-        return runs.flatMap { run in
-            let units = run.characterRange(from: start)
-            let cuts = borders.compactMap { border in run.glyph(startingAt: border, from: start).map { (unit: border, glyph: $0) } }
-            return zip([(unit: units.location, glyph: 0)] + cuts, cuts + [(unit: NSMaxRange(units), glyph: run.glyphCount)]).map { start, end in
-                LoomLineRun(range: NSRange(location: start.unit, length: end.unit - start.unit), extent: run.extent(of: start.glyph..<end.glyph),
-                            isRightToLeft: run.isRightToLeft, isToken: run.isToken)
-            }
-        }
-    }
-
-    package func keepsGlyphs(recoloredAt borders: [Int], in text: NSString) -> Bool {
-        let units = characterRange, inside = borders.filter { NSLocationInRange($0, units) }
-        guard !inside.isEmpty else { return true }
-        if units.location > 0 {
-            let before = text.character(at: units.location - 1)
-            guard before == 0x20 || before == 0x0A || before >= 0x3000 else { return false }
-        }
-        let start = textStart
-        return runs.allSatisfy { run in
-            let units = run.characterRange(from: start)
-            return inside.allSatisfy { $0 <= units.location || $0 >= NSMaxRange(units) || run.glyph(startingAt: $0, from: start) != nil } || run.isToken
-        }
-    }
-
     package var contextColorStart: Int? {
         for run in runs {
             let attributes = CTRunGetAttributes(run) as NSDictionary
@@ -546,18 +509,6 @@ extension CTLine: LoomLineGeometry, LoomFlowLine {
         var position = CGPoint.zero
         CTRunGetPositions(run, CFRange(location: 0, length: 1), &position)
         return position.x
-    }
-
-    package func edge(insideRunAt index: Int) -> CGFloat? {
-        let start = textStart
-        for run in runs {
-            guard let glyph = run.glyph(startingAt: index, from: start), glyph > 0 else { continue }
-            guard !run.kerns(glyph - 1) else { return nil }
-            var origin = CGPoint.zero
-            CTRunGetPositions(run, CFRange(location: glyph, length: 1), &origin)
-            return origin.x
-        }
-        return nil
     }
 
     package func hit(at x: CGFloat) -> (character: Int, glyph: Int?) { (character(at: CGPoint(x: x, y: 0)), glyphIndex(at: x)) }
@@ -758,32 +709,6 @@ extension CTRun: LoomGlyphRun, LoomClusteredRun {
         CTRunGetPositions(self, CFRange(location: glyphs.lowerBound, length: 1), &origin)
         let width = CGFloat(CTRunGetTypographicBounds(self, CFRange(location: glyphs.lowerBound, length: glyphs.count), nil, nil, nil))
         return LoomLineExtent(minX: origin.x, maxX: origin.x + width)
-    }
-
-    fileprivate func glyph(startingAt index: Int, from start: Int) -> Int? {
-        let index = index - start, count = glyphCount, units = CTRunGetStringRange(self), offset = index - units.location
-        guard offset > 0, offset < units.length, CTRunGetStatus(self).isEmpty, !isToken else { return nil }
-        if offset < count {
-            var prev: CFIndex = 0
-            var cur: CFIndex = 0
-            CTRunGetStringIndices(self, CFRange(location: offset - 1, length: 1), &prev)
-            CTRunGetStringIndices(self, CFRange(location: offset, length: 1), &cur)
-            if prev < index, cur == index { return offset }
-        }
-        return stringIndices(from: 0).firstIndex(of: index)
-    }
-
-    package func parts(of colors: [(range: NSRange, color: CGColor)]) -> [(run: CTRun, glyphs: Range<Int>, color: CGColor?)] {
-        guard !colors.isEmpty, !isToken else { return glyphCount > 0 ? [(self, 0..<glyphCount, nil)] : [] }
-        let textStart = textStart, units = characterRange(from: textStart)
-        var parts: [(run: CTRun, glyphs: Range<Int>, color: CGColor?)] = []
-        var start = 0
-        for (range, color) in colors where range.location < NSMaxRange(units) && NSMaxRange(range) > units.location {
-            let end = NSMaxRange(range) < NSMaxRange(units) ? glyph(startingAt: NSMaxRange(range), from: textStart) ?? start : glyphCount
-            if start < end { parts.append((self, start..<end, color)) }
-            start = end
-        }
-        return parts
     }
 
     package var isRightToLeft: Bool { CTRunGetStatus(self).contains(.rightToLeft) }

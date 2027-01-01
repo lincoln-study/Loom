@@ -12,16 +12,15 @@ extension TextBox {
     func draw(in ctx: CGContext, color: CGColor, height: CGFloat, backingScale: CGFloat = 1, selection: (range: NSRange, color: CGColor)? = nil, spoiler: SpoilerMode = .hidden, isolated: Bool = false, within visible: ClosedRange<CGFloat>? = nil) {
         let plan = LoomTextPaint(hosted: key.host != nil, isolated: isolated, selection: selection != nil, quotes: !quotes.isEmpty, backgrounds: !backgrounds.isEmpty,
                                 spoilers: !spoilers.isEmpty, shown: spoiler == .shown, only: spoiler == .only, piece: piece != nil, strikes: !legacyStrikes.isEmpty, underlined: underlined, images: !images.isEmpty)
-        let colors = plan.hosted ? [] : colorRanges, ranges = colors.map { LoomPaintRange(start: $0.range.location, length: $0.range.length) }
         let spans = visible == nil || plan.hosted || plan.piece ? [] : inkSpans()
         let inputs: [LoomPaintLine] = plan.hosted || plan.piece ? [] : lines.enumerated().map { i, line in
             let span = i < spans.count ? spans[i] : (top: -CGFloat.infinity, bottom: CGFloat.infinity)
-            return LoomPaintLine(span: LoomPaintRange(start: line.characterRange.location, length: line.characterRange.length), top: span.top, bottom: span.bottom,
+            return LoomPaintLine(top: span.top, bottom: span.bottom,
                                  min_y: Double(visible?.lowerBound ?? -.infinity), max_y: Double(visible?.upperBound ?? .infinity),
-                                 drifts: Self.drifts(line), truncated: truncated && i == lines.count - 1, recolor: inkColors != nil, native_inks: usesNativeFont && !inks.isEmpty)
+                                 drifts: Self.drifts(line), recolor: inkColors != nil, native_inks: usesNativeFont && !inks.isEmpty)
         }
-        var steps = Array(repeating: UInt32(0), count: Int(LOOM_TEXT_STEP_LIMIT)), ops = Array(repeating: LoomLinePaint(), count: inputs.count)
-        let count = loom_text_steps(plan, &steps, steps.count, inputs, inputs.count, ranges, ranges.count, &ops)
+        var steps = Array(repeating: UInt32(0), count: Int(LOOM_TEXT_STEP_LIMIT)), modes = Array(repeating: UInt32(0), count: inputs.count)
+        let count = loom_text_steps(plan, &steps, steps.count, inputs, inputs.count, &modes)
         for step in steps.prefix(count) {
             switch step {
             case LOOM_TEXT_SAVE: ctx.saveGState()
@@ -47,7 +46,7 @@ extension TextBox {
                     if shown.lowerBound == 0 { ctx.setStrokeColor(color) }
                     for i in shown { for run in lines[i].glyphRuns { drawHostRun(run, at: origins[i], in: ctx) } }
                 }
-            case LOOM_TEXT_LINES: drawGlyphs(ctx, color, colors, ops)
+            case LOOM_TEXT_LINES: drawGlyphs(ctx, color, modes)
             case LOOM_TEXT_STRIKES: drawLegacyStrikes(color: color, in: ctx)
             case LOOM_TEXT_UNDERLINES:
                 ctx.concatenate(CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: height))
@@ -76,7 +75,7 @@ extension TextBox {
         }
     }
 
-    private func drawGlyphs(_ ctx: CGContext, _ color: CGColor, _ colors: [(range: NSRange, color: LoomColor)], _ ops: [LoomLinePaint]) {
+    private func drawGlyphs(_ ctx: CGContext, _ color: CGColor, _ modes: [UInt32]) {
         ctx.setFillColor(color)
         ctx.setStrokeColor(color)
         for (i, (line, o)) in zip(lines, origins).enumerated() {
@@ -93,30 +92,17 @@ extension TextBox {
                 }
                 continue
             }
-            let op = ops[i]
-            if op.save { ctx.saveGState() }
-            switch op.mode {
+            switch modes[i] {
             case LOOM_TEXT_LINE: line.draw(in: ctx, at: o)
             case LOOM_TEXT_RUNS: for run in line.glyphRuns { run.draw(in: ctx, at: o) }
             case LOOM_TEXT_RECOLOR:
                 line.draw(in: ctx, at: o) { runInk($0) ?? color }
                 ctx.setFillColor(color)
-            case LOOM_TEXT_COLOR:
-                ctx.setFillColor(colors[op.index].color)
-                line.draw(in: ctx, at: o)
-            case LOOM_TEXT_SPLIT:
-                for run in line.glyphRuns {
-                    for part in run.parts(of: colors) {
-                        if let ink = part.color { ctx.setFillColor(ink) }
-                        part.run.draw(in: ctx, at: o, glyphs: part.glyphs)
-                    }
-                }
             case LOOM_TEXT_SKIP: continue
             default: preconditionFailure("Unknown glyph plan")
             }
-            if op.save { ctx.restoreGState() }
         }
-        if inkColors != nil || !colors.isEmpty { ctx.setFillColor(color) }
+        if inkColors != nil { ctx.setFillColor(color) }
     }
 
     func drawBackgrounds(in ctx: CGContext, within visible: ClosedRange<CGFloat>? = nil) {
