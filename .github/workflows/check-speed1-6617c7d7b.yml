@@ -1,0 +1,102 @@
+name: Speed of the change and of its parent on the Mac
+
+on:
+  push:
+    branches: ["check-*"]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
+
+jobs:
+  speed:
+    name: Speed, change and parent
+    runs-on: macos-15
+    timeout-minutes: 120
+    env:
+      NAMES: "LoomTests.LetterLineBreaksSpeedTests LoomUITests.SystemCaretsSpeedTests"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Tools
+        run: |
+          xcode=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1 || true)
+          test -z "$xcode" || sudo xcode-select -s "$xcode"
+          xcrun -f metal || xcodebuild -downloadComponent MetalToolchain
+          swift --version
+          rustup toolchain install 1.100.0 --profile minimal
+          rustup default 1.100.0
+          mkdir -p "$RUNNER_TEMP/kept" "$RUNNER_TEMP/tests"
+          cp -R speed-tests/. "$RUNNER_TEMP/tests/"
+          cat > "$RUNNER_TEMP/build.sh" <<'SH'
+          set -e
+          echo 'package.targets.removeAll { $0.type == .test && !["LoomUITests", "LoomTests"].contains($0.name) }' >> Package.swift
+          find Tests/LoomTests Tests/LoomUITests -name '*.swift' -delete
+          cp "$RUNNER_TEMP"/tests/LoomTests/*.swift Tests/LoomTests/
+          cp "$RUNNER_TEMP"/tests/LoomUITests/*.swift Tests/LoomUITests/
+          bash Scripts/build-rust.sh 2>&1 | grep -vE "^ *(Compiling|Downloaded|Downloading|Updating) " | tail -8
+          swift build -c release --build-tests -Xswiftc -enable-testing -Xswiftc -gnone > "$RUNNER_TEMP/kept/build-$1.log" 2>&1 || { grep -A3 "error:" "$RUNNER_TEMP/kept/build-$1.log" | head -60; tail -20 "$RUNNER_TEMP/kept/build-$1.log"; exit 1; }
+          SH
+      - name: Build the parent
+        run: |
+          git worktree add "$RUNNER_TEMP/parent" HEAD~2
+          cd "$RUNNER_TEMP/parent"
+          bash "$RUNNER_TEMP/build.sh" parent
+      - name: Build the change
+        run: bash "$RUNNER_TEMP/build.sh" change
+      - name: Measure in turns
+        run: |
+          for round in 1 2 3 4; do
+            for side in parent change; do
+              dir=.; test $side = change || dir="$RUNNER_TEMP/parent"
+              bundle=$(ls -d "$dir"/.build/*/release/LoomPackageTests.xctest | head -1)
+              for name in $NAMES; do
+                perl -e 'alarm 900; exec @ARGV' xcrun xctest -XCTest "$name" "$bundle" > "$RUNNER_TEMP/out.txt" 2>&1 < /dev/null || { echo "$side $name: exit $?"; tail -20 "$RUNNER_TEMP/out.txt"; }
+                grep -E "^SPEED" "$RUNNER_TEMP/out.txt" | sed "s/^SPEED/$round $side/" | tee -a "$RUNNER_TEMP/kept/speed.txt"
+              done
+            done
+          done
+          sort -k3 "$RUNNER_TEMP/kept/speed.txt" > "$RUNNER_TEMP/kept/summary-speed.txt"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: speed
+          path: ${{ runner.temp }}/kept
+          if-no-files-found: ignore
+  portable:
+    name: The portable build on the Mac
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Build
+        run: |
+          xcode=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1 || true)
+          test -z "$xcode" || sudo xcode-select -s "$xcode"
+          xcrun -f metal || xcodebuild -downloadComponent MetalToolchain
+          rustup toolchain install 1.100.0 --profile minimal
+          rustup default 1.100.0
+          mkdir -p "$RUNNER_TEMP/kept"
+          bash Scripts/build-rust.sh 2>&1 | tail -4
+          code=0; LOOM_PORTABLE=1 swift build --target LoomUI > "$RUNNER_TEMP/kept/portable.log" 2>&1 || code=$?
+          echo "portable LoomUI: exit $code" | tee "$RUNNER_TEMP/kept/summary-portable.txt"
+          grep -A3 "error:" "$RUNNER_TEMP/kept/portable.log" | head -40 | tee -a "$RUNNER_TEMP/kept/summary-portable.txt"
+          exit $code
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: portable
+          path: ${{ runner.temp }}/kept
+          if-no-files-found: ignore
