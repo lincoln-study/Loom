@@ -118,9 +118,25 @@ pub(super) fn page_icon(name: &str) -> Option<Size> {
     PICTURES.with_borrow_mut(|measurer| measurer.icon_size(name))
 }
 
+fn with_ink<T>(read: impl FnOnce() -> T) -> T {
+    struct Ink;
+
+    impl Drop for Ink {
+        fn drop(&mut self) {
+            loom_ink_end();
+        }
+    }
+
+    let _ink = loom_ink_begin().then(|| Ink);
+    read()
+}
+
 fn measuring<T>(measure: impl FnOnce(&mut resources::Paragraphs, &mut Theme) -> Option<T>) -> Option<T> {
-    let is_owner = loom_ink_begin();
-    let measured = PAGES.with(|pages| {
+    with_ink(|| with_paragraphs(measure))
+}
+
+fn with_paragraphs<T>(measure: impl FnOnce(&mut resources::Paragraphs, &mut Theme) -> Option<T>) -> Option<T> {
+    PAGES.with(|pages| {
         let (generation, paragraphs, theme) = &mut *pages.try_borrow_mut().ok()?;
         let current = crate::desktop::text::generation();
         if *generation != current {
@@ -128,14 +144,14 @@ fn measuring<T>(measure: impl FnOnce(&mut resources::Paragraphs, &mut Theme) -> 
             *generation = current;
         }
         measure(paragraphs, theme)
-    });
-    if is_owner {
-        loom_ink_end();
-    }
-    measured
+    })
 }
 
-fn at_spot<T>(spot: TextSpot, session: &Session<'_>, read: impl FnOnce(&TextRequest<'_>) -> Option<T>) -> Option<T> {
+pub(super) fn at_spot<T>(
+    spot: TextSpot,
+    session: &Session<'_>,
+    read: impl FnOnce(&TextRequest<'_>) -> Option<T>,
+) -> Option<T> {
     let item = session.instances().get(spot.instance as usize)?;
     let place = TextPlace {
         inner: spot.inner,
@@ -162,10 +178,25 @@ fn on_page<T>(
     let pictures = |rows: &mut loom_render::page_images::PageImages| {
         PICTURES.with_borrow_mut(|measurer| measurer.pictures.answer_inline(rows, measurer.scale))
     };
-    measuring(|paragraphs, theme| at_spot(spot, session, |request| {
-        let laid = desktop_rows::lay(paragraphs, Flow::Page(Some(host)), request, theme, None, pictures, |_, _| Err(super::Error::Resource)).ok()?;
-        read(&laid, request).ok()
-    }))
+    with_ink(|| {
+        at_spot(spot, session, |request| {
+            let lookup = super::desktop_text_cache::PageText::of(session).query(request);
+            let laid = with_paragraphs(|paragraphs, theme| {
+                desktop_rows::resolve_layout(
+                    paragraphs,
+                    Flow::Page(Some(host)),
+                    request,
+                    theme,
+                    None,
+                    pictures,
+                    |_, _| Err(super::Error::Resource),
+                    lookup,
+                )
+                .ok()
+            })?;
+            read(&laid, request).ok()
+        })
+    })
 }
 
 pub(super) fn page_shown(host: &loom_bridge::Hosted, spot: TextSpot, session: &Session<'_>) -> Option<ShownText> {
@@ -335,7 +366,18 @@ impl DesktopMeasurer {
         read: impl FnOnce(&desktop_rows::Laid<'_>, &TextRequest<'_>) -> Result<T, super::Error>,
     ) -> Option<T> {
         at_spot(spot, session, |request| {
-            let laid = self.laid(request, None)?;
+            let lookup = super::desktop_text_cache::PageText::of(session).query(request);
+            let laid = desktop_rows::resolve_layout(
+                &mut self.paragraphs,
+                Flow::Drawn,
+                request,
+                &mut self.theme,
+                None,
+                |rows| self.pictures.answer_inline(rows, self.scale),
+                |_, _| Ok(()),
+                lookup,
+            )
+            .ok()?;
             read(&laid, request).ok()
         })
     }

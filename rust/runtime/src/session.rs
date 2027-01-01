@@ -552,7 +552,23 @@ impl Session<'_> {
     }
 }
 
+struct PageText<T> {
+    owner: T,
+    replaced: fn(&mut T),
+}
+
+trait PreparedText: std::any::Any + Send {
+    fn replaced(&mut self);
+}
+
+impl<T: Send + 'static> PreparedText for PageText<T> {
+    fn replaced(&mut self) {
+        (self.replaced)(&mut self.owner);
+    }
+}
+
 pub struct Session<'a> {
+    prepared_text: std::cell::OnceCell<Box<dyn PreparedText>>,
     overlays: Vec<crate::page::effects::Call>,
     document_scope: Option<crate::document_scope::ScopeMembership>,
     scope_clock: f64,
@@ -1854,6 +1870,7 @@ impl<'a> Session<'a> {
             list_patch_base: 1,
             row_window_base: 1,
             row_resource_base: 1,
+            prepared_text: Default::default(),
             plans: Default::default(),
             calls,
         })
@@ -2300,6 +2317,18 @@ impl<'a> Session<'a> {
         self.hosts.environment.as_deref().is_some_and(|env| env.has_table)
     }
 
+    pub fn prepared_text<T: Default + Send + 'static>(&self, replaced: fn(&mut T)) -> Option<&T> {
+        let owner = self.prepared_text.get_or_init(|| {
+            Box::new(PageText {
+                owner: T::default(),
+                replaced,
+            })
+        });
+        (owner.as_ref() as &dyn std::any::Any)
+            .downcast_ref::<PageText<T>>()
+            .map(|page| &page.owner)
+    }
+
     pub fn revision(&self) -> u64 {
         self.revision
     }
@@ -2357,6 +2386,9 @@ impl<'a> Session<'a> {
     }
 
     fn accept_revision(&mut self, revision: u64) {
+        if let Some(text) = self.prepared_text.get_mut() {
+            text.replaced();
+        }
         self.row_window_base = revision;
         self.row_resource_base = revision;
         if !self.protected.is_empty() {
