@@ -1,0 +1,91 @@
+name: Windows Foundation time zone control
+on:
+  push:
+    branches: ['check-editor-win-timezone']
+permissions: {}
+jobs:
+  foundation:
+    if: github.repository == 'lincoln-study/Loom' && github.event.repository.fork == true
+    runs-on: windows-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        swift: ['6.2.3', '6.4.4']
+    steps:
+      - uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-${{ matrix.swift }}-release
+          swift-build: ${{ matrix.swift }}-RELEASE
+      - name: Trace the four calls in separate Windows processes
+        shell: python
+        env:
+          REQUESTED_SWIFT: ${{ matrix.swift }}
+        run: |
+          import os
+          from pathlib import Path
+          import subprocess
+          import tempfile
+
+          if (os.environ["RUNNER_ENVIRONMENT"], os.environ["RUNNER_OS"], os.environ["RUNNER_ARCH"]) != ("github-hosted", "Windows", "X64"):
+              raise SystemExit("Requires a disposable Windows x64 runner")
+          version = subprocess.check_output(["swiftc", "--version"], text=True)
+          print(version, flush=True)
+          if os.environ["REQUESTED_SWIFT"] not in version:
+              raise SystemExit("Unexpected Swift toolchain")
+
+          source = r"""
+          import Foundation
+          import ucrt
+
+          func mark(_ step: String) {
+              _ = puts(step)
+              _ = fflush(nil)
+          }
+
+          let name = CommandLine.arguments[1]
+          mark("begin")
+          guard _putenv_s("TZ", name) == 0 else {
+              mark("putenv-failed")
+              exit(2)
+          }
+          mark("putenv-ok")
+          NSTimeZone.resetSystemTimeZone()
+          mark("reset-ok")
+          NSTimeZone.default = .current
+          mark("default-ok")
+          let current = TimeZone.current
+          mark("current-ok")
+          mark(current.identifier)
+          """
+          stages = ["begin", "putenv-ok", "reset-ok", "default-ok", "current-ok"]
+          zero = {"Etc/UTC", "UTC", "GMT", "Etc/GMT"}
+          cases = [("auto-name", "Etc/UTC")] + [("preset", name) for name in
+                   ("Etc/UTC", "UTC", "GMT", "Asia/Tokyo", "Europe/Berlin")]
+          modes = {"debug": ["-Onone", "-DDEBUG"], "release": ["-O"]}
+          failed = 0
+          with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as folder:
+              root = Path(folder)
+              (root / "main.swift").write_text(source, encoding="utf-8")
+              for mode, flags in modes.items():
+                  exe = root / (mode + ".exe")
+                  subprocess.run(["swiftc", "-swift-version", "5", *flags, "main.swift",
+                                  "-Xlinker", "/STACK:8388608", "-o", str(exe)], cwd=root, check=True)
+                  for kind, name in cases:
+                      env = os.environ.copy()
+                      env.pop("TZ", None)
+                      if kind == "preset":
+                          env["TZ"] = name
+                      label = f"{os.environ['REQUESTED_SWIFT']} {mode} {kind} {name}"
+                      print("START", label, flush=True)
+                      result = subprocess.run([str(exe), name], cwd=root, env=env, stdin=subprocess.DEVNULL,
+                                              stdout=subprocess.PIPE, timeout=20)
+                      lines = result.stdout.decode("utf-8", "replace").splitlines()
+                      valid = zero if name in zero else {name}
+                      ok = result.returncode == 0 and lines[:-1] == stages and lines[-1] in valid
+                      failed += int(not ok)
+                      print("PASS" if ok else "FAIL", label, f"exit=0x{result.returncode & 0xffffffff:08X}",
+                            "markers=", lines, flush=True)
+          total = len(modes) * len(cases)
+          print(f"Foundation control: {total-failed} passed, {failed} failed, {total} total")
+          raise SystemExit(int(failed != 0))
