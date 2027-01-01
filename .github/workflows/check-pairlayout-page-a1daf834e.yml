@@ -1,0 +1,43 @@
+name: Painted lines and page selection
+on:
+  push:
+    branches: ['check-pairlayout-page-a1daf834e']
+permissions:
+  contents: read
+jobs:
+  page:
+    if: github.repository == 'lincoln-study/Loom' && github.event.repository.fork == true
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26-intel, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    env:
+      CARGO_INCREMENTAL: '0'
+      RUST_MIN_STACK: '33554432'
+      MACOSX_DEPLOYMENT_TARGET: '14.0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 'a1daf834ed584c9acd98e7af5b76bd72d300ab1f'
+          persist-credentials: false
+      - uses: ./.github/actions/setup-ffmpeg
+        if: runner.os == 'Windows'
+      - name: Check page queries at the tested commit
+        shell: bash
+        working-directory: Devkit/gpui
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "a1daf834ed584c9acd98e7af5b76bd72d300ab1f"
+          for turn in 1 2 3; do
+            if rustup toolchain install 1.100.0 --profile minimal; then break; fi
+            if [ "$turn" = 3 ]; then exit 1; fi
+            sleep "$((turn * 10))"
+          done
+          cargo +1.100.0 test --release --locked --features capture,desktop-tools --lib -- page_lines_tests:: desktop_text_cache:: looking_up_a_never_link layout_and_paint_share_lines_bands_and_block_identity a_look_at_a_link_gives_its_frame_on_the_line_and_selects_nothing a_look_finds_a_word_and_leaves_the_selection_alone more_clicks_take_a_word_a_paragraph_or_the_whole_text --test-threads=1 2>&1 | tee "$RUNNER_TEMP/page.log"
+          grep -E 'test result: ok\. [1-9][0-9]* passed; 0 failed' "$RUNNER_TEMP/page.log"
+          grep -E 'page_lines_tests::.*ok' "$RUNNER_TEMP/page.log"
+          for case_name in capture_on_a_parent_retires_the_first_read_and_the_shielded_paint host_protection_retires_the_old_binding_and_the_replacement changing_capture_on_an_ancestor_does_not_rebind_the_old_paint a_spoken_query_before_paint_keeps_the_dark_link_ink a_spoken_query_before_paint_keeps_the_host_link_ink a_new_host_palette_reaches_the_measurer_before_repaint; do
+            grep -F "${case_name} ... ok" "$RUNNER_TEMP/page.log"
+          done
