@@ -132,6 +132,50 @@ final class TextBackendTests: XCTestCase {
         }
     }
 
+    func testAWiderWidthThatATextServesKeepsItsLines() throws {
+        LoomTextShapers.reset()
+        let system = TextSystem(theme: .light)
+        system.sharedBoxes = nil
+        func key(_ text: String, _ spacing: CGFloat, spans: Value = .null) -> TextKey {
+            var key = TextKey(text: text, font: FontSpec(size: 14), lineLimit: 0, align: .start, strike: false, underline: false, spans: spans)
+            key.kern = spacing
+            return key
+        }
+        let pulled: [Value] = [.record(["text": .string("at the station hell")]), .record(["text": .string("o"), "kern": .double(-20)])]
+        let texts = ["The meeting moved to Thursday so please bring photos and coffee for everyone", "office 12:45 שלום café near the 🎉 bridge and the station", "hello abcשלום and more abcשלום again hello"]
+        for key in texts.flatMap({ text in [0, -0.5, 3, 8].map { key(text, $0) } }) + [key("", 0, spans: .list(pulled))] {
+            var served = 0
+            for width in stride(from: CGFloat(20), through: 240, by: 3.5) {
+                let box = try XCTUnwrap(system.layout(key, width: width, generation: nil)), lines = box.lines.map(\.characterRange)
+                guard lines.count > 1 else { continue }
+                for wider in stride(from: width + 1, through: width + 60, by: 1) where box.serves(wider) {
+                    served += 1
+                    XCTAssertEqual(system.layout(key, width: wider, generation: nil)?.lines.map(\.characterRange), lines, "\(box.string), spacing \(key.kern), \(width) to \(wider)")
+                }
+            }
+            if key.kern == 0 { XCTAssertGreaterThan(served, 0, "\(key.text)") }
+        }
+    }
+
+    func testACutLineAnswersForABackgroundBehindItsMark() throws {
+        LoomTextShapers.reset()
+        let system = TextSystem(theme: .light)
+        for (words, most) in [(["the ", "meeting ", "moved ", "to ", "Thursday ", "so ", "please ", "check"], 0), (["the ", "שלום ", "moved ", "עולם ", "please ", "שלום"], 1), (["שלום ", "עולם ", "שלום ", "עולם"], 1)] {
+            var behind = 0
+            for (padding, width) in [0, 4].flatMap({ padding in stride(from: CGFloat(30), through: 200, by: 7).map { (padding, $0) } }) {
+                let spans = words.enumerated().map { index, word in
+                    Value.record(index == words.count - 2 ? ["text": .string(word), "background": .string("accent@0.15"), "backgroundPadding": .int(padding)] : ["text": .string(word)])
+                }
+                let key = TextKey(text: "", font: FontSpec(size: 14), lineLimit: 1, align: .start, strike: false, underline: false, spans: .list(spans))
+                let box = try XCTUnwrap(system.layout(key, width: width, generation: nil)), range = try XCTUnwrap(box.backgrounds.first).range
+                guard box.truncated, !box.lines[0].directionRuns.contains(where: { !$0.isToken && NSIntersectionRange($0.range, range).length > 0 }) else { continue }
+                behind += 1
+                XCTAssertLessThanOrEqual(box.backgroundFigures().count, most, "\(box.string) at \(width)")
+            }
+            XCTAssertGreaterThan(behind, 2, "\(words)")
+        }
+    }
+
     func testLinksCoverTheirGlyphs() throws {
         let sample = try XCTUnwrap(TextBackendSample.all.first { $0.name == "link" })
         let box = try box(sample, width: 110)

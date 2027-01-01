@@ -62,16 +62,6 @@ private extension LoomClusterLine.Glyphs {
 }
 
 extension LoomClusterLine {
-    package static func offsets(_ asks: [(line: LoomClusterLine, range: NSRange)], in text: NSString) -> [(start: CGFloat, end: CGFloat)] {
-        spots(asks.map { ($0.line, $0.range, false) }).map { ($0.start.primary, $0.end.primary) }
-    }
-
-    package func leftToRightSpan(of range: NSRange, in text: NSString) -> ClosedRange<CGFloat>? {
-        guard !containsRightToLeft else { return nil }
-        let start = caret(at: range.location).primary, end = caret(at: NSMaxRange(range)).primary
-        return min(start, end)...max(start, end)
-    }
-
     package func directionRuns(splitAt borders: [Int]) -> [LoomLineRun] {
         directionRuns.flatMap { run in
             let end = NSMaxRange(run.range)

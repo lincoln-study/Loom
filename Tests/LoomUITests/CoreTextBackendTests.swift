@@ -844,50 +844,6 @@ final class CaretOffsetTests: XCTestCase {
         return system + named.compactMap { NSFont(name: $0, size: 13) }
     }()
 
-    private func randomText(_ random: inout Seeded) -> NSMutableAttributedString {
-        let isTracked = random.chance(0.1)
-        let pool = isTracked ? [Self.latin] : random.pick(Self.pools), font = random.pick(Self.fonts)
-        let text = NSMutableAttributedString()
-        for _ in 0..<Int.random(in: 1...10, using: &random) {
-            text.append(NSAttributedString(string: random.pick(random.pick(pool)) + (random.chance(0.85) ? " " : ""), attributes: [.font: font]))
-        }
-        func part(_ random: inout Seeded) -> NSRange {
-            let start = Int.random(in: 0..<text.length, using: &random)
-            return NSRange(location: start, length: Int.random(in: 1...text.length - start, using: &random))
-        }
-        func character(_ random: inout Seeded) -> NSRange { NSRange(location: Int.random(in: 0..<text.length, using: &random), length: 1) }
-        if random.chance(0.5) { text.addAttribute(.foregroundColor, value: NSColor.red, range: part(&random)) }
-        if random.chance(0.2) { text.addAttribute(.font, value: random.pick(Self.fonts), range: part(&random)) }
-        if random.chance(0.15) { text.addAttribute(.kern, value: random.pick([-0.4, 0.5, 2.3] as [CGFloat]), range: part(&random)) }
-        if random.chance(0.4) { for _ in 0..<2 { text.addAttribute(.kern, value: random.pick([4, 4, 10, 3.3, -20, 0] as [CGFloat]), range: character(&random)) } }
-        if isTracked { text.addAttribute(NSAttributedString.Key(kCTTrackingAttributeName as String), value: random.pick([-0.4, 1] as [CGFloat]), range: part(&random)) }
-        if random.chance(0.1) { text.addAttribute(.ligature, value: random.pick([0, 2]), range: part(&random)) }
-        if random.chance(0.05) { text.addAttribute(.superscript, value: 1, range: part(&random)) }
-        if random.chance(0.1), let attachment = Self.attachment(width: random.pick([0, 16, 21.5])) {
-            text.insert(NSAttributedString(string: "\u{FFFC}", attributes: [.font: font, NSAttributedString.Key(kCTRunDelegateAttributeName as String): attachment]), at: character(&random).location)
-        }
-        if random.chance(0.1) {
-            let paragraph = NSMutableParagraphStyle()
-            paragraph.baseWritingDirection = random.pick([.rightToLeft, .leftToRight])
-            text.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: text.length))
-        }
-        return text
-    }
-
-    private static func attachment(width: CGFloat) -> CTRunDelegate? {
-        let widths: [CGFloat: CTRunDelegateGetWidthCallback] = [0: { _ in 0 }, 16: { _ in 16 }, 21.5: { _ in 21.5 }]
-        guard let getWidth = widths[width] else { return nil }
-        var callbacks = CTRunDelegateCallbacks(version: kCTRunDelegateVersion1, dealloc: { _ in }, getAscent: { _ in 10 }, getDescent: { _ in 2 }, getWidth: getWidth)
-        return CTRunDelegateCreate(&callbacks, nil)
-    }
-
-    private func ellipsis(_ token: String = "…", like text: NSAttributedString) -> CTLine {
-        var attributes = text.attributes(at: 0, effectiveRange: nil)
-        attributes[LoomCoreTextBackend.truncationTokenKey] = true
-        attributes[NSAttributedString.Key(kCTRunDelegateAttributeName as String)] = nil
-        return CTLineCreateWithAttributedString(NSAttributedString(string: token, attributes: attributes))
-    }
-
     private func wrapped(_ text: NSAttributedString, width: Double) -> [CTLine] {
         let typesetter = CTTypesetterCreateWithAttributedString(text)
         var lines: [CTLine] = [], start = 0
@@ -897,109 +853,6 @@ final class CaretOffsetTests: XCTestCase {
             start += count
         }
         return lines
-    }
-
-    private func compare(_ line: CTLine, _ text: NSAttributedString, _ random: inout Seeded, file: StaticString = #filePath, line place: UInt = #line) -> (asked: Int, answered: Int) {
-        let units = CTLineGetStringRange(line), end = units.location + units.length
-        var pairs: [(start: Int, end: Int, answer: (start: CGFloat, end: CGFloat)?)] = []
-        for start in units.location..<end {
-            let stop = Int.random(in: start + 1...end, using: &random)
-            pairs.append((start, stop, GlyphCarets(line, text: text.string as NSString).offsets(from: start, to: stop)))
-        }
-        var answered = 0
-        for pair in pairs {
-            guard let answer = pair.answer else { continue }
-            answered += 1
-            XCTAssertEqual(answer.start.bitPattern, CTLineGetOffsetForStringIndex(line, pair.start, nil).bitPattern, "\(pair) of \(units) in \(text)", file: file, line: place)
-            XCTAssertEqual(answer.end.bitPattern, CTLineGetOffsetForStringIndex(line, pair.end, nil).bitPattern, "\(pair) of \(units) in \(text)", file: file, line: place)
-        }
-        return (pairs.count, answered)
-    }
-
-    func testOffsetsReadFromGlyphsAreTheOnesCoreTextReturns() {
-        var random = Seeded(state: 11)
-        var asked = 0, answered = 0
-        for _ in 0..<600 {
-            let text = randomText(&random)
-            let whole = CTLineCreateWithAttributedString(text)
-            let width = CTLineGetTypographicBounds(whole, nil, nil, nil)
-            var lines = [whole] + wrapped(text, width: max(20, width * Double.random(in: 0.1...1, using: &random)))
-            for mode in [CTLineTruncationType.end, .middle, .start] {
-                CTLineCreateTruncatedLine(whole, width * Double.random(in: 0.2...1, using: &random), mode, ellipsis(like: text)).map { lines.append($0) }
-            }
-            for line in lines {
-                let counts = compare(line, text, &random)
-                asked += counts.asked
-                answered += counts.answered
-            }
-        }
-        XCTAssertGreaterThan(answered, asked / 10)
-    }
-
-    func testUnusualLinesKeepTheOffsetsOfCoreText() {
-        var random = Seeded(state: 3)
-        func text(_ string: String, _ font: LoomFont, _ attributes: [NSAttributedString.Key: Any] = [:], at range: NSRange? = nil) -> NSAttributedString {
-            let text = NSMutableAttributedString(string: string, attributes: [.font: font])
-            text.addAttributes(attributes, range: range ?? NSRange(location: 0, length: text.length))
-            return text
-        }
-        let system = LoomFont.systemFont(ofSize: 13), rightToLeft = NSMutableParagraphStyle()
-        rightToLeft.baseWritingDirection = .rightToLeft
-        let samples = [
-            text("To AVATAR Wave, fi", system),
-            text("kerned to nothing", system, [.kern: CGFloat(-20)], at: NSRange(location: 9, length: 1)),
-            text("a\u{200B}b \u{FEFF}c", system, [.kern: CGFloat(3)]),
-            text("AVATAR To", NSFont(name: "Helvetica", size: 12) ?? system, [NSAttributedString.Key(kCTTrackingAttributeName as String): 0.5]),
-            text("office fi ffi", NSFont(name: "HoeflerText-Regular", size: 14) ?? system, [.ligature: 2]),
-            text("Yo ffi and", NSFont(name: "LaoMN-Bold", size: 9) ?? system, [.foregroundColor: NSColor.red], at: NSRange(location: 5, length: 5)),
-            text("\u{1112}\u{1161}\u{11AB} and more", system, [.font: LoomFont.systemFont(ofSize: 15, weight: .bold)], at: NSRange(location: 2, length: 1)),
-            text("fluffy \u{202B}abc\u{202C} \n more words here", system),
-            text("only latin words ", system, [.paragraphStyle: rightToLeft]),
-            text("ffi Trey \u{301} 12:45 a", NSFont(name: "Georgia", size: 13.3) ?? system, [.paragraphStyle: rightToLeft]),
-            text("عندما the meeting moved ", system),
-            text(" ", system, [.paragraphStyle: rightToLeft]),
-            text("שלום  12:45 the word", system),
-        ]
-        for sample in samples {
-            let whole = CTLineCreateWithAttributedString(sample), token = ellipsis(like: sample), typesetter = CTTypesetterCreateWithAttributedString(sample)
-            var lines = (0..<sample.length).map { CTTypesetterCreateLine(typesetter, CFRange(location: $0, length: sample.length - $0)) }
-            lines += (1...sample.length).map { CTTypesetterCreateLine(typesetter, CFRange(location: 0, length: $0)) }
-            for width in stride(from: 8.0, through: CTLineGetTypographicBounds(whole, nil, nil, nil), by: 3) {
-                lines += wrapped(sample, width: width) + [CTLineCreateTruncatedLine(whole, width, .end, token) ?? token]
-            }
-            for line in lines { _ = compare(line, sample, &random) }
-        }
-    }
-
-    func testLinesCutWithATokenOfSeveralCharactersKeepTheirOffsets() {
-        var random = Seeded(state: 7)
-        for sample in ["Notes", "To AVATAR Wave", "The meeting 🎉 moved", "Привет, завтра в девять"] {
-            let text = NSAttributedString(string: sample, attributes: [.font: LoomFont.systemFont(ofSize: 13)]), whole = CTLineCreateWithAttributedString(text)
-            for token in ["...", "… more", " (12)"].map({ ellipsis($0, like: text) }) {
-                for type in [CTLineTruncationType.start, .middle, .end] {
-                    for width in stride(from: 4.0, through: CTLineGetTypographicBounds(whole, nil, nil, nil), by: 2) {
-                        guard let line = CTLineCreateTruncatedLine(whole, width, type, token) else { continue }
-                        _ = compare(line, text, &random)
-                    }
-                }
-            }
-        }
-    }
-
-    func testLinesCutAtEveryWidthKeepTheirOffsets() {
-        var random = Seeded(state: 5)
-        let samples = ["Meeting notes: the office moved to Friday, please check your calendar", "Привет, завтра в девять встреча у станции", "The meeting 🎉 moved 👍🏽 to Thursday, عندما نلتقي at the station", "日本語 テスト with some words"]
-        for (index, sample) in samples.enumerated() {
-            for size in [13, 15.75] as [CGFloat] {
-                let text = NSMutableAttributedString(string: sample, attributes: [.font: LoomFont.systemFont(ofSize: size)])
-                text.addAttribute(.kern, value: CGFloat(4), range: NSRange(location: 3 + index, length: 1))
-                text.addAttribute(.foregroundColor, value: NSColor.red, range: NSRange(location: 8, length: 5))
-                let whole = CTLineCreateWithAttributedString(text), token = ellipsis(like: text)
-                for width in stride(from: 12.0, through: CTLineGetTypographicBounds(whole, nil, nil, nil) + 4, by: 5) {
-                    for line in wrapped(text, width: width) + [CTLineCreateTruncatedLine(whole, width, .end, token) ?? token] { _ = compare(line, text, &random) }
-                }
-            }
-        }
     }
 
     func testHighlightsOfLaidOutTextKeepTheirSpans() throws {
@@ -1018,8 +871,12 @@ final class CaretOffsetTests: XCTestCase {
                 for line in box.lines {
                     let part = NSIntersectionRange(highlight, line.characterRange)
                     guard part.length > 0 else { continue }
-                    if padding == 0, !line.containsRightToLeft { XCTAssertNotNil(GlyphCarets(line, text: box.string).offsets(from: part.location, to: NSMaxRange(part))) }
-                    XCTAssertEqual(box.visualSpans(part, in: line), line.visualSpans(part))
+                    guard !line.containsRightToLeft else {
+                        XCTAssertEqual(box.visualSpans(part, in: line), line.visualSpans(part))
+                        continue
+                    }
+                    let first = CTLineGetStringRange(line).location + part.location - line.characterRange.location
+                    XCTAssertEqual(box.visualSpans(part, in: line), [CTLineGetOffsetForStringIndex(line, first, nil)...CTLineGetOffsetForStringIndex(line, first + part.length, nil)])
                 }
             }
         }
@@ -1100,24 +957,6 @@ final class CaretOffsetTests: XCTestCase {
             lines += 1
         }
         XCTAssertGreaterThan(lines, 3)
-    }
-
-    func testCommonLinesAreAnsweredFromTheirGlyphs() {
-        func answers(_ string: String, _ word: String, width: Double? = nil) -> Bool {
-            let text = NSMutableAttributedString(string: string, attributes: [.font: LoomFont.systemFont(ofSize: 13)])
-            let range = (string as NSString).range(of: word)
-            text.addAttribute(.foregroundColor, value: NSColor.red, range: range)
-            let whole = CTLineCreateWithAttributedString(text)
-            let line = width.flatMap { CTLineCreateTruncatedLine(whole, $0, .end, ellipsis(like: text)) } ?? whole
-            return GlyphCarets(line, text: string as NSString).offsets(from: range.location, to: NSMaxRange(range)) != nil
-        }
-        XCTAssertTrue(answers("the meeting moved to Thursday so please check your calendar", "Thursday"))
-        XCTAssertTrue(answers("the meeting moved to Thursday so please check your calendar", "the"))
-        XCTAssertTrue(answers("встреча завтра в девять", "завтра"))
-        XCTAssertTrue(answers("bring 🎉 and 👨‍👩‍👧 to the station today", "station"))
-        XCTAssertTrue(answers("the meeting عندما نلتقي", "meeting"))
-        XCTAssertTrue(answers("the meeting moved to Thursday so please check your calendar", "meeting", width: 120))
-        XCTAssertTrue(answers("the meeting moved to Thursday so please check your calendar", "please", width: 120))
     }
 
     func testLabelLineBreakAppliesWithoutAlignment() throws {
