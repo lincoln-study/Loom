@@ -3300,7 +3300,6 @@ pub fn loom_text_line_width(id: u32, line: u32) -> f32 {
     read_line(id, line, |l| l.width)
 }
 
-#[ffi_export]
 pub fn loom_text_x(id: u32, line: u32, byte: u32) -> f32 {
     read_line(id, line, |l| l.x(byte as usize))
 }
@@ -3342,6 +3341,16 @@ pub fn text_intervals(
 ) -> usize {
     read_line(id, line, |line| {
         let range = from as usize..to as usize;
+        if from == to {
+            if let Some(out) = output.first_mut() {
+                let edge = f64::from(line.x(range.start));
+                *out = LoomTextInterval {
+                    lower: edge,
+                    upper: edge,
+                };
+            }
+            return 1;
+        }
         if line.has_rtl {
             let intervals = line.extents(range);
             for (out, span) in output.iter_mut().zip(&intervals) {
@@ -4618,6 +4627,107 @@ pub mod tests {
         let source = picture.source.as_ref().unwrap();
         assert!(source.base == source.spans[0].style);
         loom_text_free(id);
+        reset();
+    }
+
+    #[test]
+    fn collapsed_intervals_follow_the_byte_caret_even_past_the_painted_width() {
+        let mut forward = shaped(&[(0, 0.), (3, 18.)], 26., 4, 0., false);
+        forward.segments[0].text = "ffix".into();
+        let mut backward = shaped(&[(4, 0.), (0, 10.)], 30., 6, 0., true);
+        backward.segments[0].text = "لام".into();
+        let block = Block {
+            lines: vec![Arc::new(forward), Arc::new(backward)],
+            source: Storage::Plain,
+            ascent: 0.,
+            descent: 0.,
+        };
+        let id = STATE.with_borrow_mut(|s| store(s, Arc::new(block)));
+        for (row, byte, expected) in [
+            (0, 1, 11.),
+            (0, 2, 17.),
+            (0, 4, 31.),
+            (1, 0, 35.),
+            (1, 2, 25.),
+            (1, 6, 5.),
+        ] {
+            assert_eq!(loom_text_x(id, row, byte), expected);
+            check_caret(id, row, byte);
+        }
+        assert_eq!(
+            text_intervals(id, 1, 0, 0, true, [].as_mut_slice().into()),
+            1
+        );
+        let mut out = [LoomTextInterval::default()];
+        assert_eq!(
+            text_intervals(id, 2, 1, 1, false, out.as_mut_slice().into()),
+            0
+        );
+        loom_text_free(id);
+        assert_eq!(
+            text_intervals(id, 0, 1, 1, false, out.as_mut_slice().into()),
+            0
+        );
+        assert_eq!((out[0].lower, out[0].upper), (0., 0.));
+    }
+
+    fn check_caret(id: u32, row: u32, byte: u32) {
+        let expected = f64::from(loom_text_x(id, row, byte));
+        for mixed in [false, true] {
+            let mut out = [LoomTextInterval {
+                lower: -1.,
+                upper: -1.,
+            }];
+            let count = text_intervals(id, row, byte, byte, mixed, out.as_mut_slice().into());
+            assert_eq!(count, 1);
+            assert_eq!(
+                (out[0].lower, out[0].upper),
+                (expected, expected),
+                "{row} {byte} {mixed}"
+            );
+        }
+    }
+
+    #[test]
+    fn collapsed_intervals_match_carets_across_tabs_cuts_and_empty_rows() {
+        install_bundled();
+        let base = style(400., 0.);
+        for text in [
+            "ffi\te\u{301} 👩‍👩‍👧  ",
+            "abc אבג 42",
+            "لام\tאב 12",
+            "one two three",
+        ] {
+            let end = text.len();
+            let cut = text.find(' ').unwrap();
+            let mut rows = vec![Row {
+                range: 0..end,
+                cut: None,
+            }];
+            for hidden in [0..cut, cut..end, cut..cut + 1] {
+                rows.push(Row {
+                    range: 0..end,
+                    cut: Some(hidden),
+                });
+            }
+            rows.push(Row {
+                range: end + 1..end + 1,
+                cut: None,
+            });
+            rows.push(Row {
+                range: end + 2..end + 5,
+                cut: None,
+            });
+            let full = format!("{text}\n\nend");
+            let id = laid_out(&[(&full, base.clone())], &base, &rows);
+            assert_eq!(block(id).unwrap().lines.len(), rows.len());
+            for row in 0..rows.len() as u32 {
+                for byte in 0..=full.len() as u32 {
+                    check_caret(id, row, byte);
+                }
+            }
+            loom_text_free(id);
+        }
         reset();
     }
 

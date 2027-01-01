@@ -149,7 +149,11 @@ public final class TextBlock {
         loom_text_free(id)
     }
 
-    func x(_ line: Int, _ byte: Int) -> Double { Double(loom_text_x(id, UInt32(line), UInt32(byte))) }
+    func x(_ line: Int, _ byte: Int) -> Double {
+        var caret = LoomTextInterval()
+        loom_text_ranges(id, UInt32(line), UInt32(byte), UInt32(byte), runsRightToLeft, &caret, 1)
+        return caret.lowerBound
+    }
     func glyph(_ line: Int, _ byte: Int) -> (left: Double, right: Double) {
         let glyph = loom_text_glyph(id, UInt32(line), UInt32(byte))
         return (Double(glyph.left), Double(glyph.right))
@@ -180,7 +184,7 @@ public final class TextBlock {
     func rects(_ from: Int, _ to: Int, for region: Region = .text, origin: (Int) -> CGPoint = { _ in .zero }) -> [CGRect] {
         rows(from, to).flatMap { line -> [CGRect] in
             let at = origin(line), (above, below) = reach(line, region), y = at.y + CGFloat(baselines[line]) - above
-            return extents(line, from, to).map { CGRect(x: at.x + CGFloat($0.lowerBound), y: y, width: CGFloat($0.upperBound - $0.lowerBound), height: above + below) }
+            return rects(line, from, to, left: at.x, band: (y, above + below))
         }
     }
 
@@ -200,30 +204,25 @@ public final class TextBlock {
         }
     }
 
-    private func extents(_ line: Int, _ from: Int, _ to: Int, lineBreak: Double? = nil) -> ArraySlice<LoomTextInterval> {
+    private func rects(_ line: Int, _ from: Int, _ to: Int, left: CGFloat, band: (y: CGFloat, height: CGFloat), selecting: Bool = false) -> [CGRect] {
         let last = end(line)
         let a = max(from, start(line)), b = min(to, last)
-        guard a < b else {
-            guard let lineBreak, from <= last, to > last, start(line + 1) > last else { return [] }
-            let edge = x(line, last)
-            return [LoomTextInterval(lowerBound: min(edge, edge + lineBreak), upperBound: max(edge, edge + lineBreak))]
-        }
-        let room = Int(intervalCounts[line])
+        guard a < b || selecting && from <= last && to > last && start(line + 1) > last else { return [] }
+        let room = a == b ? 0 : Int(intervalCounts[line])
         var spans = [LoomTextInterval](repeating: LoomTextInterval(), count: max(1, room))
         let count = id == 0 ? 0 : loom_text_ranges(id, UInt32(line), UInt32(a), UInt32(b), runsRightToLeft, &spans, spans.count)
-        if count == 0, room == 0 {
+        if a < b, count == 0, room == 0 {
             let edge = !runsRightToLeft && b == last ? widths[line] : min(widths[line], 0)
             spans[0] = LoomTextInterval(lowerBound: min(0, edge), upperBound: max(0, edge))
-            return spans[...]
         }
-        return spans.prefix(count)
+        return spans.prefix(room == 0 ? 1 : count).map { CGRect(x: left + CGFloat($0.lowerBound), y: band.y, width: CGFloat($0.upperBound - $0.lowerBound), height: band.height) }
     }
 
     func selectionRects(_ range: Range<Int>, lineHeight: CGFloat, origin: (Int) -> CGPoint) -> [CGRect] {
         (0..<lines).flatMap { line -> [CGRect] in
             let at = origin(line)
             let band = LoomSelectionShapeModel.band(baseline: at.y + CGFloat(baselines[line]), lineHeight: lineHeight, metrics: lineMetrics[line])
-            return extents(line, range.lowerBound, range.upperBound, lineBreak: 0).map { CGRect(x: at.x + CGFloat($0.lowerBound), y: band.y, width: CGFloat($0.upperBound - $0.lowerBound), height: band.height) }
+            return rects(line, range.lowerBound, range.upperBound, left: at.x, band: band, selecting: true)
         }
     }
 

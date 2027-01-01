@@ -159,7 +159,6 @@ bool loom_text_private_roll_matches(uint64_t page, uint32_t block, const char *_
 void loom_text_free(uint32_t id);
 bool loom_text_is_outdated(uint32_t id);
 float loom_text_ascent(uint32_t id);
-float loom_text_x(uint32_t id, uint32_t line, uint32_t byte);
 LoomTextExtent loom_text_extent(uint32_t id, uint32_t line, uint32_t start, uint32_t end);
 LoomTextGlyph loom_text_glyph(uint32_t id, uint32_t line, uint32_t byte);
 typedef struct { double lowerBound, upperBound; } LoomTextInterval;
