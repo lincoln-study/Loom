@@ -47,24 +47,17 @@ extension TextBox {
             if let bounds = hostDecoration?.bounds, !bounds.isEmpty { out = out.union(bounds) }
             return out.isNull ? .zero : out
         }
-        var out: CGRect
-        if let glyph = Self.inkLock.withLock({ cachedGlyphInk }) {
-            out = glyph == .zero ? .null : glyph
-        } else {
-            let decorated = key.underline || key.strike || !key.spans.isNull || key.markdown == LoomRichMarkdown.mode
-            out = CGRect.null
-            for (line, o) in zip(lines, origins) {
-                var b = (minX: CGFloat.infinity, minY: CGFloat.infinity, maxX: -CGFloat.infinity, maxY: -CGFloat.infinity)
-                guard LoomGlyphInk.shared.bounds(line, into: &b) else { return nil }
-                if decorated {
-                    let t = line.typographicBounds
-                    b = (min(b.minX, t.minX), min(b.minY, t.minY), max(b.maxX, t.maxX), max(b.maxY, t.maxY))
-                }
-                guard b.maxX > b.minX, b.maxY > b.minY else { continue }
-                out = out.union(CGRect(x: o.x + b.minX, y: o.y - b.maxY, width: b.maxX - b.minX, height: b.maxY - b.minY))
+        let decorated = key.underline || key.strike || !key.spans.isNull || key.markdown == LoomRichMarkdown.mode
+        var out = CGRect.null
+        for (line, o) in zip(lines, origins) {
+            var b = (minX: CGFloat.infinity, minY: CGFloat.infinity, maxX: -CGFloat.infinity, maxY: -CGFloat.infinity)
+            guard LoomGlyphInk.shared.bounds(line, into: &b) else { return nil }
+            if decorated {
+                let t = line.typographicBounds
+                b = (min(b.minX, t.minX), min(b.minY, t.minY), max(b.maxX, t.maxX), max(b.maxY, t.maxY))
             }
-            let glyph = out.isNull ? .zero : out
-            Self.inkLock.withLock { cachedGlyphInk = glyph }
+            guard b.maxX > b.minX, b.maxY > b.minY else { continue }
+            out = out.union(CGRect(x: o.x + b.minX, y: o.y - b.maxY, width: b.maxX - b.minX, height: b.maxY - b.minY))
         }
         if !backgrounds.isEmpty {
             for case let (.rounded(rect, _), _) in backgroundFigures() where !rect.isEmpty {

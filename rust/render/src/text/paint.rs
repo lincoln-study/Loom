@@ -80,33 +80,12 @@ impl Paint {
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
-pub struct Range {
-    pub start: usize,
-    pub length: usize,
-}
-
-pub fn ink(colors: &[Range], span: Range, token: bool) -> isize {
-    if token {
-        return -1;
-    }
-    colors
-        .iter()
-        .position(|c| {
-            c.start <= span.start && c.start.saturating_add(c.length) >= span.start.saturating_add(span.length)
-        })
-        .map_or(-1, |i| i as isize)
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
 pub struct Line {
-    pub span: Range,
     pub top: f64,
     pub bottom: f64,
     pub min_y: f64,
     pub max_y: f64,
     pub drifts: bool,
-    pub truncated: bool,
     pub recolor: bool,
     pub native_inks: bool,
 }
@@ -118,36 +97,20 @@ pub enum Mode {
     Skip,
     Line,
     Runs,
-    Color,
-    Split,
     Recolor,
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct LinePaint {
-    pub mode: Mode,
-    pub index: isize,
-    pub save: bool,
-}
-
 impl Line {
-    pub fn paint(self, colors: &[Range]) -> LinePaint {
-        let mut index = -1;
-        let mode = if self.bottom < self.min_y || self.top > self.max_y {
+    pub fn paint(self) -> Mode {
+        if self.bottom < self.min_y || self.top > self.max_y {
             Mode::Skip
-        } else if !colors.is_empty() {
-            index = ink(colors, self.span, self.truncated || self.drifts);
-            if index >= 0 { Mode::Color } else { Mode::Split }
         } else if self.recolor {
             Mode::Recolor
         } else if self.native_inks || self.drifts {
             Mode::Runs
         } else {
             Mode::Line
-        };
-        let save = matches!(mode, Mode::Color | Mode::Split) && !self.drifts;
-        LinePaint { mode, index, save }
+        }
     }
 }
 
@@ -271,43 +234,12 @@ mod tests {
     }
 
     #[test]
-    fn splits_overlapping_ink_and_truncation_without_coloring_tokens() {
-        let span = Range { start: 2, length: 5 };
-        let colors = [Range { start: 1, length: 3 }, span];
-        let line = Line {
-            span,
-            ..Line::default()
-        };
-        assert_eq!(
-            line.paint(&colors),
-            LinePaint {
-                mode: Mode::Color,
-                index: 1,
-                save: true
-            }
-        );
-        assert_eq!(ink(&colors, span, true), -1);
-        assert_eq!(line.paint(&colors[..1]).mode, Mode::Split);
-        assert_eq!(
-            Line {
-                truncated: true,
-                ..line
-            }
-            .paint(&colors)
-            .mode,
-            Mode::Split
-        );
-        let rtl = Line { drifts: true, ..line };
-        assert_eq!(
-            rtl.paint(&colors),
-            LinePaint {
-                mode: Mode::Split,
-                index: -1,
-                save: false
-            }
-        );
-        assert_eq!(rtl.paint(&[]).mode, Mode::Runs);
-        assert_eq!(Line { recolor: true, ..rtl }.paint(&[]).mode, Mode::Recolor);
+    fn a_line_with_new_colours_or_drifting_letters_is_drawn_run_by_run() {
+        let plain = Line::default();
+        assert_eq!(plain.paint(), Mode::Line);
+        assert_eq!(Line { drifts: true, ..plain }.paint(), Mode::Runs);
+        assert_eq!(Line { native_inks: true, ..plain }.paint(), Mode::Runs);
+        assert_eq!(Line { recolor: true, drifts: true, ..plain }.paint(), Mode::Recolor);
     }
 
     #[test]
@@ -319,16 +251,15 @@ mod tests {
             max_y: 9.,
             ..Line::default()
         };
-        assert_eq!(line.paint(&[]).mode, Mode::Line);
-        assert_eq!(Line { bottom: 4.9, ..line }.paint(&[]).mode, Mode::Skip);
+        assert_eq!(line.paint(), Mode::Line);
+        assert_eq!(Line { bottom: 4.9, ..line }.paint(), Mode::Skip);
         assert_eq!(
             Line {
                 top: 9.,
                 bottom: 11.,
                 ..line
             }
-            .paint(&[])
-            .mode,
+            .paint(),
             Mode::Line
         );
         assert_eq!(
@@ -337,8 +268,7 @@ mod tests {
                 bottom: 11.,
                 ..line
             }
-            .paint(&[])
-            .mode,
+            .paint(),
             Mode::Skip
         );
     }

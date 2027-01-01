@@ -142,17 +142,12 @@ typedef struct {
 #define LOOM_TEXT_SKIP 0u
 #define LOOM_TEXT_LINE 1u
 #define LOOM_TEXT_RUNS 2u
-#define LOOM_TEXT_COLOR 3u
-#define LOOM_TEXT_SPLIT 4u
-#define LOOM_TEXT_RECOLOR 5u
-typedef struct { size_t start, length; } LoomPaintRange;
+#define LOOM_TEXT_RECOLOR 3u
 typedef struct {
-    LoomPaintRange span;
     double top, bottom, min_y, max_y;
-    bool drifts, truncated, recolor, native_inks;
+    bool drifts, recolor, native_inks;
 } LoomPaintLine;
-typedef struct { uint32_t mode; intptr_t index; bool save; } LoomLinePaint;
-size_t loom_text_steps(LoomTextPaint paint, uint32_t *_Nonnull steps, size_t capacity, const LoomPaintLine *_Nonnull lines, size_t count, const LoomPaintRange *_Nonnull colors, size_t inks, LoomLinePaint *_Nonnull ops);
+size_t loom_text_steps(LoomTextPaint paint, uint32_t *_Nonnull steps, size_t capacity, const LoomPaintLine *_Nonnull lines, size_t count, uint32_t *_Nonnull modes);
 typedef struct { double x, y, width, height; } LoomPaintBounds;
 LoomPaintBounds loom_text_image_place(LoomPaintBounds frame, size_t width, size_t height, double image_scale, double scale, bool shown, bool only, bool spoiler);
 

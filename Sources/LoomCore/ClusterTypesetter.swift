@@ -9,16 +9,6 @@ extension LoomTypesetter {
     package static func field(_ spacer: LoomTextSpacer) -> Any? { Double(spacer.width) }
 
     public static func lineWidth(_ line: LoomClusterLine) -> CGFloat { line.metrics.inkWidth }
-
-    public static func truncate(_ original: LoomClusterLine, maxWidth: CGFloat, truncation: LoomTextTruncation,
-                                token: () -> LoomClusterLine) -> (line: LoomClusterLine, truncated: Bool) {
-        let line = original.fitted(in: maxWidth, truncation: truncation, token: token) { $0 } ?? original
-        return (line, line !== original)
-    }
-
-    package static func truncated(_ line: LoomClusterLine, width: CGFloat, truncation: LoomTextTruncation, token: LoomClusterLine) -> LoomClusterLine? {
-        line.fitted(in: width, truncation: truncation, token: { token }) { _ in nil }
-    }
 }
 
 public struct LoomShapedRun {
@@ -28,8 +18,6 @@ public struct LoomShapedRun {
 }
 
 extension LoomClusterLine {
-    public func truncated(to width: CGFloat, token: LoomClusterLine) -> LoomClusterLine? { fitted(in: width, truncation: .end, token: { token }) { _ in nil } }
-
     public var runs: [LoomShapedRun] {
         var parts: [(first: Glyphs, range: NSRange)] = []
         for glyph in glyphs {
@@ -72,30 +60,9 @@ extension LoomClusterLine {
         return min(start, end)...max(start, end)
     }
 
-    package func directionRuns(splitAt borders: [Int]) -> [LoomLineRun] {
-        directionRuns.flatMap { run in
-            let end = NSMaxRange(run.range)
-            let cuts = [run.range.location] + borders.filter { $0 > run.range.location && $0 < end } + [end]
-            return zip(cuts, cuts.dropFirst()).map { start, end in
-                let part = NSRange(location: start, length: end - start)
-                return LoomLineRun(range: part, extent: glyphExtent(of: part), isRightToLeft: run.isRightToLeft, isToken: run.isToken)
-            }
-        }
-    }
-
-    package func keepsGlyphs(recoloredAt borders: [Int], in text: NSString) -> Bool {
-        borders.allSatisfy { border in
-            !NSLocationInRange(border, characterRange) || border == characterRange.location || glyphs.contains { $0.isToken || $0.range.location == border }
-        }
-    }
-
     package func runEdge(at index: Int) -> CGFloat? {
         guard let run = directionRuns.first(where: { $0.range.location == index }), !run.isRightToLeft else { return nil }
         return run.extent?.minX
-    }
-
-    package func edge(insideRunAt index: Int) -> CGFloat? {
-        glyphs.first { !$0.isToken && $0.range.location == index }?.x
     }
 }
 #endif
