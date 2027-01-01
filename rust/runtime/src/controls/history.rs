@@ -158,6 +158,9 @@ impl<T> History<T> {
         }
         true
     }
+    pub fn has_next_action(&self) -> bool {
+        !self.active.is_empty()
+    }
     pub fn next_action(&mut self) -> Option<Change<T>> {
         if let Some(item) = self.active.pop() {
             return Some(item);

@@ -19,7 +19,7 @@ extension LoomTextEditor {
 
     @discardableResult
     public func insertAttachment(_ attachment: LoomTextInlineAttachment) -> Bool {
-        unmark()
+        guard finishInput() else { return false }
         return edit(.other, replacing: selection, with: attachmentString(attachment), checks: true)
     }
 

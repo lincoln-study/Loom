@@ -1,4 +1,7 @@
+mod live;
+
 use super::{
+    keys::Selection,
     lines::{Edges, Edit, Given, Height, Line, Paragraph, Window, common, union},
     selection::Typing,
     source::{Edge, Font, ParagraphStyle, Style, Styled, Text, breaks_line},
@@ -145,6 +148,7 @@ impl Settings {
     }
 }
 
+#[derive(Clone)]
 struct Entry {
     length: usize,
     known: Option<Arc<Paragraph>>,
@@ -197,8 +201,79 @@ pub enum NumberedStep {
         typing: Option<u32>,
         remember: bool,
     },
+    Reset {
+        range: Range<usize>,
+        units: Vec<u16>,
+        runs: Vec<Run<usize>>,
+    },
+    Select(Selection),
+    OfferSelection(Selection),
+    Filtered {
+        question: u64,
+        range: Range<usize>,
+    },
+    Correct {
+        range: Range<usize>,
+        units: Vec<u16>,
+        token: u64,
+        quotes: bool,
+        ask: bool,
+    },
+    Erase {
+        range: Range<usize>,
+        ask: bool,
+    },
+    Propose {
+        range: Range<usize>,
+        units: Vec<u16>,
+        runs: Vec<Run<usize>>,
+    },
+    Restyle {
+        range: Range<usize>,
+        runs: Vec<Run<usize>>,
+        typing: Option<u32>,
+    },
+    Inspect,
+    BreakGroup,
+    ClearHistory(Option<u64>),
+    BeginGroup,
+    EndGroup,
+    Register {
+        owner: Option<u64>,
+        action: u64,
+    },
+    Replay {
+        redo: bool,
+    },
+    ContinueHistory,
+    Mark {
+        typing: Option<u32>,
+        replacing: Option<Range<usize>>,
+        units: Vec<u16>,
+        clause: Range<usize>,
+        ask: bool,
+    },
+    Insert {
+        typing: Option<u32>,
+        replacing: Option<Range<usize>>,
+        units: Vec<u16>,
+        ask: bool,
+    },
+    Unmark {
+        ask: bool,
+    },
+    Cancel,
+    Answer {
+        question: u64,
+        accept: bool,
+    },
     Undo,
     Redo,
+}
+
+enum HistoryItem {
+    Edit(Replacement),
+    Action(u64),
 }
 
 struct Replacement {
@@ -206,12 +281,21 @@ struct Replacement {
     units: Vec<u16>,
     runs: Vec<Run<usize>>,
     typing: u32,
+    selection: Selection,
 }
 
 struct Numbered {
+    live: bool,
     table: Numbers<Arc<Style>>,
     typing: u32,
-    history: History<Replacement>,
+    history: History<HistoryItem>,
+    action: Option<u64>,
+    selection: Selection,
+    composition: Option<live::Composition>,
+    pending: Option<(Replacement, live::Follow)>,
+    question: u64,
+    offered: Option<Selection>,
+    group: Option<(live::Group, usize)>,
 }
 
 impl Numbered {
@@ -219,9 +303,17 @@ impl Numbered {
         let mut table = Numbers::default();
         table.empty = empty;
         Self {
+            live: false,
             table,
             typing: empty.paragraph,
             history: History::new(100),
+            action: None,
+            selection: Selection::default(),
+            composition: None,
+            pending: None,
+            question: 0,
+            offered: None,
+            group: None,
         }
     }
 
@@ -232,7 +324,16 @@ impl Numbered {
         if self.table.registered().all(|number| held.contains(&number)) {
             return Vec::new();
         }
-        for change in self.history.values() {
+        for change in self
+            .history
+            .values()
+            .filter_map(|item| match item {
+                HistoryItem::Edit(change) => Some(change),
+                HistoryItem::Action(_) => None,
+            })
+            .chain(self.pending.iter().map(|(edit, _)| edit))
+            .chain(self.composition.iter().map(|mark| &mark.original))
+        {
             held.insert(change.typing);
             held.extend(change.runs.iter().map(|run| run.number));
         }
@@ -250,8 +351,23 @@ impl Numbered {
     }
 
     fn apply(&mut self, layout: &mut Layout, step: NumberedStep) -> Option<()> {
-        let table = &self.table;
         match step {
+            NumberedStep::Reset { range, units, runs } => {
+                if range != (0..layout.text.len()) {
+                    return None;
+                }
+                self.apply(
+                    layout,
+                    NumberedStep::Replace {
+                        range,
+                        units,
+                        runs,
+                        typing: None,
+                        remember: false,
+                    },
+                )?;
+                self.clear_history();
+            }
             NumberedStep::Replace {
                 range,
                 units,
@@ -259,6 +375,7 @@ impl Numbered {
                 typing,
                 remember,
             } => {
+                let table = &self.table;
                 let length = runs.iter().try_fold(0usize, |length, run| {
                     table.look(run.number)?;
                     (run.text > 0).then_some(())?;
@@ -271,48 +388,58 @@ impl Numbered {
                 {
                     return None;
                 }
+                self.close_group();
+                let table = &self.table;
+                self.pending = None;
+                self.offered = None;
+                self.composition = None;
                 if remember {
                     self.history.add(
-                        None,
-                        layout.inverse(range.clone(), units.len(), self.typing),
+                        Some(0),
+                        HistoryItem::Edit(layout.inverse(
+                            range.clone(),
+                            units.len(),
+                            self.typing,
+                            self.selection,
+                        )),
                     );
                 } else {
-                    self.history.clear();
+                    self.history.remove(0);
                 }
                 let caret = range.start + length;
                 layout.install(table, range, &units, runs);
+                self.selection = live::caret(caret);
+                let at = if remember { caret } else { layout.text.len() };
                 self.typing = typing
-                    .or_else(|| table.typing(caret, layout.text.len(), |at| layout.text.number(at)))
+                    .or_else(|| table.typing(at, layout.text.len(), |at| layout.text.number(at)))
                     .unwrap_or(table.empty.paragraph);
             }
-            NumberedStep::Undo | NumberedStep::Redo => {
+            NumberedStep::Undo | NumberedStep::Redo | NumberedStep::Replay { .. } => {
+                self.close_group();
                 let phase = match step {
-                    NumberedStep::Undo if self.history.can_undo(true, false) => Phase::Undoing,
-                    NumberedStep::Redo if self.history.can_redo(true) => Phase::Redoing,
+                    NumberedStep::Undo | NumberedStep::Replay { redo: false }
+                        if self.history.can_undo(true, false) =>
+                    {
+                        Phase::Undoing
+                    }
+                    NumberedStep::Redo | NumberedStep::Replay { redo: true }
+                        if self.history.can_redo(true) =>
+                    {
+                        Phase::Redoing
+                    }
                     _ => return None,
                 };
-                self.history.apply(
-                    phase,
-                    true,
-                    |_| {},
-                    |history, change| {
-                        let Replacement {
-                            range,
-                            units,
-                            runs,
-                            typing,
-                        } = change.value;
-                        history.add(
-                            None,
-                            layout.inverse(range.clone(), units.len(), self.typing),
-                        );
-                        layout.install(table, range, &units, runs);
-                        self.typing = typing;
-                    },
-                );
+                if !self.history.start(phase) {
+                    return None;
+                }
+                self.pending = None;
+                self.offered = None;
+                self.cancel(layout);
+                self.advance(layout, matches!(step, NumberedStep::Replay { .. }));
             }
+            step => self.live(layout, step)?,
         }
-        let style = table.look(self.typing)?.style.clone();
+        let style = self.table.look(self.typing)?.style.clone();
         layout.typing.height = Layout::typed_height(&style.font);
         layout.typing.style = style;
         let paragraph = layout.typing.style.paragraph;
@@ -329,6 +456,8 @@ impl Numbered {
 #[derive(Default)]
 pub struct Layout {
     numbered: Option<Box<Numbered>>,
+    changed: Option<(Range<usize>, usize)>,
+    corrected: Option<(u64, Range<usize>)>,
     text: Text,
     empty_style: Option<Arc<Style>>,
     settings: Settings,
@@ -386,6 +515,25 @@ impl Layout {
             tops: vec![0.],
             ..Self::default()
         }
+    }
+
+    pub fn take_live(&mut self) -> Option<Self> {
+        if !self.numbered.as_ref()?.live {
+            return None;
+        }
+        let picture = Self {
+            text: self.text.clone(),
+            empty_style: self.empty_style.clone(),
+            settings: self.settings.clone(),
+            entries: self.entries.clone(),
+            starts: self.starts.clone(),
+            tops: self.tops.clone(),
+            used: self.used,
+            given: self.given,
+            typing: self.typing.clone(),
+            ..Self::default()
+        };
+        Some(std::mem::replace(self, picture))
     }
 
     pub fn text(&self) -> &Text {
@@ -467,8 +615,16 @@ impl Layout {
         registrations: Vec<(u32, Attribute, Look<Arc<Style>>)>,
         step: NumberedStep,
     ) -> Option<Vec<u32>> {
+        self.changed = None;
+        self.corrected = None;
         let first = self.numbered.is_none();
-        if first != empty.is_some() || first && !self.text.is_empty() {
+        if first {
+            if empty.is_none() || !self.text.is_empty() {
+                return None;
+            }
+        } else if empty.is_some()
+            && !matches!(&step, NumberedStep::Restyle {range, ..} if range == &(0..0))
+        {
             return None;
         }
         let mut state = self
@@ -494,7 +650,27 @@ impl Layout {
                     state.table.look(number)?;
                 }
             }
+            let interrupted = state.history.has_next_action()
+                && state.action.is_none()
+                && !matches!(
+                    &step,
+                    NumberedStep::ContinueHistory | NumberedStep::Restyle { .. }
+                );
+            let editing = !matches!(
+                &step,
+                NumberedStep::Replace {
+                    remember: false,
+                    ..
+                }
+            );
             state.apply(self, step)?;
+            state.live |= editing;
+            if interrupted && self.changed.is_some() {
+                state.clear_history();
+            }
+            if let Some(empty) = empty {
+                state.table.empty = empty;
+            }
             Some(state.release(&self.text))
         })();
         if result.is_none() {
@@ -508,12 +684,19 @@ impl Layout {
         result
     }
 
-    fn inverse(&self, range: Range<usize>, length: usize, typing: u32) -> Replacement {
+    fn inverse(
+        &self,
+        range: Range<usize>,
+        length: usize,
+        typing: u32,
+        selection: Selection,
+    ) -> Replacement {
         Replacement {
             range: range.start..range.start + length,
             units: self.text.units()[range.clone()].to_vec(),
             runs: self.text.numbers(range).collect(),
             typing,
+            selection,
         }
     }
 
@@ -524,12 +707,56 @@ impl Layout {
         units: &[u16],
         runs: Vec<Run<usize>>,
     ) {
-        self.text.numbered = true;
-        let styles = runs.into_iter().map(|run| Run {
-            number: run.number,
-            text: (run.text, table.look(run.number).unwrap().style.clone()),
+        self.changed = Some(match self.changed.take() {
+            None => (range.clone(), units.len()),
+            Some((old, length)) => {
+                let start = old.start.min(range.start);
+                let end = (old.start + length).max(range.end);
+                (
+                    start..old.end + (end - (old.start + length)),
+                    end - start - range.len() + units.len(),
+                )
+            }
         });
-        self.replace_runs(range, units, styles);
+        self.text.numbered = true;
+        let mut end = range.end;
+        let mut runs = runs;
+        for run in self.text.numbers(range.end..self.text.len()) {
+            if table
+                .look(run.number)
+                .is_none_or(|look| look.size.is_some())
+            {
+                break;
+            }
+            end += run.text;
+            runs.push(run);
+        }
+        let mut previous = range
+            .start
+            .checked_sub(1)
+            .and_then(|i| self.text.style(i))
+            .map(|style| style.font.clone());
+        let styles = runs.into_iter().map(|run| {
+            let look = table.look(run.number).unwrap();
+            let mut style = look.style.clone();
+            if look.size.is_none()
+                && let Some(font) = previous.take()
+            {
+                Arc::make_mut(&mut style).font = font;
+            }
+            previous = Some(style.font.clone());
+            Run {
+                number: run.number,
+                text: (run.text, style),
+            }
+        });
+        if end == range.end {
+            self.replace_runs(range, units, styles);
+        } else {
+            let mut replacement = units.to_vec();
+            replacement.extend_from_slice(&self.text.units()[range.end..end]);
+            self.replace_runs(range.start..end, &replacement, styles);
+        }
     }
 
     pub fn replace(
@@ -776,8 +1003,15 @@ impl Layout {
             None => self.empty_style.as_ref(),
         };
         let mut style = last.map(|style| style.paragraph).unwrap_or_default();
-        let height =
-            Height::of(last.map_or(&self.settings.plain, |style| &style.font)).ending(&style);
+        let inherited = length.checked_sub(1).and_then(|at| {
+            let number = self.text.number(at)?;
+            let look = self.numbered.as_ref()?.table.look(number)?;
+            look.size.is_none().then(|| self.text.style(at)).flatten()
+        });
+        let font = inherited
+            .or(last)
+            .map_or(&self.settings.plain, |style| &style.font);
+        let height = Height::of(font).ending(&style);
         let before = self.settings.before(&style, length == 0, length);
         let top = self.top(self.entries.len());
         let rect = self.settings.rect(before + height, length);

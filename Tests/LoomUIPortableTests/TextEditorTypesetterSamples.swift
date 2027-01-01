@@ -47,7 +47,7 @@ enum TextEditorSample {
 
 extension TextEditorLines {
     convenience init(_ text: NSAttributedString, width: CGFloat, padding: CGFloat = 0) {
-        self.init(width: width, padding: padding)
+        self.init(width: width, padding: padding, formatted: false)
         setText(text)
     }
 }
