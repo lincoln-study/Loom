@@ -1,0 +1,40 @@
+name: PageKeys Windows
+on:
+  push:
+    branches: [check-pagekeys-windows]
+permissions:
+  contents: read
+jobs:
+  windows:
+    if: github.event.repository.fork == true
+    runs-on: windows-latest
+    timeout-minutes: 120
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_TARGET_DIR: ${{ github.workspace }}\target-pagekeys
+      RUST_MIN_STACK: 33554432
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify the tested source
+        shell: pwsh
+        run: |
+          git log -2 --format="%H %s"
+          if ((git rev-parse HEAD^) -ne "8ffb0ec3143e44a3de2253072f9e0ce0e5e9131c") { throw "unexpected source revision" }
+          git diff --exit-code HEAD^ HEAD -- Devkit rust
+      - uses: ./.github/actions/setup-ffmpeg
+      - name: PageKeys and Windows caller
+        working-directory: Devkit/gpui
+        run: cargo test --locked --features capture --lib page_keys -- --test-threads=1
+      - name: GPUI suite
+        if: always()
+        working-directory: Devkit/gpui
+        run: cargo test --locked --features capture,desktop-tools -- --test-threads=1
+      - name: Lifecycle caller
+        if: always()
+        working-directory: Devkit/desktop/Tests/lifecycle
+        run: cargo test --locked -- --test-threads=1
