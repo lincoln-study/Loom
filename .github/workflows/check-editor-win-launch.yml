@@ -1,0 +1,112 @@
+name: Locate hosted editor startup failure on Windows
+on:
+  push:
+    branches: ['check-editor-win-launch']
+permissions:
+  contents: read
+jobs:
+  hosted:
+    if: github.repository == 'lincoln-study/Loom' && github.event.repository.fork == true
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      LOOM_REV: '955866e7010a493b635fa6030ff566ca042d15df'
+      LOOM_PORTABLE: '1'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_JOBS: '4'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.LOOM_REV }}
+          persist-credentials: false
+      - name: Verify the tested commit and allocate temporary output
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') { throw 'Disposable Windows runner required' }
+          if ($env:LOOM_REV -cnotmatch '^[a-f0-9]{40}$' -or (git rev-parse HEAD) -cne $env:LOOM_REV) { throw 'Wrong source revision' }
+          $dir = Join-Path $env:RUNNER_TEMP ("loom-" + [guid]::NewGuid().ToString('N').Substring(0,12))
+          $null = New-Item -ItemType Directory -Path "$dir\evidence" -Force
+          "MATRIX_WORK=$dir" >> $env:GITHUB_ENV
+          "LOOM_HOST_LIBRARY=$dir\native\debug" >> $env:GITHUB_ENV
+          "LOOM_RUST_LIBRARY=$dir\native\debug" >> $env:GITHUB_ENV
+          "Loom $env:LOOM_REV" | Set-Content "$dir\evidence\source.txt"
+          Get-FileHash Devkit/desktop/Tests/ime/hosted.py, Devkit/desktop/Tests/ime/hosted/main.swift |
+            ForEach-Object { "$($_.Hash) $([IO.Path]::GetFileName($_.Path))" } >> "$dir\evidence\source.txt"
+      - uses: compnerd/gha-setup-swift@main
+        with:
+          swift-version: swift-6.2.3-release
+          swift-build: 6.2.3-RELEASE
+      - name: Build GPUI with the matching Rust bridge
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          swift --version
+          rustc --version
+          python --version
+          cargo rustc --manifest-path Devkit/gpui/Cargo.toml --target-dir "$env:MATRIX_WORK\native" --locked --lib --crate-type cdylib --features capture,loom-bridge/language-server
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item "$env:LOOM_HOST_LIBRARY\loom_gpui.dll.lib" "$env:LOOM_HOST_LIBRARY\loom_gpui.lib"
+      - name: Trace startup stages in a disposable copy
+        shell: python
+        run: |
+          from pathlib import Path
+          root = Path('Devkit/desktop')
+          locations = {
+            'Tests/ime/hosted/main.swift': ['let environment =', 'let program =', 'let window =', 'let attributes:', 'let first =', 'let second =', 'let view =', 'window.root.addSubview', 'let editor =', 'editor.attach', 'editor.setAttributedText', 'editor.onTextChange', 'return (view, editor)', 'window.router.', 'window.makeFirstResponder(first.view)', 'first.editor.select(', 'Thread {', 'report(["editor": "first", "event": "ready"])', 'exit(try program.run'],
+            'Sources/LoomDesktop/HostProgram.swift': ['options = try Options(', 'ZoneData.install()', 'SystemTimeZone.use()', 'SystemTimeZone.follow()', 'Log.verbose =', 'Desktop.installPlatform(', 'HostAudio.install()', 'Desktop.installSpeller(', 'Desktop.followMainQueue()', 'DesktopStage.install(', 'let stage = try DesktopStage(', 'stage.show()', 'PresentedWindows.shared.start(']
+          }
+          for filename,prefixes in locations.items():
+              p = root/filename
+              lines = p.read_text(encoding="utf-8").splitlines(True)
+              out = []
+              for i,line in enumerate(lines,1):
+                  if line.strip().startswith(tuple(prefixes)):
+                      msg = p.name + ' ' + str(i)
+                      print(msg, line.strip()[:55])
+                      out.append(' '*(len(line)-len(line.lstrip()))+'FileHandle.standardError.write(Data("stage '+msg+'\\n".utf8))\n')
+                  out.append(line)
+              p.write_text(''.join(out),encoding="utf-8")
+      - name: Build the instrumented sample
+        shell: pwsh
+        run: |
+          $argsForBuild = @('--package-path', 'Devkit/desktop', '--scratch-path', "$env:MATRIX_WORK\swift")
+          swift build @argsForBuild --product HostedEditorInput -j 4 -Xswiftc -suppress-warnings
+          if ($LASTEXITCODE -ne 0) {
+            swift build @argsForBuild --product HostedEditorInput -j 2 -Xswiftc -suppress-warnings
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          $bin = swift build @argsForBuild --show-bin-path
+          Copy-Item "$env:LOOM_HOST_LIBRARY\loom_gpui.dll" $bin
+          "HOSTED_EXE=$bin\HostedEditorInput.exe" >> $env:GITHUB_ENV
+      - name: Record startup and the failing stack of this test program
+        shell: python
+        timeout-minutes: 5
+        run: |
+          import os, subprocess, shutil
+          from pathlib import Path
+          exe = Path(os.environ["HOSTED_EXE"])
+          os.chdir(exe.parent)
+          assert exe.name == "HostedEditorInput.exe" and exe.is_file()
+          args = [str(exe),"--size","420x300","--scale","1"]
+          for cmd in [args, [str(exe)]]:
+              p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+              try:
+                  p.wait(8)
+              except subprocess.TimeoutExpired:
+                  p.kill()
+              a,b = p.communicate()
+              print("Exit",hex(p.returncode),a[:1600].decode(errors="replace"),b[:2200].decode(errors="replace"),flush=True)
+              if b'"ready"' in a:
+                  print("Reached ready")
+                  break
+          else:
+              lldb = shutil.which("lldb.exe")
+              if lldb:
+                  try:
+                      r = subprocess.run([lldb,"--batch","-o","run","-k","thread backtrace -c 24","--"]+args,stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,timeout=45)
+                      print(r.stdout.decode(errors="replace")[-6000:])
+                  except subprocess.TimeoutExpired:
+                      print('Debugger time limit')
+              raise SystemExit("The sample stopped before ready")
