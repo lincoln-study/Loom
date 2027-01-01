@@ -4,7 +4,7 @@ import LoomCore
 
 extension LoomTextEditor {
     public func select(_ range: NSRange) {
-        unmark()
+        guard finishInput() else { return }
         setSelection(clamp(range), user: true)
     }
 

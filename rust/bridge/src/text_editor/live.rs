@@ -197,7 +197,12 @@ impl Output {
         });
     }
 
-    pub(super) fn disposition(&mut self, layout: &Layout, key: Option<KeyResult>) {
+    pub(super) fn disposition(
+        &mut self,
+        layout: &Layout,
+        key: Option<KeyResult>,
+        outstanding: Option<u64>,
+    ) {
         match key {
             Some(KeyResult::Ignored) => self.0.push(0),
             Some(KeyResult::Command(name)) => {
@@ -206,11 +211,17 @@ impl Output {
                 self.0.extend_from_slice(name.as_bytes());
             }
             _ => {
-                if let Some((id, pose)) = layout.selection_question() {
+                if let Some((id, pose)) = layout
+                    .selection_question()
+                    .filter(|q| Some(q.0) != outstanding)
+                {
                     self.0.push(3);
                     self.0.extend(id.to_le_bytes());
                     self.range(&(pose.anchor.min(pose.head)..pose.anchor.max(pose.head)));
-                } else if let Some((id, range, units, runs)) = layout.change_question() {
+                } else if let Some((id, range, units, runs)) = layout
+                    .change_question()
+                    .filter(|q| Some(q.0) != outstanding)
+                {
                     self.0.push(4);
                     self.0.extend(id.to_le_bytes());
                     self.replacement(&range, units, runs);

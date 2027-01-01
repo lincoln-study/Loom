@@ -591,7 +591,13 @@ impl Layout {
         self.changed = None;
         self.corrected = None;
         let first = self.numbered.is_none();
-        if first != empty.is_some() || first && !self.text.is_empty() {
+        if first {
+            if empty.is_none() || !self.text.is_empty() {
+                return None;
+            }
+        } else if empty.is_some()
+            && !matches!(&step, NumberedStep::Restyle {range, ..} if range == &(0..0))
+        {
             return None;
         }
         let mut state = self
@@ -618,6 +624,9 @@ impl Layout {
                 }
             }
             state.apply(self, step)?;
+            if let Some(empty) = empty {
+                state.table.empty = empty;
+            }
             Some(state.release(&self.text))
         })();
         if result.is_none() {

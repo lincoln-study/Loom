@@ -27,7 +27,14 @@ public class LoomTextEditor: NSObject {
     public private(set) weak var view: LoomView?
     public var keyHandler: ((LoomPlatformEvent) -> Bool)?
     public var typingAttributes: [NSAttributedString.Key: Any] { didSet { typeLines(); typingChanged = lines.live } }
-    public var defaultAttributes: [NSAttributedString.Key: Any] { didSet { typeLines() } }
+    public var defaultAttributes: [NSAttributedString.Key: Any] {
+        didSet {
+            typeLines()
+            if lines.live, lines.handle != nil, !(oldValue as NSDictionary).isEqual(defaultAttributes as NSDictionary) {
+                _ = lines.send(.edit(.restyle, NSRange(), NSAttributedString(string: "")))
+            }
+        }
+    }
     public var textInset = CGSize.zero { didSet { layout() } }
     public var isEditable = true { didSet { restartBlink(); refresh() } }
     public var allowsRichPaste = false
@@ -236,7 +243,7 @@ public class LoomTextEditor: NSObject {
 
     @discardableResult
     public func replace(_ range: NSRange, with text: NSAttributedString) -> Bool {
-        unmark()
+        guard finishInput() else { return false }
         return edit(.other, replacing: clamp(range), with: text, checks: true)
     }
 
@@ -307,7 +314,7 @@ public class LoomTextEditor: NSObject {
     func performAction(_ name: String, sender: Any?) -> Bool {
         let moving = name.hasPrefix("move") || name.hasPrefix("page")
         if moving, lines.live {
-            guard commitMarkedText(forDeletion: false) else { return true }
+            guard finishInput() else { return true }
             return applyStep(.movement(name, deleting: false))
         }
         if moving, let pose = movement(for: name) {
@@ -326,8 +333,7 @@ public class LoomTextEditor: NSObject {
         case "paste:", "pasteAsPlainText:":
             return paste(rich: name == "paste:" && allowsRichPaste)
         case "undo:", "redo:":
-            guard isEditable else { return false }
-            unmark()
+            guard isEditable, finishInput() else { return false }
             breakUndoCoalescing()
             let undoes = name == "undo:"
             guard undoes ? history.canUndo : history.canRedo else { return false }
@@ -440,15 +446,13 @@ public class LoomTextEditor: NSObject {
     private func copySelection() -> Bool { selection.length > 0 && writeCopy(exportedText(in: selection)) }
 
     func paste(rich: Bool) -> Bool {
-        guard isEditable else { return false }
-        unmark()
+        guard isEditable, finishInput() else { return false }
         if pasteIsHandled() { return true }
         return pastedText(rich: rich).map { insertPasted($0) } ?? false
     }
 
     func insertPasted(_ text: NSAttributedString) -> Bool {
-        guard isEditable else { return false }
-        unmark()
+        guard isEditable, finishInput() else { return false }
         return edit(.other, replacing: selection, with: text, checks: true)
     }
 

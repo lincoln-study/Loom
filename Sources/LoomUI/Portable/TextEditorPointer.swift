@@ -24,7 +24,7 @@ extension LoomTextEditor {
         case .primaryDown:
             takeFocus()
             if composing, inputMethodTakes(event) { return true }
-            unmark()
+            guard finishInput() else { return true }
             select(event, at: point, from: nil)
         case .primaryDragged:
             if let pending = pendingDrag {

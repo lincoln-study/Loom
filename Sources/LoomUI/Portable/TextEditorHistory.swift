@@ -19,12 +19,10 @@ extension LoomTypesetEditor {
     public var isApplyingHistory: Bool { editedText.isApplying }
 
     public func registerUndo(_ action: @escaping () -> Void) {
-        if !isApplyingHistory { breakUndoCoalescing() }
         editedText.register(action)
     }
 
     public func clearHistory() {
-        breakUndoCoalescing()
         history.removeAllActions()
     }
 }

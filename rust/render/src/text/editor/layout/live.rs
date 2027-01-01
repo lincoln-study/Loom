@@ -376,6 +376,34 @@ impl Numbered {
                 self.typing = *number;
             }
         }
+        match step {
+            NumberedStep::BreakGroup => self.close_group(),
+            NumberedStep::Register { owner, action } => {
+                self.close_group();
+                self.history.add(owner, HistoryItem::Action(action));
+            }
+            NumberedStep::BeginGroup => {
+                self.close_group();
+                self.history.begin();
+            }
+            NumberedStep::EndGroup => {
+                self.close_group();
+                self.history.end();
+            }
+            NumberedStep::ClearHistory(owner) => {
+                self.close_group();
+                if let Some(owner) = owner {
+                    self.history.remove(owner);
+                } else {
+                    self.history.clear();
+                }
+            }
+            _ => return self.change(layout, step),
+        }
+        Some(())
+    }
+
+    fn change(&mut self, layout: &mut Layout, step: NumberedStep) -> Option<()> {
         self.offered = None;
         if let NumberedStep::Drop {
             source,
@@ -505,30 +533,9 @@ impl Numbered {
         }
         self.pending = None;
         match step {
-            NumberedStep::BreakGroup => self.close_group(),
-            NumberedStep::Register { owner, action } => {
-                self.close_group();
-                self.history.add(owner, HistoryItem::Action(action));
-            }
             NumberedStep::ContinueHistory => {
                 self.action?;
                 self.advance(layout);
-            }
-            NumberedStep::BeginGroup => {
-                self.close_group();
-                self.history.begin();
-            }
-            NumberedStep::EndGroup => {
-                self.close_group();
-                self.history.end();
-            }
-            NumberedStep::ClearHistory(owner) => {
-                self.close_group();
-                if let Some(owner) = owner {
-                    self.history.remove(owner);
-                } else {
-                    self.history.clear();
-                }
             }
             NumberedStep::OfferSelection(mut selection) => {
                 selection.anchor = selection.anchor.min(layout.text.len());

@@ -54,7 +54,11 @@ extension LoomTextEditor {
     }
 
     public func unmark() {
-        _ = commitMarkedText(forDeletion: false)
+        _ = finishInput()
+    }
+
+    func finishInput() -> Bool {
+        commitMarkedText(forDeletion: false) || !lines.live
     }
 
     func commitMarkedText(forDeletion: Bool) -> Bool {

@@ -36,7 +36,7 @@ extension LoomTextEditor {
     func drop(_ action: LoomTextDropAction, at point: CGPoint, fromSelf: Bool, text: () -> NSAttributedString? = { nil }) -> Bool {
         endDrag()
         guard action != .none else { return false }
-        unmark()
+        guard finishInput() else { return false }
         let index = self.index(at: point), source = fromSelf ? draggedRange : nil
         if fromSelf { guard let source, source.location >= 0, source.length >= 0, source.length <= length, source.location <= length - source.length else { return false } }
         if lines.live, let source {

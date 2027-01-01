@@ -179,8 +179,7 @@ extension LoomTextEditor {
     }
 
     private func changeCase(_ change: TextEditorCaseChange) -> Bool {
-        guard isEditable else { return false }
-        unmark()
+        guard isEditable, finishInput() else { return false }
         let range = selection.length > 0 ? selection : wordRange(at: head)
         guard range.length > 0 else { return false }
         let original = lines.text.attributedSubstring(from: range)
@@ -192,8 +191,7 @@ extension LoomTextEditor {
     }
 
     private func replaceInSelection(_ kind: LoomTextCheckingSession.SubstitutionKinds) -> Bool {
-        guard isEditable, length > 0 else { return false }
-        unmark()
+        guard isEditable, length > 0, finishInput() else { return false }
         let initial = selection, range = initial.length > 0 ? initial : NSRange(location: 0, length: length)
         let ordered = substitutions(kind, in: range).filter { $0.range.length == 0 || ($0.range.location >= range.location && NSMaxRange($0.range) <= NSMaxRange(range)) }.sorted { $0.range.location > $1.range.location }
         guard !ordered.isEmpty else { return true }
@@ -268,7 +266,7 @@ extension LoomTypesetEditor {
     }
 
     public func correct(_ misspelling: LoomMisspelling, with guess: String) {
-        unmark()
+        guard finishInput() else { return }
         apply(TextEditorSpellingChoice(range: misspelling.range, word: misspelling.word, replacement: guess))
     }
 

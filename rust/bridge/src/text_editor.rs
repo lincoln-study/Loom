@@ -710,6 +710,8 @@ pub fn lay(id: u64, input: &[u8]) -> LoomBridgeAnswer {
                 state.change = Change::Numbered { registrations: vec![], empty: None, step };
                 key = Some(result);
             }
+            let outstanding = editor.layout.selection_question().map(|q| q.0)
+                .or_else(|| editor.layout.change_question().map(|q| q.0));
             let released = state.apply(editor)?;
             let mut output = Output::default();
             let layout = &mut editor.layout;
@@ -732,7 +734,7 @@ pub fn lay(id: u64, input: &[u8]) -> LoomBridgeAnswer {
                 });
                 if live {
                     output.live(layout);
-                    if check.is_none() { output.disposition(layout, key); }
+                    if check.is_none() { output.disposition(layout, key, outstanding); }
                 }
             }
             Some((output, layout.selection().head, layout.take_correction()))

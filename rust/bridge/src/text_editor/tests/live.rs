@@ -353,3 +353,30 @@ fn only_windows_takes_the_following_space_on_word_move_and_erase() {
         assert!(free(id));
     }
 }
+
+#[test]
+fn a_restyle_inside_a_marked_question_does_not_repeat_or_lose_the_question() {
+    let id = open(0, &[]).id;
+    released(id, &with_numbers(0..0, "a", true, 1));
+    let marked = packet(8, "ni")
+        .flags(&[false])
+        .counts(&[2, 2])
+        .flags(&[true]);
+    assert_eq!(reply(id, marked).marked, Some(1..3));
+    let (ticket, proposal) = reply(id, packet(9, "你").flags(&[false, true]))
+        .question
+        .unwrap();
+    assert_eq!(proposal.text, "你");
+    let style = packet(17, "").flags(&[false]).counts(&[0]).flags(&[false]);
+    assert!(reply(id, style).question.is_none());
+    assert!(reply(id, packet(15, "")).question.is_none());
+    let mut answer = packet(12, "");
+    answer.0.0.extend(ticket.to_le_bytes());
+    let accepted = reply(id, answer.flags(&[true]));
+    assert_eq!(accepted.patch.unwrap().text, "你");
+    assert_eq!(text(id), "a你");
+    assert!(accepted.undo);
+    reply(id, packet(13, ""));
+    assert_eq!(text(id), "a");
+    assert!(free(id));
+}

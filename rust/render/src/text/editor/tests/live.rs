@@ -1,6 +1,6 @@
 use super::*;
 use NumberedStep::*;
-use loom_runtime::controls::numbers::Run;
+use loom_runtime::controls::numbers::{EmptyTexts, Run};
 
 fn step(layout: &mut Layout, step: NumberedStep) -> Vec<u32> {
     layout.numbered_step(None, vec![], step).unwrap()
@@ -789,4 +789,81 @@ fn ending_typing_inside_a_host_group_keeps_the_group_open() {
     assert!(!layout.can_undo());
     step(&mut layout, Redo);
     check(&layout, "ab", (2, 2), None);
+}
+
+#[test]
+fn registering_an_undo_action_while_answering_keeps_the_commit_and_the_host_action() {
+    let mut layout = numbered("ab", &[(2, 1)]);
+    mark(&mut layout, "かん", 2..2);
+    step(&mut layout, insert("漢", true));
+    let question = layout.change_question().unwrap().0;
+    step(&mut layout, BeginGroup);
+    step(
+        &mut layout,
+        Register {
+            owner: None,
+            action: 7,
+        },
+    );
+    assert_eq!(layout.change_question().unwrap().0, question);
+    step(
+        &mut layout,
+        Answer {
+            question,
+            accept: true,
+        },
+    );
+    step(&mut layout, EndGroup);
+    check(&layout, "ab漢", (3, 3), None);
+    step(&mut layout, Undo);
+    check(&layout, "ab", (2, 2), None);
+    assert_eq!(layout.history_action(), Some(7));
+    step(&mut layout, ContinueHistory);
+    assert!(layout.history_action().is_none());
+    assert!(!layout.can_undo());
+}
+
+#[test]
+fn refreshed_defaults_take_effect_on_an_empty_reset_or_selection_and_release_the_old_look() {
+    for reset in [false, true] {
+        let mut layout = numbered("", &[]);
+        let defaults = EmptyTexts {
+            paragraph: 2,
+            code: 2,
+            quote: 2,
+            author: 2,
+            caption: 2,
+        };
+        let refresh = || Restyle {
+            range: 0..0,
+            runs: vec![],
+            typing: None,
+        };
+        assert!(
+            layout
+                .numbered_step(Some(defaults), vec![], refresh())
+                .is_none()
+        );
+        assert_eq!(layout.typing_number(), Some(0));
+        layout
+            .numbered_step(Some(defaults), vec![registration(2, 0, 2, 2)], refresh())
+            .unwrap();
+        assert_eq!(layout.typing_number(), Some(0));
+        let released = if reset {
+            step(
+                &mut layout,
+                Reset {
+                    range: 0..0,
+                    units: vec![],
+                    runs: vec![],
+                },
+            )
+        } else {
+            step(&mut layout, Select(Selection::default()))
+        };
+        assert!(released.contains(&0));
+        assert_eq!(layout.typing_number(), Some(2));
+        step(&mut layout, insert("a", false));
+        assert_eq!(layout.text().number(0), Some(2));
+    }
 }

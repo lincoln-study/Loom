@@ -8,7 +8,8 @@ enum TextEditorKeys {
     }
 
     static func command(for event: LoomInputEvent, on platform: LoomSystem = .current) -> String? {
-        return loom_editor_command(platform == .mac, platform == .windows, event.keyCode, letter(event), UInt32(truncatingIfNeeded: event.eventModifiers.rawValue))
+        let modifiers = event.eventModifiers
+        return loom_editor_command(platform == .mac, platform == .windows, event.keyCode, letter(event), UInt32(truncatingIfNeeded: modifiers.rawValue))
             .map { String(cString: $0) }
     }
 }

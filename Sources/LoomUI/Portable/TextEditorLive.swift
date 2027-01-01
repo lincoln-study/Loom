@@ -51,7 +51,6 @@ extension LoomTextEditor {
         verticalGoal = answer.goal
         typingAttributes = answer.typing
         typingChanged = false
-        openGroup = answer.group.map { ($0 ? .typing : .deleting, head) }
         if case let .selection(id, proposed) = answer.result {
             let before = editState
             let filtered = selectionFilter?(proposed, selection) ?? proposed

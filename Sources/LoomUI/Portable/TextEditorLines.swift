@@ -202,10 +202,14 @@ public class LoomEditorText: TextEditorHistory {
         onEdit?(NSRange(location: range.location, length: length), length - range.length, true, true)
     }
 
-    func replace(_ range: NSRange, with text: NSAttributedString) {
+    private func store(_ range: NSRange, with text: NSAttributedString) {
         changesItself = true
         storage.replaceExactly(in: range, with: text.storable)
         changesItself = false
+    }
+
+    func replace(_ range: NSRange, with text: NSAttributedString) {
+        store(range, with: text)
         edited(range, length: text.length)
     }
 
@@ -271,27 +275,24 @@ public class LoomEditorText: TextEditorHistory {
         guard step != nil, let answer = TextEditorAnswer(&reader, fields: { attributes.values[$0]?.fields }) else { return nil }
         (undoAvailable, redoAvailable) = (answer.canUndo, answer.canRedo)
         groupingLevel = answer.level
+        if editor?.lines === self { editor?.openGroup = answer.group.map { ($0 ? .typing : .deleting, answer.head) } }
         releaseActions(except: answer.held, performing: answer.action)
         if let change = answer.change {
-            changesItself = true
-            storage.replaceExactly(in: change.range, with: change.text.storable)
-            changesItself = false
+            store(change.range, with: change.text)
         }
         return answer
     }
 
     private func packet(_ change: (start: Int, old: Int, new: Int), marks: (TextEditorPacket, Int), reset: Bool, step: TextEditorStep?) -> TextEditorPacket {
-        let source = step?.replacement ?? storage
-        let range = step?.replacement.map { NSRange(location: 0, length: $0.length) } ?? NSRange(location: change.start, length: change.new)
+        let replacement = step?.replacement
+        let range = replacement.map { NSRange(location: 0, length: $0.length) } ?? NSRange(location: change.start, length: change.new)
         var fonts: [LoomFont] = [], styles: [(Int, [NSAttributedString.Key: Any], TextEditorParagraphStyle)] = []
-        let attributes = reset || change.old > 0 || change.new > 0 || step?.replacement != nil || step?.carriesTyping == true ? self.attributes : nil
+        let attributes = reset || change.old > 0 || change.new > 0 || replacement != nil || step?.carriesTyping == true ? self.attributes : nil
         var empty: LoomEditorEmptyTexts?, added: [LoomEditorAttribute] = [], runs: [(length: Int, style: Int)] = []
-        if reset {
-            attributes?.reset(&empty, adding: &added)
-            if live, let attributes, empty == nil {
-                let plain = attributes.number(editor?.defaultAttributes ?? [:], adding: &added)
-                empty = (plain, plain, plain, plain, plain)
-            }
+        if reset { attributes?.reset(&empty, adding: &added) }
+        if live, let attributes, empty == nil, reset || replacement?.length == 0 && step?.carriesTyping == true {
+            let plain = attributes.number(editor?.defaultAttributes ?? [:], adding: &added)
+            empty = (plain, plain, plain, plain, plain)
         }
         var next: Int?
         if let editor, let attributes, reset || step?.carriesTyping == true && editor.typingChanged && !editor.composing {
@@ -302,38 +303,33 @@ public class LoomEditorText: TextEditorHistory {
             fonts.append(font)
             return fonts.count - 1
         }
-        func look(_ fields: [NSAttributedString.Key: Any], font: LoomFont) -> Int {
-            styles.append((index(font), fields, TextEditorParagraphStyle(fields[.paragraphStyle])))
+        func look(_ fields: [NSAttributedString.Key: Any], font: LoomFont, paragraph: TextEditorParagraphStyle? = nil) -> Int {
+            styles.append((index(font), fields, paragraph ?? TextEditorParagraphStyle(fields[.paragraphStyle])))
             return styles.count - 1
         }
-        var units = [UInt16](repeating: 0, count: range.length)
+        var units = [UInt16](repeating: 0, count: step == nil ? range.length : 0)
         if range.length > 0 {
             if step == nil { characters.getCharacters(&units, range: range) }
             var last = range.location > 0 ? LoomFont.attribute(storage.attribute(.font, at: range.location - 1, effectiveRange: nil)) : nil
-            source.enumerateAttributes(in: range, options: []) { fields, part, _ in
+            (replacement ?? storage).enumerateAttributes(in: range, options: []) { fields, part, _ in
                 let font = LoomFont.attribute(fields[.font]) ?? last ?? .systemFont(ofSize: 12)
                 last = font
-                if let attributes {
-                    var values = fields
-                    if !live { values[.font] = font }
-                    runs.append((part.length, attributes.number(values, adding: &added)))
-                } else {
-                    runs.append((part.length, look(fields, font: font)))
-                }
+                var values = fields
+                if attributes != nil, !live { values[.font] = font }
+                let style = attributes?.number(values, adding: &added) ?? look(fields, font: font)
+                runs.append((part.length, style))
             }
         }
         let unstyled = index(LoomFont.named("Helvetica", size: 12) ?? .systemFont(ofSize: 12)), plain = index(typing.plain)
-        let typed = styles.count
-        styles.append((index(typing.font), [:], typing.paragraph))
+        let typed = look([:], font: typing.font, paragraph: typing.paragraph)
         for entry in added { _ = look(entry.fields, font: LoomFont.attribute(entry.fields[.font]) ?? typing.plain) }
         let given = given()
         var packet = TextEditorPacket(), tail = TextEditorPacket()
-        var tag: UInt8 = attributes != nil ? 1 : formatted ? 5 : 0
-        var replaced = NSRange(location: change.start, length: change.old)
-        if let step { (tag, replaced, units) = step.write(&tail, editor: editor) }
+        let (tag, replaced, text) = step?.write(&tail, editor: editor)
+            ?? (attributes != nil ? 1 : formatted ? 5 : 0, NSRange(location: change.start, length: change.old), units)
         packet.byte(tag)
         packet.range(replaced)
-        packet.units(units)
+        packet.units(text)
         packet.list(fonts) { $0.font($1) }
         packet.list(styles) { packet, style in
             let (font, fields, original) = style
