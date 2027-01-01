@@ -1,12 +1,23 @@
-use std::collections::HashMap;
+use std::{collections::VecDeque, time::SystemTime};
 
 const LEFT: &str = "key left by the page ";
 const SHORTCUTS: &str = "0123456789DEFGHJKLMNOPQRSTW";
+const SHIFT: u32 = 1;
 const CONTROL: u32 = 2;
 const CONTROL_OR_ALT: u32 = 6;
+const MAX_PENDING: usize = 64;
+
+struct Press {
+    key: u32,
+    modifiers: u32,
+    ticket: Option<String>,
+}
 
 #[derive(Default)]
-pub struct PageKeys(HashMap<String, u32>);
+pub struct PageKeys {
+    pending: VecDeque<Press>,
+    cleared: Option<u128>,
+}
 
 pub fn script(channel: &str) -> String {
     format!(
@@ -14,8 +25,13 @@ pub fn script(channel: &str) -> String {
     const channel = {channel};
     if (!channel) return;
     const send = channel.postMessage.bind(channel), later = setTimeout;
+    const frame = Math.random().toString(36).slice(2);
+    let next = 0;
     addEventListener("keydown", event => {{
-        if (event.isTrusted && event.ctrlKey && !event.altKey) later(() => event.defaultPrevented || send("{LEFT}" + event.keyCode));
+        if (!event.isTrusted || !event.ctrlKey || event.altKey || !"{SHORTCUTS}".includes(String.fromCodePoint(event.keyCode))) return;
+        const ticket = Date.now() + "." + frame + "." + ++next;
+        send("{LEFT}down " + event.keyCode + " " + Number(event.shiftKey) + " " + ticket);
+        later(() => send("{LEFT}" + (event.defaultPrevented ? "kept " : "offer ") + ticket));
     }}, true);
 }})();"#
     )
@@ -31,16 +47,59 @@ pub fn name(key: u32) -> Option<String> {
 }
 
 impl PageKeys {
+    pub fn clear(&mut self) {
+        if self.pending.iter().any(|press| press.ticket.is_none()) {
+            self.cleared = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).ok().map(|time| time.as_millis());
+        }
+        self.pending.clear();
+    }
+
     pub fn asks_first(&mut self, name: &str, modifiers: u32) -> bool {
-        if modifiers & CONTROL_OR_ALT == CONTROL {
-            self.0.insert(name.to_owned(), modifiers);
+        if modifiers & CONTROL_OR_ALT == CONTROL && let [key @ (b'a'..=b'z' | b'0'..=b'9')] = name.as_bytes() {
+            let key = key.to_ascii_uppercase();
+            if SHORTCUTS.as_bytes().contains(&key) {
+                if self.pending.len() == MAX_PENDING {
+                    self.pending.pop_front();
+                }
+                self.pending.push_back(Press { key: key.into(), modifiers, ticket: None });
+            }
         }
         modifiers & CONTROL_OR_ALT == 0 && name == "escape"
     }
 
     pub fn left(&mut self, message: &str) -> Option<Option<(String, u32)>> {
-        let key = message.strip_prefix(LEFT)?;
-        Some(key.parse().ok().and_then(shortcut).and_then(|name| self.0.remove_entry(&name)))
+        Some(self.decision(message.strip_prefix(LEFT)?))
+    }
+
+    fn decision(&mut self, message: &str) -> Option<(String, u32)> {
+        if let Some(down) = message.strip_prefix("down ") {
+            let (key, rest) = down.split_once(' ')?;
+            let (shift, ticket) = rest.split_once(' ')?;
+            let key = key.parse::<u32>().ok()?;
+            let shift = shift.parse::<u32>().ok()?;
+            if ticket.len() > 64 || self.pending.iter().any(|press| press.ticket.as_deref() == Some(ticket)) {
+                return None;
+            }
+            if let Some(cleared) = self.cleared && ticket.split_once('.')?.0.parse::<u128>().ok()? <= cleared {
+                return None;
+            }
+            let press = self.pending.iter_mut().find(|p| p.key == key && p.modifiers & SHIFT == shift && p.ticket.is_none())?;
+            press.ticket = Some(ticket.to_owned());
+            return None;
+        }
+        let index = if let Some((action @ ("offer" | "kept"), ticket)) = message.split_once(' ') {
+            let index = self.pending.iter().position(|press| press.ticket.as_deref() == Some(ticket))?;
+            if action == "kept" {
+                self.pending.remove(index);
+                return None;
+            }
+            index
+        } else {
+            let key = message.parse::<u32>().ok()?;
+            self.pending.iter().position(|press| press.key == key && press.ticket.is_none())?
+        };
+        let press = self.pending.remove(index)?;
+        Some((shortcut(press.key)?, press.modifiers))
     }
 }
 
@@ -67,5 +126,64 @@ mod tests {
             assert!(!keys.asks_first(name, modifiers), "{name}");
         }
         assert_eq!([27, 70, 48, 65, 116].map(name), [Some("escape".into()), Some("f".into()), Some("0".into()), None, None]);
+    }
+
+    #[test]
+    fn find_previous_then_next_before_either_reply() {
+        let mut keys = PageKeys::default();
+        assert!(!keys.asks_first("g", 19));
+        assert!(!keys.asks_first("g", 18));
+        let reply = "key left by the page 71";
+        assert_eq!([keys.left(reply), keys.left(reply)], [Some(Some(("g".into(), 19))), Some(Some(("g".into(), 18)))]);
+        assert_eq!(keys.left(reply), Some(None));
+    }
+
+    #[test]
+    fn find_keeps_the_modifiers_of_each_press_when_the_page_answers_later() {
+        for (first, second, outcomes, expected) in [
+            (19, 18, ["offer a.1", "offer a.2"], vec![19, 18]),
+            (19, 18, ["offer a.2", "offer a.1"], vec![18, 19]),
+            (19, 18, ["kept a.2", "offer a.1"], vec![19]),
+            (19, 18, ["kept a.1", "offer a.2"], vec![18]),
+            (19, 18, ["offer a.1", "kept a.2"], vec![19]),
+            (18, 50, ["offer a.1", "offer a.2"], vec![18, 50]),
+            (18, 50, ["offer a.2", "offer a.2"], vec![50]),
+        ] {
+            let mut keys = PageKeys::default();
+            let key = name(71).unwrap();
+            assert!(!keys.asks_first(&key, first));
+            assert!(!keys.asks_first(&key, second));
+            for (ticket, mask) in [(1, first), (2, second)] {
+                assert_eq!(keys.left(&format!("key left by the page down 71 {} a.{ticket}", mask & 1)), Some(None));
+            }
+            let heard: Vec<_> = outcomes.into_iter().filter_map(|reply| keys.left(&format!("key left by the page {reply}")).unwrap()).collect();
+            assert_eq!(heard, expected.into_iter().map(|mask| (key.clone(), mask)).collect::<Vec<_>>());
+        }
+    }
+
+    #[test]
+    fn a_find_reply_after_focus_loss_cannot_take_the_next_press() {
+        let mut keys = PageKeys::default();
+        assert!(!keys.asks_first("g", 19));
+        assert_eq!(keys.left("key left by the page down 71 1 a.1"), Some(None));
+        keys.clear();
+        assert!(!keys.asks_first("g", 18));
+        assert_eq!(keys.left("key left by the page offer a.1"), Some(None));
+        assert_eq!(keys.left("key left by the page down 71 0 b.1"), Some(None));
+        assert_eq!(keys.left("key left by the page offer b.1"), Some(Some(("g".into(), 18))));
+    }
+
+    #[test]
+    fn a_capture_in_transit_before_focus_loss_cannot_claim_a_new_press() {
+        let mut keys = PageKeys::default();
+        keys.asks_first("g", 18);
+        keys.clear();
+        keys.asks_first("g", 18);
+        for message in ["down 71 0 1.a.1", "offer 1.a.1"] {
+            assert_eq!(keys.left(&format!("{LEFT}{message}")), Some(None));
+        }
+        let ticket = format!("{}.a.2", keys.cleared.unwrap() + 1);
+        assert_eq!(keys.left(&format!("{LEFT}down 71 0 {ticket}")), Some(None));
+        assert_eq!(keys.left(&format!("{LEFT}offer {ticket}")), Some(Some(("g".into(), 18))));
     }
 }

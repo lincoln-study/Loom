@@ -63,6 +63,9 @@ struct Pages;
 impl Shell for Pages {
     fn act(&self, id: u32, act: Act) {
         let Some(page) = page(id) else { return };
+        if matches!(&act, Act::Navigate(_) | Act::Reload) {
+            Bridge(id).keys(PageKeys::clear);
+        }
         match act {
             Act::Navigate(url) => page.navigate(&url),
             Act::Reload => page.reload(),
@@ -122,6 +125,9 @@ impl Client for Bridge {
 
     fn receive(&self, event: Event) {
         let id = self.0;
+        if matches!(&event, Event::Focused(false) | Event::Left { .. } | Event::Committed(_) | Event::Closed | Event::Crashed) {
+            self.keys(PageKeys::clear);
+        }
         match event {
             Event::Committed(navigation) => web_visits::commit(id, navigation),
             Event::Completed(navigation, status) => web_visits::complete(id, navigation, status),
@@ -292,6 +298,7 @@ pub fn loom_web_focus(id: u32, step: i32) {
 
 #[ffi_export]
 pub fn loom_web_unfocus(id: u32) {
+    Bridge(id).keys(PageKeys::clear);
     if let Some(page) = page(id) {
         page.unfocus();
     }
@@ -299,6 +306,7 @@ pub fn loom_web_unfocus(id: u32) {
 
 #[ffi_export]
 pub fn loom_web_hide(id: u32) {
+    Bridge(id).keys(PageKeys::clear);
     if let Some(page) = page(id) {
         page.hide();
     }
@@ -364,6 +372,18 @@ mod tests {
 
     const PAGE: u32 = 900;
     const INSET: i32 = 10;
+
+    #[test]
+    fn page_keys_expire_when_the_web_view_loses_focus_or_changes_page() {
+        let bridge = Bridge(PAGE);
+        KEYS.with_borrow_mut(|keys| keys.insert(PAGE, PageKeys::default()));
+        for event in [Event::Focused(false), Event::Left { back: false }, Event::Committed(1)] {
+            bridge.keys(|keys| keys.asks_first("g", 19));
+            bridge.receive(event);
+            assert_eq!(bridge.keys(|keys| keys.left("key left by the page 71")), Some(Some(None)));
+        }
+        KEYS.with_borrow_mut(|keys| keys.remove(&PAGE));
+    }
 
     fn place(window: &HWND, is_dark: bool) {
         let area = WebArea { x: INSET, y: INSET, width: 300, height: 200 };
