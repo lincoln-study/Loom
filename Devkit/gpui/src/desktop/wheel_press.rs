@@ -1,12 +1,12 @@
 use super::{panes, pointer, window};
 use gpui::{AnyWindowHandle, MouseButton, MouseDownEvent, Pixels, Point, Window};
 use safer_ffi::prelude::*;
-use std::cell::Cell;
+use std::{cell::Cell, time::Duration};
 
 const REST: f32 = 6.;
 const PACE: f32 = 30.;
 const FASTEST: f32 = 7200.;
-const HOLD: f64 = 0.22;
+const HOLD: Duration = Duration::from_millis(220);
 const UP_AND_DOWN: u32 = 19;
 const UP: u32 = 20;
 const DOWN: u32 = 21;
@@ -54,7 +54,10 @@ pub fn pressed(e: &MouseDownEvent, window: &mut Window) {
 }
 
 pub fn released(button: MouseButton) {
-    if button == MouseButton::Middle && PRESS.get().is_some_and(|press| window::now() - press.since >= HOLD) {
+    if button == MouseButton::Middle
+        && let Some(press) = PRESS.get()
+        && Duration::try_from_secs_f64(window::now() - press.since).is_ok_and(|elapsed| elapsed >= HOLD)
+    {
         stop();
     }
 }
@@ -90,6 +93,25 @@ fn follow(since: f64, window: &mut Window) {
 #[ffi_export]
 pub fn loom_host_on_wheel_press(scrolls: extern "C" fn(f32, f32) -> bool) {
     SCROLLS.set(Some(scrolls));
+}
+
+#[test]
+fn the_wheel_stops_at_220_ms_regardless_of_when_the_press_started() {
+    let window = gpui::WindowHandle::<window::Screen>::new(1_u64.into()).into();
+    let at = gpui::point(gpui::px(50.), gpui::px(100.));
+    let seconds = |ms| std::time::Duration::from_millis(ms).as_secs_f64();
+    for start in [1000, 2000] {
+        for (elapsed, latched) in [(219, true), (220, false), (221, false)] {
+            let since = seconds(start);
+            PRESS.set(Some(Press { window, at, since, seen: since, cursor: DOWN }));
+            window::set_test_time(Some(seconds(start + elapsed)));
+            released(MouseButton::Middle);
+            let active = is_on();
+            window::set_test_time(None);
+            stop();
+            assert_eq!(active, latched, "press at {start} ms, release after {elapsed} ms");
+        }
+    }
 }
 
 #[cfg(all(test, target_os = "windows"))]
@@ -171,6 +193,13 @@ mod tests {
         send(&mut cx, 1.3, press(MouseButton::Left, 64.));
         assert!(!is_on());
         assert!(pass(&mut cx, 1.4).is_empty());
+
+        send(&mut cx, 1.5, press(MouseButton::Middle, 100.));
+        send(&mut cx, 1.6, to(116.));
+        assert_eq!(pass(&mut cx, 1.7), [-60.]);
+        send(&mut cx, 1.72, release(MouseButton::Middle, 116.));
+        assert!(!is_on());
+        assert!(pass(&mut cx, 1.82).is_empty());
 
         send(&mut cx, 2., press(MouseButton::Middle, 100.));
         send(&mut cx, 2.1, to(116.));
