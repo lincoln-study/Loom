@@ -26,19 +26,4 @@ extension Element {
         visit(row)
         return isMixed && !views.isEmpty ? views : [row]
     }
-
-    public var pinnedViews: [Element] { pinnedRow.map { stickyViews(in: $0.row) } ?? [] }
-
-    func shift(of child: Element, by pin: (Element) -> (row: Element, dy: CGFloat)?) -> CGFloat? {
-        var loop = self, row = child
-        while loop.kind != .forEach {
-            guard loop.kind.isTransparent, let parent = loop.parent else { return nil }
-            row = loop
-            loop = parent
-        }
-        guard let pin = pin(loop), pin.row === row, loop.stickyViews(in: row).contains(where: { $0 === child }) else { return nil }
-        return pin.dy
-    }
-
-    public func pinnedShift(of child: Element) -> CGFloat? { shift(of: child) { $0.pinnedRow } }
 }
