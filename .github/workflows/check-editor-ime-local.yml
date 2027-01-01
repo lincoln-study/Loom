@@ -1,0 +1,49 @@
+name: Check local Windows input support for the hosted editor
+on:
+  push:
+    branches: ['check-editor-ime-local']
+permissions: {}
+jobs:
+  input:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 8
+    steps:
+      - name: Check desktop and local input profiles
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Write-Host "Interactive session $([Environment]::UserInteractive) OS $([Environment]::OSVersion.Version)"
+          $tags = 'ja-JP', 'zh-CN', 'ko-KR'
+          $l = Get-WinUserLanguageList
+          foreach ($tag in $tags) {
+            if ($tag -notin $l.LanguageTag) { $l.Add($tag) }
+          }
+          Set-WinUserLanguageList -LanguageList $l -Force
+          Get-WinUserLanguageList | Format-Table LanguageTag, InputMethodTips
+          Get-ChildItem "$env:windir\System32\IME" -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+            $files = @(Get-ChildItem $_.FullName -Recurse -File)
+            Write-Host "$($_.Name) files $($files.Count) libraries $(@($files | Where-Object Extension -eq '.dll').Count) dictionaries $(@($files | Where-Object Extension -eq '.dic').Count)"
+          }
+      - name: Check for installed or locally staged language components without Windows Update
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($tag in 'ja-JP', 'zh-CN', 'ko-KR') {
+            $name = "Language.Basic~~~$tag~0.0.1.0"
+            $item = Get-WindowsCapability -Online -Name $name
+            Write-Host "$tag initial state $($item.State)"
+            if ($item.State -ne 'Installed') {
+              try {
+                $added = Add-WindowsCapability -Online -Name $name -LimitAccess -ErrorAction Stop
+                Write-Host "$tag restart needed $($added.RestartNeeded)"
+              } catch {
+                Write-Host "$tag unavailable locally $($_.Exception.Message)"
+              }
+            }
+            $item = Get-WindowsCapability -Online -Name $name
+            Write-Host "$tag final state $($item.State)"
+          }
