@@ -3814,7 +3814,19 @@ impl Controls {
             .focus_follower
             .filter(|_| current.or(self.focus).is_none())
             .and_then(|id| scene.targets.iter().position(|target| target.identity == id))
-            .map(|at| at as u32);
+            .and_then(|at| {
+                let at = at as u32;
+                if !is_hidden(scene.tree.nodes, at) {
+                    return Some(at);
+                }
+                scene
+                    .focus_order
+                    .iter()
+                    .copied()
+                    .chain(scene.focus_left_out.iter().map(|&(id, _)| id))
+                    .filter(|&id| id > at)
+                    .min()
+            });
         follower.filter(|at| forward && scene.focus_order.contains(at)).or_else(|| {
             FocusOrder::step(scene.focus_order, scene.focus_left_out, current.or(follower), forward)
         })

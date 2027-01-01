@@ -122,3 +122,45 @@ fn the_focus_moves_as_in_the_recording_of_swift() {
     }
     assert!(wrong.is_empty(), "{} steps differ\n{}", wrong.len(), wrong.join("\n"));
 }
+
+#[test]
+fn tab_continues_from_a_removed_button_when_its_neighbour_is_hidden() {
+    let hex = include_str!("fixtures/focus-keys.txt")
+        .lines()
+        .next()
+        .unwrap();
+    let document: Vec<u8> = (0..hex.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).unwrap())
+        .collect();
+    let mut results = Vec::new();
+    for key in ["key tab", "key shift+tab"] {
+        let mut screen = Screen::open(&document);
+        screen.play("key shift+tab");
+        screen.play("key shift+tab");
+        assert_eq!(screen.play("key space"), "key space | - | - | leaves");
+        assert_eq!(
+            screen.play("key shift+tab"),
+            "key shift+tab | last | 147.0 329.0 106.0 26.0 | -"
+        );
+        assert_eq!(
+            screen.play("key shift+tab"),
+            "key shift+tab | gone | 147.0 301.0 106.0 26.0 | -"
+        );
+        assert_eq!(
+            screen.play("set removed true"),
+            "set removed true | - | - | -"
+        );
+        results.push(screen.play(key));
+        results.push(screen.play("key space"));
+    }
+    assert_eq!(
+        results,
+        [
+            "key tab | last | 147.0 315.0 106.0 26.0 | -",
+            "key space | last | 147.0 315.0 106.0 26.0 | last",
+            "key shift+tab | toggle | 175.0 283.0 50.0 30.0 | -",
+            "key space | toggle | 175.0 283.0 50.0 30.0 | toggle",
+        ]
+    );
+}
