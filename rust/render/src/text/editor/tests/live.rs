@@ -25,6 +25,7 @@ fn mark(layout: &mut Layout, text: &str, clause: Range<usize>) {
             replacing: None,
             units: text.encode_utf16().collect(),
             clause,
+            ask: false,
         },
     );
 }
@@ -158,6 +159,7 @@ fn composition_across_explicit_ranges_is_one_undo_step() {
                 replacing: Some(range),
                 units: text.encode_utf16().collect(),
                 clause: 2..2,
+                ask: false,
             },
         );
     }
@@ -245,17 +247,41 @@ fn typing_groups_end_at_selection_and_restyle_preserves_undo() {
 fn host_callbacks_can_add_inverse_steps() {
     let mut layout = numbered("old", &[(3, 1)]);
     step(&mut layout, BeginGroup);
-    step(&mut layout, Register(2));
-    step(&mut layout, Register(3));
+    step(
+        &mut layout,
+        Register {
+            owner: None,
+            action: 2,
+        },
+    );
+    step(
+        &mut layout,
+        Register {
+            owner: None,
+            action: 3,
+        },
+    );
     step(&mut layout, EndGroup);
     step(&mut layout, Undo);
     assert_eq!(layout.history_action(), Some(3));
     assert!(layout.numbered_step(None, vec![], Redo).is_none());
-    step(&mut layout, Register(4));
+    step(
+        &mut layout,
+        Register {
+            owner: None,
+            action: 4,
+        },
+    );
     step(&mut layout, numbered_change(0..3, "new", &[(3, 1)], false));
     step(&mut layout, ContinueHistory);
     assert_eq!(layout.history_action(), Some(2));
-    step(&mut layout, Register(5));
+    step(
+        &mut layout,
+        Register {
+            owner: None,
+            action: 5,
+        },
+    );
     step(&mut layout, ContinueHistory);
     assert_eq!(layout.history_action(), None);
     assert!(layout.can_redo() && !layout.can_undo());
@@ -272,17 +298,35 @@ fn host_callbacks_can_add_inverse_steps() {
 fn expired_callbacks_are_returned_once() {
     let mut layout = numbered("", &[]);
     for n in 1..=101 {
-        step(&mut layout, Register(n));
+        step(
+            &mut layout,
+            Register {
+                owner: None,
+                action: n,
+            },
+        );
     }
     assert!(layout.held_actions().eq(2..=101));
     step(&mut layout, Undo);
     assert_eq!(layout.history_action(), Some(101));
-    step(&mut layout, Register(102));
+    step(
+        &mut layout,
+        Register {
+            owner: None,
+            action: 102,
+        },
+    );
     step(&mut layout, ContinueHistory);
     assert!(layout.can_redo());
-    step(&mut layout, Register(103));
+    step(
+        &mut layout,
+        Register {
+            owner: None,
+            action: 103,
+        },
+    );
     assert!(layout.held_actions().eq((2..=100).chain([103])));
-    step(&mut layout, ClearHistory);
+    step(&mut layout, ClearHistory(None));
     assert_eq!(layout.held_actions().count(), 0);
     assert!(!layout.can_undo() && !layout.can_redo());
 }
@@ -318,8 +362,8 @@ fn edits_keep_selection_and_exact_utf16_runs() {
 fn deleting_an_edit_releases_each_native_run_once() {
     let mut layout = numbered("abc", &[(1, 1), (2, 2)]);
     assert!(step(&mut layout, numbered_change(0..3, "", &[], true)).is_empty());
-    assert_eq!(step(&mut layout, ClearHistory), [1, 2]);
-    assert!(step(&mut layout, ClearHistory).is_empty());
+    assert_eq!(step(&mut layout, ClearHistory(None)), [1, 2]);
+    assert!(step(&mut layout, ClearHistory(None)).is_empty());
     assert!(!layout.can_undo() && !layout.can_redo());
 }
 
@@ -519,4 +563,230 @@ fn the_next_letter_and_its_typing_number_arrive_in_the_same_step() {
     step(&mut layout, Redo);
     check(&layout, "abc", (3, 3), None);
     assert_eq!(layout.text().number(2), Some(2));
+}
+
+#[test]
+fn replacing_the_entire_document_releases_actions_only_after_a_valid_reset() {
+    let mut layout = numbered("old", &[(3, 1)]);
+    step(
+        &mut layout,
+        Register {
+            owner: None,
+            action: 2,
+        },
+    );
+    select(&mut layout, 1, 3);
+    mark(&mut layout, "中文", 0..2);
+    let reset = |range| Reset {
+        range,
+        units: "new".encode_utf16().collect(),
+        runs: vec![Run { text: 3, number: 1 }],
+    };
+    assert!(layout.numbered_step(None, vec![], reset(0..2)).is_none());
+    check(&layout, "o中文", (1, 3), Some(1..3));
+    assert!(layout.held_actions().eq([2]));
+    step(&mut layout, reset(0..3));
+    check(&layout, "new", (3, 3), None);
+    assert!(!layout.can_undo() && !layout.can_redo());
+    assert_eq!(layout.held_actions().count(), 0);
+}
+
+fn automatic(range: Range<usize>, text: &str, ask: bool) -> NumberedStep {
+    Correct {
+        range,
+        token: 41,
+        units: text.encode_utf16().collect(),
+        quotes: true,
+        ask,
+    }
+}
+
+#[test]
+fn an_automatic_correction_preserves_the_word_style_and_the_later_typing_style() {
+    let mut layout = numbered("cant now", &[(4, 1), (4, 0)]);
+    let typing = layout.typing_number();
+    step(&mut layout, automatic(0..4, "can't", true));
+    let (question, range, units, runs) = layout.change_question().unwrap();
+    assert_eq!(range, 0..4);
+    assert_eq!(String::from_utf16(units).unwrap(), "can’t");
+    assert_eq!(runs.len(), 1);
+    assert_eq!((runs[0].number, runs[0].text), (1, 5));
+    assert!(layout.take_correction().is_none());
+    step(
+        &mut layout,
+        Answer {
+            question,
+            accept: true,
+        },
+    );
+    assert_eq!(layout.take_correction(), Some((41, 0..4)));
+    assert!(layout.take_correction().is_none());
+    check(&layout, "can’t now", (9, 9), None);
+    assert_eq!(layout.typing_number(), typing);
+    assert!((0..5).all(|i| layout.text().number(i) == Some(1)));
+    assert!((5..9).all(|i| layout.text().number(i) == Some(0)));
+    step(&mut layout, Undo);
+    check(&layout, "cant now", (8, 8), None);
+    step(&mut layout, Redo);
+    check(&layout, "can’t now", (9, 9), None);
+    assert!(layout.take_correction().is_none());
+}
+
+#[test]
+fn refusal_or_reentry_during_spelling_never_marks_a_correction_as_applied() {
+    let mut layout = numbered("teh wrold ", &[(10, 1)]);
+    step(&mut layout, automatic(0..3, "the", true));
+    let question = layout.change_question().unwrap().0;
+    step(
+        &mut layout,
+        Answer {
+            question,
+            accept: false,
+        },
+    );
+    assert!(!layout.can_undo());
+    assert!(layout.take_correction().is_none());
+    step(&mut layout, automatic(4..9, "world", false));
+    assert_eq!(layout.take_correction(), Some((41, 4..9)));
+    check(&layout, "teh world ", (10, 10), None);
+    step(&mut layout, automatic(0..3, "the", true));
+    let question = layout.change_question().unwrap().0;
+    step(&mut layout, numbered_change(0..10, "host", &[(4, 1)], true));
+    step(
+        &mut layout,
+        Answer {
+            question,
+            accept: true,
+        },
+    );
+    assert!(layout.take_correction().is_none());
+    check(&layout, "host", (4, 4), None);
+    step(&mut layout, Undo);
+    check(&layout, "teh world ", (10, 10), None);
+}
+
+#[test]
+fn an_empty_mark_cancels_preedit_but_asks_before_deleting_a_selection() {
+    let mut layout = numbered("a🦆b", &[(1, 1), (2, 3), (1, 1)]);
+    select(&mut layout, 1, 3);
+    let empty = || Mark {
+        replacing: None,
+        units: Vec::new(),
+        typing: None,
+        clause: 0..0,
+        ask: true,
+    };
+    mark(&mut layout, "한글", 2..2);
+    step(&mut layout, empty());
+    check(&layout, "a🦆b", (1, 3), None);
+    assert!(layout.change_question().is_none());
+    step(&mut layout, empty());
+    let (question, range, units, _) = layout.change_question().unwrap();
+    assert_eq!(range, 1..3);
+    assert!(units.is_empty());
+    step(
+        &mut layout,
+        Answer {
+            question,
+            accept: false,
+        },
+    );
+    check(&layout, "a🦆b", (1, 3), None);
+    assert!(!layout.can_undo());
+    step(&mut layout, empty());
+    let question = layout.change_question().unwrap().0;
+    step(
+        &mut layout,
+        Answer {
+            question,
+            accept: true,
+        },
+    );
+    check(&layout, "ab", (1, 1), None);
+    step(&mut layout, Undo);
+    check(&layout, "a🦆b", (1, 3), None);
+    assert_eq!(layout.text().number(1), Some(3));
+}
+
+#[test]
+fn closing_one_host_drops_only_its_open_and_grouped_callbacks() {
+    let mut layout = numbered("", &[]);
+    step(&mut layout, BeginGroup);
+    assert_eq!(layout.grouping_level(), 1);
+    step(
+        &mut layout,
+        Register {
+            owner: Some(1),
+            action: 11,
+        },
+    );
+    step(
+        &mut layout,
+        Register {
+            owner: None,
+            action: 12,
+        },
+    );
+    step(
+        &mut layout,
+        Register {
+            owner: Some(2),
+            action: 13,
+        },
+    );
+    step(&mut layout, ClearHistory(Some(1)));
+    assert_eq!(layout.grouping_level(), 1);
+    step(&mut layout, EndGroup);
+    assert_eq!(layout.grouping_level(), 0);
+    assert!(layout.held_actions().eq([12, 13]));
+    step(&mut layout, ClearHistory(Some(2)));
+    assert!(layout.held_actions().eq([12]));
+    step(&mut layout, Undo);
+    assert_eq!(layout.history_action(), Some(12));
+    step(&mut layout, ContinueHistory);
+    assert!(!layout.can_undo() && !layout.can_redo());
+}
+
+#[test]
+fn refreshing_a_formatted_prefix_keeps_the_empty_last_line_at_its_original_height() {
+    fn formatted(text: &str) -> Layout {
+        let mut layout = Layout::new(settings(300., 0.));
+        let normal = registration(0, 0, 0, 0);
+        let mut large = registration(1, 0, 1, 1);
+        large.2.style = Arc::new(style(21.));
+        let change = numbered_change(0..0, text, &[(2, 0), (3, 1)], false);
+        layout
+            .numbered_step(Some(Default::default()), vec![normal, large], change)
+            .unwrap();
+        layout
+    }
+    let mut partial = formatted("abXY\n");
+    let mut fresh = formatted("acXY\n");
+    assert_eq!(partial.typing_number(), Some(1));
+    step(&mut partial, numbered_change(1..2, "c", &[(1, 0)], false));
+    assert_eq!(partial.typing_number(), fresh.typing_number());
+    assert_eq!(partial.last_empty_line(), fresh.last_empty_line());
+    assert_eq!(partial.used(), fresh.used());
+    step(&mut partial, numbered_change(1..2, "d", &[(1, 0)], true));
+    assert_eq!(partial.typing_number(), Some(0));
+    assert!(partial.last_empty_line().height < fresh.last_empty_line().height);
+}
+
+#[test]
+fn ending_typing_inside_a_host_group_keeps_the_group_open() {
+    let mut layout = numbered("", &[]);
+    step(&mut layout, BeginGroup);
+    step(&mut layout, insert("a", false));
+    assert_eq!(layout.grouping_level(), 1);
+    step(&mut layout, BreakGroup);
+    assert_eq!(layout.grouping_level(), 1);
+    assert!(!layout.can_undo());
+    step(&mut layout, insert("b", false));
+    step(&mut layout, EndGroup);
+    assert_eq!(layout.grouping_level(), 0);
+    step(&mut layout, Undo);
+    check(&layout, "", (0, 0), None);
+    assert!(!layout.can_undo());
+    step(&mut layout, Redo);
+    check(&layout, "ab", (2, 2), None);
 }

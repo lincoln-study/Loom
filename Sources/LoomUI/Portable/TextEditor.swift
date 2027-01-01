@@ -6,8 +6,6 @@ import LoomGeometry
 public class LoomTextEditor: NSObject {
     enum EditKind { case typing, deleting, other }
 
-    enum Granularity { case character, word, paragraph }
-
     struct Composition {
         var text: NSAttributedString
         var selection: NSRange
@@ -86,7 +84,7 @@ public class LoomTextEditor: NSObject {
         }
     }
     var dragOrigin: NSRange?
-    var dragGranularity = Granularity.character
+    var dragClicks = 1
     var label: String?
     var upstreamIndex: Int?
     var groupsEdits = false
@@ -190,9 +188,6 @@ public class LoomTextEditor: NSObject {
     func pastedText(rich: Bool) -> NSAttributedString? { nil }
     func checkingResults(in range: NSRange, spelling: Bool, grammar: Bool, typingAt caret: Int?) -> [LoomTextCheckingSession.CheckResult] { [] }
     func substitutions(_ kinds: LoomTextCheckingSession.SubstitutionKinds, in range: NSRange) -> [LoomTextCheckingSession.SubstitutionCandidate] { [] }
-    func correctTypedWord(after typed: String) {}
-    func askSpeller<Answer>(isPending _: (Answer) -> Bool, _ call: (UInt64) -> Answer) -> Answer { call(0) }
-    func waitForSpeller(_ pending: Bool) {}
     func showMisspelling(_ word: String) {}
     func performHostAction(_ name: String, sender: Any?) -> Bool { false }
     func announceTextChange() {}
@@ -223,21 +218,19 @@ public class LoomTextEditor: NSObject {
     public func setAttributedText(_ text: NSAttributedString, undoable: Bool = false) {
         unmark()
         if undoable {
-            _ = edit(.other, replacing: NSRange(location: 0, length: length), with: text, checks: false)
+            _ = edit(.other, replacing: lines.whole, with: text, checks: false)
             return
         }
         if lines.live {
+            _ = applyStep(.edit(.reset, lines.whole, text))
+        } else {
+            breakUndoCoalescing()
             history.removeAllActions()
-            _ = applyStep(.replace(NSRange(location: 0, length: length), text, false))
-            refresh()
-            return
+            mutateText { lines.setText(text) }
+            setSelection(NSRange(location: length, length: 0), user: false)
+            updateTypingAttributes()
+            textDidChange()
         }
-        breakUndoCoalescing()
-        history.removeAllActions()
-        mutateText { lines.setText(text) }
-        setSelection(NSRange(location: length, length: 0), user: false)
-        updateTypingAttributes()
-        textDidChange()
         refresh()
     }
 
@@ -257,32 +250,17 @@ public class LoomTextEditor: NSObject {
     }
 
     public func insert(_ text: String, replacing replacementRange: NSRange) {
-        let before = editState
-        guard isEditable, allowsInputChanges?() != false, !lines.live || before == editState else { return }
-        guard let insertionHandler else { return performInsert(text, replacing: replacementRange) }
-        insertionHandler(text) {
-            guard !self.lines.live || (self.isEditable && self.editState == before) else { return }
-            self.performInsert(text, replacing: replacementRange)
-        }
+        input(text, replacing: replacementRange, selecting: nil)
     }
 
-    func performInsert(_ text: String, replacing replacementRange: NSRange) {
-        if lines.live {
-            let marked = composing
-            if applyStep(.insert(replacementRange, text, shouldChangeText != nil)), !marked { substituteAfterTyping(text) }
-            return
+    func input(_ text: String, replacing range: NSRange, selecting clause: NSRange?) {
+        let before = editState
+        guard isEditable, allowsInputChanges?() != false, !lines.live || before == editState else { return }
+        guard clause == nil, let insertionHandler else { return performInput(text, replacing: range, selecting: clause) }
+        insertionHandler(text) {
+            guard !self.lines.live || (self.isEditable && self.editState == before) else { return }
+            self.performInput(text, replacing: range, selecting: nil)
         }
-        let typed = NSAttributedString(string: text, attributes: composition?.attributes ?? typingAttributes)
-        if composition != nil {
-            let (range, caret) = markRanges(replacementRange, inserting: typed.length, selecting: NSRange(location: typed.length, length: 0))
-            mutateText { lines.replace(range, with: typed) }
-            setSelection(caret, user: false)
-            _ = finishComposition(committed: range == markedRange ? NSRange(location: range.location, length: typed.length) : nil)
-            return
-        }
-        let range = replacementRange.location == NSNotFound ? selection : clamp(replacementRange)
-        guard typed.length > 0 || range.length > 0 else { return }
-        if edit(.typing, replacing: range, with: typed, checks: true) { substituteAfterTyping(typed.string) }
     }
 
     public func substring(in proposedRange: NSRange) -> (text: NSAttributedString, range: NSRange)? {
@@ -292,9 +270,11 @@ public class LoomTextEditor: NSObject {
     }
 
     public var accessibility: LoomEditorAccessibility {
-        let range = selection, turned = lines.rows.flatMap(\.turned), lines = accessibilityLines()
-        return LoomEditorAccessibility(label: label, placeholder: nil, value: string, selection: range, selectedText: characters.substring(with: range), lines: lines,
-                                       caret: head, caretIsUpstream: caretIsUpstream, rightToLeft: turned)
+        let range = selection, rows = lines.rows
+        var ranges = rows.map(\.row)
+        if ranges.isEmpty || lines.endsWithBreak { ranges.append(NSRange(location: length, length: 0)) }
+        return LoomEditorAccessibility(label: label, placeholder: nil, value: string, selection: range, selectedText: characters.substring(with: range), lines: ranges,
+                                       caret: head, caretIsUpstream: caretIsUpstream, rightToLeft: rows.flatMap(\.turned))
     }
 
     public func setAccessibilityLabel(_ label: String?) {
@@ -325,11 +305,12 @@ public class LoomTextEditor: NSObject {
     }
 
     func performAction(_ name: String, sender: Any?) -> Bool {
-        if lines.live, name.hasPrefix("move") || name.hasPrefix("page") {
-            if composing, !commitMarkedText(forDeletion: false) { return true }
-            return applyStep(.move(name, pageHeight, selectionFilter != nil))
+        let moving = name.hasPrefix("move") || name.hasPrefix("page")
+        if moving, lines.live {
+            guard commitMarkedText(forDeletion: false) else { return true }
+            return applyStep(.movement(name, deleting: false))
         }
-        if name.hasPrefix("move") || name.hasPrefix("page"), let pose = movement(for: name) {
+        if moving, let pose = movement(for: name) {
             guard composing else {
                 move(to: pose)
                 return true
@@ -340,7 +321,7 @@ public class LoomTextEditor: NSObject {
         }
         switch name {
         case "selectAll:":
-            select(NSRange(location: 0, length: length))
+            select(lines.whole)
         case "copy:": return copySelection()
         case "paste:", "pasteAsPlainText:":
             return paste(rich: name == "paste:" && allowsRichPaste)
@@ -380,7 +361,7 @@ public class LoomTextEditor: NSObject {
         guard isEditable else { return !selectionOnly }
         guard commitMarkedText(forDeletion: true) else { return true }
         if lines.live, !selectionOnly {
-            _ = applyStep(.delete(name, shouldChangeText != nil))
+            _ = applyStep(.movement(name, deleting: true))
             return true
         }
         var range = selection
@@ -399,8 +380,7 @@ public class LoomTextEditor: NSObject {
     func edit(_ kind: EditKind, replacing range: NSRange, with text: NSAttributedString, checks: Bool) -> Bool {
         guard isEditable else { return false }
         if lines.live {
-            if checks, shouldChangeText != nil { return applyStep(.propose(range, text)) }
-            return applyStep(.replace(range, text, true))
+            return applyStep(.edit(checks && shouldChangeText != nil ? .propose : .replace, range, text))
         }
         if checks, let shouldChangeText, !shouldChangeText(range, text) { return false }
         if !groupsEdits {
@@ -413,10 +393,7 @@ public class LoomTextEditor: NSObject {
         if !groupsEdits, kind == .other { breakUndoCoalescing() }
         anchor = range.location + text.length
         head = anchor
-        verticalGoal = nil
-        if kind == .other { updateTypingAttributes() }
-        textDidChange()
-        selectionDidChange()
+        finishEdit(kind)
         return true
     }
 
@@ -433,19 +410,21 @@ public class LoomTextEditor: NSObject {
     func applyHistory(range: NSRange, text: NSAttributedString, selection: NSRange) {
         change(range, to: text)
         openGroup = nil
-        anchor = selection.location
-        head = NSMaxRange(selection)
+        placeSelection(selection)
+        finishEdit(.other)
+    }
+
+    private func finishEdit(_ kind: EditKind) {
         verticalGoal = nil
-        updateTypingAttributes()
-        textDidChange()
-        selectionDidChange()
+        if kind == .other { updateTypingAttributes() }
+        textDidChange(andSelection: true)
     }
 
     public func breakUndoCoalescing() {
         guard openGroup != nil else { return }
-        if lines.live { _ = lines.send(.breakGroup) }
         openGroup = nil
-        if history.groupingLevel > 0 { history.endUndoGrouping() }
+        if lines.live { _ = lines.send(.history(.breakGroup)) }
+        else if history.groupingLevel > 0 { history.endUndoGrouping() }
     }
 
     func editAsOneStep(_ body: () -> Bool) -> Bool {
@@ -473,8 +452,8 @@ public class LoomTextEditor: NSObject {
         return edit(.other, replacing: selection, with: text, checks: true)
     }
 
-    func clamp(_ range: NSRange) -> NSRange {
-        let bound = max(0, length), location = range.location == NSNotFound ? bound : min(max(0, range.location), bound)
+    func clamp(_ range: NSRange, to limit: Int? = nil) -> NSRange {
+        let bound = max(0, limit ?? length), location = range.location == NSNotFound ? bound : min(max(0, range.location), bound)
         return NSRange(location: location, length: min(max(0, range.length), bound - location))
     }
 
@@ -488,7 +467,7 @@ public class LoomTextEditor: NSObject {
         (characterRevision, selection)
     }
 
-    func textDidChange() {
+    func textDidChange(andSelection: Bool = false) {
         needsFullRedraw = true
         paintIsCurrent = false
         checkPendingText()
@@ -496,6 +475,7 @@ public class LoomTextEditor: NSObject {
         reportAttachmentFrames()
         onTextChange?()
         announceTextChange()
+        if andSelection { selectionDidChange() }
     }
 
     func selectionDidChange() {

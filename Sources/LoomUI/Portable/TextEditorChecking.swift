@@ -40,9 +40,12 @@ extension LoomTextEditor {
             }
         }
         let ask = { [self] in loom_checking_classify(lines.session, scope.checking, $0, &rows, rows.count / 4, caret != nil, caret ?? 0, length, selection?.checking ?? .init(location: -1, length: 0)) }
-        let found = spells ? askSpeller(isPending: \.pending, ask) : ask(0)
-        waitForSpeller(found.pending)
-        return found
+        #if LOOM_PORTABLE
+        if spells, let host = self as? LoomTypesetEditor {
+            return host.askSpeller(isPending: \.pending, ask)
+        }
+        #endif
+        return ask(0)
     }
 
     func checkText(in proposed: NSRange, skippingCaretWord: Bool) {
@@ -72,7 +75,13 @@ extension LoomTextEditor {
 
     func substituteAfterTyping(_ typed: String) {
         guard !composing, selection.length == 0 else { return }
-        defer { correctTypedWord(after: typed) }
+        #if LOOM_PORTABLE
+        defer {
+            if isAutomaticSpellingCorrectionEnabled, typed.last?.isWhitespace == true {
+                (self as? LoomTypesetEditor)?.correctWord(typed: true)
+            }
+        }
+        #endif
         guard let last = typed.unicodeScalars.last,
               isAutomaticQuoteSubstitutionEnabled || isAutomaticDashSubstitutionEnabled || isAutomaticSpellingCorrectionEnabled || isAutomaticTextReplacementEnabled else { return }
         lines.settle()
@@ -204,3 +213,106 @@ extension LoomTextEditor {
         return true
     }
 }
+
+#if LOOM_PORTABLE
+import LoomBridge
+import LoomNavigation
+import LoomSpelling
+
+extension LoomTypesetEditor {
+    fileprivate func askSpeller<Answer>(isPending: (Answer) -> Bool, _ call: (UInt64) -> Answer) -> Answer {
+        guard let checker else { return call(0) }
+        lines.settle()
+        let answer = checker.ask(Array(string.utf16), isPending: isPending, call) ?? call(0)
+        if isPending(answer) {
+            checksAgain = true
+            later()
+        }
+        return answer
+    }
+
+    func later(_ ask: (() -> Void)? = nil) {
+        if let ask { waiting.append(ask) }
+        guard stopAsking == nil else { return }
+        stopAsking = view?.loomFrames(maxFps: 0) { [weak self] _ in self?.askSpellerAgain() } ?? {}
+    }
+
+    func askSpellerAgain() {
+        stopAsking?()
+        stopAsking = nil
+        let asked = waiting
+        waiting = []
+        asked.forEach { $0() }
+        guard checksAgain else { return }
+        checksAgain = false
+        if !classify([], spells: true, scope: NSRange()).pending { checkSpellingAgain() }
+    }
+
+    public static func checkSpellingAgain() { editors.live.forEach { $0.checkSpellingAgain() } }
+
+    public func misspelling(at point: CGPoint, done: @escaping (LoomMisspelling?) -> Void) {
+        guard checker != nil, let range = misspelledRange(at: index(at: point)) else { return done(nil) }
+        answer(range, of: characters.substring(with: range), done)
+    }
+
+    private func answer(_ range: NSRange, of word: String, _ done: @escaping (LoomMisspelling?) -> Void) {
+        guard TextEditorSpellingChoice(range: range, word: word, replacement: nil).applies(to: characters) else { return done(nil) }
+        guard let found = guesses(for: range) else { return later { [weak self] in self?.answer(range, of: word, done) } }
+        done(found.isEmpty ? nil : LoomMisspelling(range: range, word: word, guesses: Array(found.dropFirst().prefix(TextEditorMenuPolicy.maxSpellingGuesses))))
+    }
+
+    private func guesses(for range: NSRange, of token: UInt64 = 0) -> [String]? {
+        guard let speller = checker else { return [] }
+        lines.settle()
+        return speller.guesses(Array(string.utf16)) { loom_editor_correction(lines.session, token, $0, selection.location, range.location, range.length) }
+    }
+
+    public func correct(_ misspelling: LoomMisspelling, with guess: String) {
+        unmark()
+        apply(TextEditorSpellingChoice(range: misspelling.range, word: misspelling.word, replacement: guess))
+    }
+
+    var checker: LoomSpellingChecker? { isSecret ? nil : Self.speller }
+
+    func followSecrecy() {
+        guard let view else { return }
+        let secret = view.isInSecureTextField || sequence(first: view as LoomHostView, next: \.superview).contains { ($0 as? LoomView)?.accessibility.isSecure == true }
+        guard secret != isSecret else { return }
+        isSecret = secret
+        if let id = lines.handle?.id { _ = loom_checking_record(id, true, false, .init(), 0, length) }
+        if secret { checkText(in: NSRange(location: 0, length: length), skippingCaretWord: false) }
+        checksAgain = true
+        askSpellerAgain()
+        refresh()
+    }
+
+    func checkSpellingAgain() {
+        let all = NSRange(location: 0, length: length)
+        guard !composing else {
+            lines.hasFlags = loom_checking_record(lines.session, false, true, all.checking, 0, length)
+            return
+        }
+        checkText(in: all, skippingCaretWord: lines.handle.map { loom_checking_mark($0.id, 0).hasSkipped } == true)
+        refreshSelection()
+        correctWord(typed: false)
+    }
+
+    private var canCorrect: Bool { isAutomaticSpellingCorrectionEnabled && isEditable && !composing && selection.length == 0 }
+
+    func correctWord(typed: Bool) {
+        guard canCorrect, checker != nil else { return }
+        let result = askSpeller(isPending: { result in
+            if case .spelling(true, _, _) = result { return true }
+            return false
+        }) { lines.send(.checkWord(typed, $0))?.result }
+        guard case let .spelling(_, range, token?) = result else { return }
+        if checker?.answersAtOnce == true { correct(range, of: token) } else { later { [weak self] in self?.correct(range, of: token) } }
+    }
+
+    private func correct(_ range: NSRange, of token: LoomBridgeObject) {
+        guard let found = token.use({ guesses(for: range, of: $0) }) else { return later { [weak self] in self?.correct(range, of: token) } }
+        guard let guess = found.first, !guess.isEmpty, canCorrect else { return }
+        _ = token.use { applyStep(.correct(range, guess, $0)) }
+    }
+}
+#endif

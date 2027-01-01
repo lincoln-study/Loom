@@ -200,6 +200,11 @@ pub enum NumberedStep {
         typing: Option<u32>,
         remember: bool,
     },
+    Reset {
+        range: Range<usize>,
+        units: Vec<u16>,
+        runs: Vec<Run<usize>>,
+    },
     Select(Selection),
     OfferSelection(Selection),
     Filtered {
@@ -210,6 +215,13 @@ pub enum NumberedStep {
         source: Range<usize>,
         target: usize,
         moving: bool,
+        ask: bool,
+    },
+    Correct {
+        range: Range<usize>,
+        units: Vec<u16>,
+        token: u64,
+        quotes: bool,
         ask: bool,
     },
     Erase {
@@ -228,16 +240,20 @@ pub enum NumberedStep {
     },
     Inspect,
     BreakGroup,
-    ClearHistory,
+    ClearHistory(Option<u64>),
     BeginGroup,
     EndGroup,
-    Register(u64),
+    Register {
+        owner: Option<u64>,
+        action: u64,
+    },
     ContinueHistory,
     Mark {
         typing: Option<u32>,
         replacing: Option<Range<usize>>,
         units: Vec<u16>,
         clause: Range<usize>,
+        ask: bool,
     },
     Insert {
         typing: Option<u32>,
@@ -336,6 +352,22 @@ impl Numbered {
 
     fn apply(&mut self, layout: &mut Layout, step: NumberedStep) -> Option<()> {
         match step {
+            NumberedStep::Reset { range, units, runs } => {
+                if range != (0..layout.text.len()) {
+                    return None;
+                }
+                self.apply(
+                    layout,
+                    NumberedStep::Replace {
+                        range,
+                        units,
+                        runs,
+                        typing: None,
+                        remember: false,
+                    },
+                )?;
+                self.history.clear();
+            }
             NumberedStep::Replace {
                 range,
                 units,
@@ -377,8 +409,9 @@ impl Numbered {
                 let caret = range.start + length;
                 layout.install(table, range, &units, runs);
                 self.selection = live::caret(caret);
+                let at = if remember { caret } else { layout.text.len() };
                 self.typing = typing
-                    .or_else(|| table.typing(caret, layout.text.len(), |at| layout.text.number(at)))
+                    .or_else(|| table.typing(at, layout.text.len(), |at| layout.text.number(at)))
                     .unwrap_or(table.empty.paragraph);
             }
             NumberedStep::Undo | NumberedStep::Redo => {
@@ -416,6 +449,7 @@ impl Numbered {
 pub struct Layout {
     numbered: Option<Box<Numbered>>,
     changed: Option<(Range<usize>, usize)>,
+    corrected: Option<(u64, Range<usize>)>,
     text: Text,
     empty_style: Option<Arc<Style>>,
     settings: Settings,
@@ -555,6 +589,7 @@ impl Layout {
         step: NumberedStep,
     ) -> Option<Vec<u32>> {
         self.changed = None;
+        self.corrected = None;
         let first = self.numbered.is_none();
         if first != empty.is_some() || first && !self.text.is_empty() {
             return None;

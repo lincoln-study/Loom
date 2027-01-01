@@ -23,12 +23,17 @@ extension LoomTextEditor {
         return lines.target(name, from: pose, height: pageHeight)
     }
 
-    func move(to pose: LoomEditorPose) {
+    func move(to pose: LoomEditorPose, user: Bool = true) {
         let current = selection
         upstreamIndex = pose.isUpstream ? pose.head : nil
         (anchor, head) = (pose.anchor, pose.head)
         let goal = pose.hasGoal ? CGPoint(x: pose.x, y: pose.y) : nil
-        finishSelection(from: current, user: true, goal: goal)
+        if lines.live {
+            verticalGoal = goal
+            _ = applyStep(.select(pose, user))
+            return
+        }
+        finishSelection(from: current, user: user, goal: goal)
     }
 
     func moveHead(to index: Int, extending: Bool, upstream: Bool = false) {
@@ -37,35 +42,26 @@ extension LoomTextEditor {
     }
 
     func setSelection(_ range: NSRange, user: Bool) {
-        upstreamIndex = nil
-        let current = selection
-        anchor = range.location
-        head = NSMaxRange(range)
-        finishSelection(from: current, user: user)
+        move(to: .init(anchor: range.location, head: NSMaxRange(range), isUpstream: false, hasGoal: false, x: 0, y: 0), user: user)
+    }
+
+    func placeSelection(_ range: NSRange, reversed: Bool = false) {
+        anchor = reversed ? NSMaxRange(range) : range.location
+        head = reversed ? range.location : NSMaxRange(range)
     }
 
     func finishSelection(from current: NSRange, user: Bool, goal: CGPoint? = nil) {
-        if lines.live {
-            _ = applyStep(.select(anchor, head, upstreamIndex == head, goal, user && selectionFilter != nil))
-            return
+        if user, let selectionFilter, !composing {
+            let proposed = selection
+            let filtered = clamp(selectionFilter(proposed, current))
+            if filtered != proposed { placeSelection(filtered, reversed: head < anchor) }
         }
-        if user { applySelectionFilter(from: current) }
         verticalGoal = goal
         if user {
             breakUndoCoalescing()
             updateTypingAttributes()
         }
         selectionDidChange()
-    }
-
-    func applySelectionFilter(from current: NSRange) {
-        guard let selectionFilter, !composing else { return }
-        let proposed = selection
-        let filtered = clamp(selectionFilter(proposed, current))
-        guard filtered != proposed else { return }
-        let reversed = head < anchor
-        anchor = reversed ? NSMaxRange(filtered) : filtered.location
-        head = reversed ? filtered.location : NSMaxRange(filtered)
     }
 
     func paragraphRange(at index: Int) -> NSRange {
@@ -85,7 +81,9 @@ extension LoomTextEditor {
         shown(lines.caret(at: min(max(0, index), length), upstream: isUpstream(at: index)))
     }
 
-    func hit(_ point: CGPoint) -> LoomEditorHit { lines.hit(CGPoint(x: point.x - textInset.width, y: point.y - textOriginY)) }
+    func textPoint(_ point: CGPoint) -> CGPoint { CGPoint(x: point.x - textInset.width, y: point.y - textOriginY) }
+
+    func hit(_ point: CGPoint) -> LoomEditorHit { lines.hit(textPoint(point)) }
 
     public func index(at point: CGPoint) -> Int { hit(point).index }
 
@@ -97,12 +95,6 @@ extension LoomTextEditor {
             return (caretRect(at: range.location), NSRange(location: range.location, length: 0))
         }
         return (shown(first.box), NSIntersectionRange(first.range, range))
-    }
-
-    func accessibilityLines() -> [NSRange] {
-        var ranges = lines.rows.map(\.row)
-        if ranges.isEmpty || lines.endsWithBreak { ranges.append(NSRange(location: length, length: 0)) }
-        return ranges
     }
 
     public func accessibilityRange(at point: CGPoint) -> NSRange {

@@ -3,43 +3,54 @@ import Foundation
 import LoomCore
 
 extension LoomTextEditor {
-    func markRanges(_ requested: NSRange, inserting count: Int, selecting clause: NSRange) -> (NSRange, NSRange) {
-        func bound(_ r: NSRange, _ n: Int) -> NSRange { let s = min(max(r.location, 0), n); return NSRange(location: s, length: min(max(r.length, 0), n - s)) }
-        let old = requested.location == NSNotFound ? (markedRange.location == NSNotFound ? selection : markedRange) : bound(requested, length), sel = bound(clause, count)
-        return (old, NSRange(location: old.location + sel.location, length: sel.length))
+    public func mark(_ text: String, selecting selectedRange: NSRange, replacing replacementRange: NSRange) {
+        input(text, replacing: replacementRange, selecting: selectedRange)
     }
 
-    public func mark(_ text: String, selecting selectedRange: NSRange, replacing replacementRange: NSRange) {
-        let before = editState
-        guard isEditable, allowsInputChanges?() != false, !lines.live || before == editState else { return }
+    func performInput(_ text: String, replacing requested: NSRange, selecting selectedRange: NSRange?) {
         if lines.live {
-            _ = applyStep(.mark(replacementRange, text, selectedRange))
+            let typing = selectedRange == nil && !composing
+            if applyStep(.type(requested, text, clause: selectedRange)), typing { substituteAfterTyping(text) }
             return
         }
-        let (range, clause) = markRanges(replacementRange, inserting: text.utf16.count, selecting: selectedRange)
-        if text.isEmpty {
-            if composition != nil {
-                cancelComposition()
-            } else if range.length > 0 {
-                _ = edit(.other, replacing: range, with: NSAttributedString(string: ""), checks: true)
+        let range = requested.location == NSNotFound ? (composing ? markedRange : selection) : clamp(requested)
+        if selectedRange != nil {
+            if text.isEmpty {
+                if composition != nil {
+                    cancelComposition()
+                } else if range.length > 0 {
+                    _ = edit(.other, replacing: range, with: NSAttributedString(string: ""), checks: true)
+                }
+                return
             }
+            if composition == nil {
+                breakUndoCoalescing()
+                composition = Composition(text: attributedText, selection: selection, attributes: typingAttributes)
+            } else if range != markedRange {
+                composition?.singleRange = false
+            }
+        }
+        let typed = NSAttributedString(string: text, attributes: composition?.attributes ?? typingAttributes)
+        if selectedRange == nil, composition == nil {
+            guard typed.length > 0 || range.length > 0 else { return }
+            if edit(.typing, replacing: range, with: typed, checks: true) { substituteAfterTyping(typed.string) }
             return
         }
-        if composition == nil {
-            breakUndoCoalescing()
-            composition = Composition(text: attributedText, selection: selection, attributes: typingAttributes)
-        } else if range != markedRange {
-            composition?.singleRange = false
+        mutateText { lines.replace(range, with: typed) }
+        let inserted = NSRange(location: range.location, length: typed.length)
+        guard let selectedRange else {
+            setSelection(NSRange(location: NSMaxRange(inserted), length: 0), user: false)
+            _ = finishComposition(committed: range == markedRange ? inserted : nil)
+            return
         }
-        let marked = NSAttributedString(string: text, attributes: composition?.attributes ?? typingAttributes)
-        mutateText { lines.replace(range, with: marked) }
-        markedRange = NSRange(location: range.location, length: marked.length)
-        (anchor, head) = (clause.location, NSMaxRange(clause))
+        markedRange = inserted
+        var clause = clamp(selectedRange, to: typed.length)
+        clause.location += range.location
+        placeSelection(clause)
         lines.clearUnderlines()
         lines.underline(markedRange, .marked)
         if clause.length > 0 { lines.underline(clause, .clause) }
-        textDidChange()
-        selectionDidChange()
+        textDidChange(andSelection: true)
     }
 
     public func unmark() {
@@ -52,7 +63,7 @@ extension LoomTextEditor {
         guard allowsInputChanges?() != false else { return false }
         if forDeletion || lines.live, !isEditable || editState != before { return false }
         if lines.live {
-            let accepted = applyStep(.unmark(shouldChangeText != nil))
+            let accepted = applyStep(.unmark)
             return accepted && !composing && (!forDeletion || isEditable)
         }
         let accepted = finishComposition(committed: markedRange, forDeletion: forDeletion)
@@ -69,11 +80,16 @@ extension LoomTextEditor {
         discardInputMethodText()
     }
 
-    func finishComposition(committed: NSRange?, forDeletion: Bool = false) -> Bool {
-        guard let original = composition else { return false }
+    private func takeComposition() -> Composition? {
+        guard let original = composition else { return nil }
         composition = nil
         markedRange = NSRange(location: NSNotFound, length: 0)
         lines.clearUnderlines()
+        return original
+    }
+
+    private func finishComposition(committed: NSRange?, forDeletion: Bool = false) -> Bool {
+        guard let original = takeComposition() else { return false }
         let mark = original.singleRange ? committed.flatMap { $0.location == NSNotFound ? nil : $0 } : nil
         let old = Array(original.text.string.utf16), new = Array(lines.text.string.utf16), shorter = min(old.count, new.count)
         let before = mark.map { min($0.location, shorter) } ?? shorter
@@ -87,16 +103,14 @@ extension LoomTextEditor {
         if hasChanges, let shouldChangeText {
             let composed = (anchor, head)
             mutateText { lines.replace(changed, with: replaced) }
-            anchor = original.selection.location
-            head = NSMaxRange(original.selection)
+            placeSelection(original.selection)
             let before = editState
             let accepted = shouldChangeText(removed, replacement)
             if forDeletion, composition != nil { return false }
             let hostEdited = forDeletion && characterRevision != before.revision
             guard accepted, !hostEdited, !forDeletion || selection == before.selection else {
                 if mark == nil && !hostEdited { mutateText { lines.setText(original.text) } }
-                textDidChange()
-                selectionDidChange()
+                textDidChange(andSelection: true)
                 return false
             }
             mutateText { lines.replace(removed, with: replacement) }
@@ -109,25 +123,18 @@ extension LoomTextEditor {
             history.record(changed, replacing: removed, in: original.text, selection: original.selection)
             history.endUndoGrouping()
         }
-        textDidChange()
-        selectionDidChange()
+        textDidChange(andSelection: true)
         return editState == committedState
     }
 
     func cancelComposition() {
         if lines.live {
             _ = applyStep(.cancel)
-            return
+        } else if let original = takeComposition() {
+            mutateText { lines.setText(original.text) }
+            placeSelection(original.selection)
+            textDidChange(andSelection: true)
         }
-        guard let original = composition else { return }
-        composition = nil
-        markedRange = NSRange(location: NSNotFound, length: 0)
-        lines.clearUnderlines()
-        mutateText { lines.setText(original.text) }
-        anchor = original.selection.location
-        head = NSMaxRange(original.selection)
-        textDidChange()
-        selectionDidChange()
     }
 
     func processEdit(range: NSRange, delta: Int, characters charactersChanged: Bool, attributes: Bool, report: () -> Void = {}) {
@@ -137,8 +144,9 @@ extension LoomTextEditor {
         }
         if ownedStorageEdits == 0 { refreshExternalEdit() }
         if charactersChanged || attributes { alignParagraphs(around: range) }
+        let revision = characterRevision
         report()
-        guard charactersChanged else { return }
+        guard charactersChanged, !lines.live || revision == characterRevision else { return }
         let checks = isContinuousSpellCheckingEnabled || isGrammarCheckingEnabled || lines.hasFlags
         if checks {
             lines.hasFlags = loom_checking_record(lines.session, false, true, range.checking, delta, length)
@@ -204,7 +212,7 @@ extension LoomTextEditor {
         guard !lines.live, alignsParagraphsByWritingDirection else { return }
         typingAttributes = lines.aligned(typingAttributes, toRight: interfaceRightToLeft)
         defaultAttributes = lines.aligned(defaultAttributes, toRight: interfaceRightToLeft)
-        alignParagraphs(around: NSRange(location: 0, length: length))
+        alignParagraphs(around: lines.whole)
         refresh()
     }
 }

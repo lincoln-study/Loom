@@ -27,8 +27,9 @@ struct TextEditorPacket {
         for shift in stride(from: UInt32(0), to: 32, by: 8) { bytes.append(UInt8(truncatingIfNeeded: value >> shift)) }
     }
 
-    mutating func number(_ value: CGFloat) {
-        let bits = Double(Self.finite(value)).bitPattern
+    mutating func number(_ value: CGFloat) { bits(Double(Self.finite(value)).bitPattern) }
+
+    mutating func bits(_ bits: UInt64) {
         for shift in stride(from: UInt64(0), to: 64, by: 8) { bytes.append(UInt8(truncatingIfNeeded: bits >> shift)) }
     }
 

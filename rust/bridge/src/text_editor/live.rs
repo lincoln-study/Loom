@@ -47,12 +47,15 @@ impl Input<'_> {
         let mut empty = None;
         let blank = range == (0..0) && units.is_empty() && runs.is_empty();
         let step = match tag {
-            7 if blank => NumberedStep::Select(Selection {
-                anchor: self.count()?,
-                head: self.count()?,
-                upstream: self.flag()?,
-                goal: self.some(Input::point)?,
-            }),
+            7 | 32 if blank => Event::selection(
+                Selection {
+                    anchor: self.count()?,
+                    head: self.count()?,
+                    upstream: self.flag()?,
+                    goal: self.some(Input::point)?,
+                },
+                tag == 32,
+            ),
             8 | 9 if runs.is_empty() => {
                 if self.flag()? {
                     return None;
@@ -70,6 +73,7 @@ impl Input<'_> {
                         replacing,
                         units,
                         clause: self.range()?,
+                        ask: self.flag()?,
                     }
                 } else {
                     NumberedStep::Insert {
@@ -89,36 +93,43 @@ impl Input<'_> {
             13 if blank => NumberedStep::Undo,
             14 if blank => NumberedStep::Redo,
             15 if blank => NumberedStep::BreakGroup,
-            16 if blank => NumberedStep::ClearHistory,
+            16 if blank => {
+                NumberedStep::ClearHistory(self.some(|i| Some(u64::from_le_bytes(i.take()?)))?)
+            }
             19 if blank => NumberedStep::BeginGroup,
             20 if blank => NumberedStep::EndGroup,
-            21 if blank => NumberedStep::Register(u64::from_le_bytes(self.take()?)),
+            21 if blank => NumberedStep::Register {
+                owner: self.some(|i| Some(u64::from_le_bytes(i.take()?)))?,
+                action: u64::from_le_bytes(self.take()?),
+            },
             22 if blank => NumberedStep::ContinueHistory,
             31 if units.is_empty() && runs.is_empty() => NumberedStep::Filtered {
                 range,
                 question: u64::from_le_bytes(self.take()?),
             },
-            32 if blank => NumberedStep::OfferSelection(Selection {
-                anchor: self.count()?,
-                head: self.count()?,
-                upstream: self.flag()?,
-                goal: self.some(Input::point)?,
-            }),
+            23 if runs.is_empty() => NumberedStep::Correct {
+                range,
+                units,
+                token: u64::from_le_bytes(self.take()?),
+                quotes: self.flag()?,
+                ask: self.flag()?,
+            },
             26 if units.is_empty() && runs.is_empty() => NumberedStep::Drop {
                 source: range,
                 target: self.count()?,
                 moving: self.flag()?,
                 ask: self.flag()?,
             },
-            23 if units.is_empty() && runs.is_empty() => NumberedStep::Erase {
-                range,
-                ask: self.flag()?,
-            },
-            17 | 18 | 24 => {
+            17 | 18 | 24 | 33 => {
                 empty = self.some(Input::empty_texts)?;
                 registrations = self.list(|input| input.registration(styles))?;
                 let typing = self.some(Input::id)?;
-                if tag == 24 {
+                if tag == 33 {
+                    if empty.is_some() || typing.is_some() || range.start != 0 {
+                        return None;
+                    }
+                    NumberedStep::Reset { range, units, runs }
+                } else if tag == 24 {
                     if empty.is_some() || typing.is_some() {
                         return None;
                     }
@@ -138,7 +149,7 @@ impl Input<'_> {
                         units,
                         runs,
                         typing,
-                        remember: self.flag()?,
+                        remember: true,
                     }
                 }
             }
@@ -172,6 +183,8 @@ impl Output {
         self.count(layout.typing_number().unwrap() as usize);
         self.flag(layout.can_undo());
         self.flag(layout.can_redo());
+        self.some(layout.typing_group(), Output::flag);
+        self.count(layout.grouping_level());
         self.some(layout.history_action(), |out, id| {
             out.0.extend(id.to_le_bytes())
         });
@@ -182,14 +195,30 @@ impl Output {
             let runs: Vec<_> = text.numbers(new.clone()).collect();
             out.replacement(&old, &text.units()[new], &runs);
         });
-        self.some(layout.selection_question(), |out, (id, pose)| {
-            out.0.extend(id.to_le_bytes());
-            out.range(&(pose.anchor.min(pose.head)..pose.anchor.max(pose.head)));
-        });
-        self.some(layout.change_question(), |out, (id, range, units, runs)| {
-            out.0.extend(id.to_le_bytes());
-            out.replacement(&range, units, runs);
-        });
+    }
+
+    pub(super) fn disposition(&mut self, layout: &Layout, key: Option<KeyResult>) {
+        match key {
+            Some(KeyResult::Ignored) => self.0.push(0),
+            Some(KeyResult::Command(name)) => {
+                self.0.push(2);
+                self.count(name.len());
+                self.0.extend_from_slice(name.as_bytes());
+            }
+            _ => {
+                if let Some((id, pose)) = layout.selection_question() {
+                    self.0.push(3);
+                    self.0.extend(id.to_le_bytes());
+                    self.range(&(pose.anchor.min(pose.head)..pose.anchor.max(pose.head)));
+                } else if let Some((id, range, units, runs)) = layout.change_question() {
+                    self.0.push(4);
+                    self.0.extend(id.to_le_bytes());
+                    self.replacement(&range, units, runs);
+                } else {
+                    self.0.push(1);
+                }
+            }
+        }
     }
 }
 
@@ -230,20 +259,6 @@ pub(super) enum KeyResult {
     Ignored,
     Handled,
     Command(&'static str),
-}
-
-impl KeyResult {
-    pub(super) fn write(self, out: &mut Output) {
-        match self {
-            Self::Ignored => out.0.push(0),
-            Self::Handled => out.0.push(1),
-            Self::Command(name) => {
-                out.0.push(2);
-                out.count(name.len());
-                out.0.extend_from_slice(name.as_bytes());
-            }
-        }
-    }
 }
 
 impl Event {

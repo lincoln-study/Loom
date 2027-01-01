@@ -15,8 +15,18 @@ protocol TextEditorHistory: AnyObject {
 }
 
 #if LOOM_PORTABLE
-extension LoomEditorText {
-    func record(_ range: NSRange, replacing removed: NSRange, in source: NSAttributedString, selection: NSRange) {}
+extension LoomTypesetEditor {
+    public var isApplyingHistory: Bool { editedText.isApplying }
+
+    public func registerUndo(_ action: @escaping () -> Void) {
+        if !isApplyingHistory { breakUndoCoalescing() }
+        editedText.register(action)
+    }
+
+    public func clearHistory() {
+        breakUndoCoalescing()
+        history.removeAllActions()
+    }
 }
 #else
 enum TextEditorUndoStack {

@@ -12,6 +12,7 @@ pub(super) enum Follow {
     Apply(Group),
     AskDestination(usize),
     Move(Range<usize>),
+    Correct(u64),
 }
 
 pub(super) struct Composition {
@@ -38,6 +39,10 @@ impl Layout {
         Some((old.clone(), old.start..old.start + length))
     }
 
+    pub fn take_correction(&mut self) -> Option<(u64, Range<usize>)> {
+        self.corrected.take()
+    }
+
     pub fn history_action(&self) -> Option<u64> {
         self.numbered.as_ref()?.action
     }
@@ -50,6 +55,19 @@ impl Layout {
                 HistoryItem::Action(id) => Some(*id),
                 HistoryItem::Edit(_) => None,
             })
+    }
+
+    pub fn grouping_level(&self) -> usize {
+        self.numbered
+            .as_ref()
+            .map_or(0, |s| s.history.level() - usize::from(s.group.is_some()))
+    }
+
+    pub fn typing_group(&self) -> Option<bool> {
+        self.numbered
+            .as_ref()?
+            .group
+            .map(|(kind, _)| kind == Group::Typing)
     }
 
     pub fn can_undo(&self) -> bool {
@@ -171,6 +189,11 @@ impl Numbered {
         self.pending = Some((edit, then));
     }
 
+    fn correct(&mut self, layout: &mut Layout, edit: Replacement, token: u64) {
+        layout.corrected = Some((token, edit.range.clone()));
+        self.perform(layout, edit, Group::Separate);
+    }
+
     fn removal(&self, range: Range<usize>) -> Replacement {
         Replacement {
             selection: caret(range.start),
@@ -287,6 +310,7 @@ impl Numbered {
             {
                 match then {
                     Follow::Apply(group) => self.perform(layout, edit, group),
+                    Follow::Correct(token) => self.correct(layout, edit, token),
                     Follow::AskDestination(target) => {
                         let source = edit.range;
                         let insertion = self.dropped_text(layout, source.clone(), target);
@@ -422,6 +446,50 @@ impl Numbered {
             );
             return Some(());
         }
+        if let NumberedStep::Correct {
+            range,
+            mut units,
+            token,
+            quotes,
+            ask,
+        } = step
+        {
+            let at = self.selection.head;
+            if self.composition.is_some()
+                || self.selection.anchor != at
+                || range.is_empty()
+                || range.end > at
+                || units.is_empty()
+                || token == 0
+            {
+                return None;
+            }
+            if quotes {
+                for letter in &mut units {
+                    if *letter == u16::from(b'\'') {
+                        *letter = 0x2019;
+                    }
+                }
+            }
+            let number = layout.text.number(range.start)?;
+            let edit = Replacement {
+                selection: caret(at - range.len() + units.len()),
+                typing: self.typing,
+                runs: vec![Run {
+                    text: units.len(),
+                    number,
+                }],
+                range,
+                units,
+            };
+            self.pending = None;
+            if ask {
+                self.propose(edit, Follow::Correct(token));
+            } else {
+                self.correct(layout, edit, token);
+            }
+            return Some(());
+        }
         if let NumberedStep::Erase { range, ask } = step {
             if range.is_empty() || range.end > layout.text.len() || self.composition.is_some() {
                 return None;
@@ -438,9 +506,9 @@ impl Numbered {
         self.pending = None;
         match step {
             NumberedStep::BreakGroup => self.close_group(),
-            NumberedStep::Register(id) => {
+            NumberedStep::Register { owner, action } => {
                 self.close_group();
-                self.history.add(None, HistoryItem::Action(id));
+                self.history.add(owner, HistoryItem::Action(action));
             }
             NumberedStep::ContinueHistory => {
                 self.action?;
@@ -454,9 +522,13 @@ impl Numbered {
                 self.close_group();
                 self.history.end();
             }
-            NumberedStep::ClearHistory => {
+            NumberedStep::ClearHistory(owner) => {
                 self.close_group();
-                self.history.clear();
+                if let Some(owner) = owner {
+                    self.history.remove(owner);
+                } else {
+                    self.history.clear();
+                }
             }
             NumberedStep::OfferSelection(mut selection) => {
                 selection.anchor = selection.anchor.min(layout.text.len());
@@ -483,15 +555,17 @@ impl Numbered {
                 replacing,
                 units,
                 clause,
+                ask,
             } => {
-                self.close_group();
-                if units.is_empty() && self.composition.is_some() {
+                if !units.is_empty() {
+                    self.close_group();
+                    self.replace_mark(layout, replacing, units, clause);
+                } else if self.composition.is_some() {
                     self.cancel(layout);
                 } else {
-                    let empty = units.is_empty();
-                    self.replace_mark(layout, replacing, units, clause);
-                    if empty {
-                        self.commit(layout, false)
+                    let range = self.range(layout, replacing);
+                    if !range.is_empty() {
+                        return self.live(layout, NumberedStep::Erase { range, ask });
                     }
                 }
             }

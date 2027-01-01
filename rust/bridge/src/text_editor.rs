@@ -366,7 +366,7 @@ impl State {
                 styles,
             },
             27..=30 if range == (0..0) && units.is_empty() && runs.is_empty() => Change::Event(input.event(tag)?),
-            7..=24 | 26 | 31 | 32 => input.live_step(tag, range, units, runs, &styles)?,
+            7..=24 | 26 | 31..=33 => input.live_step(tag, range, units, runs, &styles)?,
             1 | 2 => {
                 let empty = input.some(Input::empty_texts)?;
                 let registrations = input.list(|input| input.registration(&styles))?;
@@ -399,7 +399,7 @@ impl State {
             _ => return None,
         };
         input.end(Self {
-            live: matches!(tag, 7..=32),
+            live: matches!(tag, 7..=33),
             check_word,
             change,
             settings,
@@ -486,6 +486,15 @@ impl State {
                 let mut plain = self.typing.style.clone();
                 Arc::make_mut(&mut plain).font = self.settings.plain.clone();
                 registrations.insert(0, (0, Attribute::default(), look(plain, 15)));
+            }
+            if let NumberedStep::Correct { range, token, .. } = &step {
+                let found = find::<Arc<Correction>>(*token)?;
+                let place = found.place.as_ref()?;
+                if !place.stands(layout.text().units(), layout.selection().head)
+                    || range.start < place.start || range.end > place.start + place.letters.len()
+                {
+                    return None;
+                }
             }
             let released_numbers = layout.numbered_step(empty, registrations, step)?;
             if self.live {
@@ -694,7 +703,7 @@ pub fn lay(id: u64, input: &[u8]) -> LoomBridgeAnswer {
     bytes(|| {
         let mut state = State::read(&mut Input(input))?;
         let check = state.check_word;
-        let (mut output, caret) = edit(id, |editor| {
+        let (mut output, caret, correction) = edit(id, |editor| {
             let mut key = None;
             if let Change::Event(event) = state.change {
                 let (step, result) = event.resolve(editor)?;
@@ -723,13 +732,17 @@ pub fn lay(id: u64, input: &[u8]) -> LoomBridgeAnswer {
                 });
                 if live {
                     output.live(layout);
-                    if let Some(result) = key { result.write(&mut output); }
+                    if check.is_none() { output.disposition(layout, key); }
                 }
             }
-            Some((output, layout.selection().head))
+            Some((output, layout.selection().head, layout.take_correction()))
         })?;
+        if let Some((token, range)) = correction {
+            corrected(id, token, range);
+        }
         if let Some((typed, speller)) = check {
             let place = completed(id, caret, typed, speller);
+            output.0.push(5);
             output.flag(place.pending);
             output.range(&(place.start..place.start + place.length));
             output.0.extend(place.token.id.to_le_bytes());

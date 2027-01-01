@@ -47,8 +47,43 @@ final class PortableTextEditorTests: XCTestCase {
     private let main = LoomModifierFlags.command
     private let word: LoomModifierFlags = LoomSystem.current == .mac ? .option : .command
 
+    private let none = NSRange(location: NSNotFound, length: 0)
+
+    func testReplacingTextInCommitNotificationStopsTheFollowingDeletion() {
+        for (asks, duringEdit) in [(false, false), (true, false), (true, true)] {
+            let field = LoomTypesetEditor()
+            field.setAttributedText(NSAttributedString(string: "abc"))
+            field.mark("한", selecting: none, replacing: none)
+            if asks { field.shouldChangeText = { _, _ in true } }
+            var changes: [String] = []
+            let changed = { [unowned field] in
+                changes.append(field.string)
+                if changes.count == 1 { field.setAttributedText(NSAttributedString(string: "new")) }
+            }
+            if duringEdit { field.onProcessEditing = { _ in changed() } } else { field.onTextChange = changed }
+            XCTAssertTrue(field.performCommand("deleteBackward:"))
+            XCTAssertEqual(field.string, "new")
+            XCTAssertEqual(changes, ["abc한", "new"])
+            XCTAssertEqual(field.selection, NSRange(location: 3, length: 0))
+            XCTAssertFalse(field.performCommand("undo:"))
+        }
+    }
+
+    func testBreakingTypingInsideAnExplicitGroupKeepsTheGroupOpen() {
+        editor.history.beginUndoGrouping()
+        editor.insert("a", replacing: none)
+        editor.breakUndoCoalescing()
+        XCTAssertEqual(editor.history.groupingLevel, 1)
+        editor.insert("b", replacing: none)
+        editor.history.endUndoGrouping()
+        XCTAssertTrue(editor.performCommand("undo:"))
+        XCTAssertEqual(editor.string, "")
+        XCTAssertFalse(editor.performCommand("undo:"))
+        XCTAssertTrue(editor.performCommand("redo:"))
+        XCTAssertEqual(editor.string, "ab")
+    }
+
     func testHostEditInsideMarkedQuestionKeepsItsOwnUndoAndSelection() {
-        let none = NSRange(location: NSNotFound, length: 0)
         let selected = NSRange(location: 1, length: 2)
         editor.setAttributedText(NSAttributedString(string: "a🦆"))
         editor.select(selected)
@@ -76,7 +111,6 @@ final class PortableTextEditorTests: XCTestCase {
     }
 
     func testAnInsertionCallbackCannotWriteIntoReplacedText() {
-        let none = NSRange(location: NSNotFound, length: 0)
         editor.insertionHandler = { [unowned self] _, perform in
             self.editor.setAttributedText(NSAttributedString(string: "new"))
             perform()
@@ -87,7 +121,6 @@ final class PortableTextEditorTests: XCTestCase {
     }
 
     func testMarkedTextRejectionRestoresAndAnnouncesOriginalText() {
-        let none = NSRange(location: NSNotFound, length: 0)
         editor.setAttributedText(NSAttributedString(string: "old"))
         editor.select(NSRange(location: 1, length: 2))
         editor.mark("pin", selecting: none, replacing: none)
@@ -103,7 +136,6 @@ final class PortableTextEditorTests: XCTestCase {
     }
 
     func testConsecutiveDeletionsAreOneUndoStep() {
-        let none = NSRange(location: NSNotFound, length: 0)
         editor.insert("abc", replacing: none)
         editor.shouldChangeText = { _, _ in true }
         XCTAssertTrue(editor.performCommand("deleteBackward:"))
@@ -133,13 +165,13 @@ final class PortableTextEditorTests: XCTestCase {
         XCTAssertEqual(field.attributedText.attribute(key, at: 0, effectiveRange: nil) as? String, "42")
         XCTAssertEqual(field.attributedText.attribute(.underlineStyle, at: 0, effectiveRange: nil) as? Int, 1)
         XCTAssertTrue(field.performCommand("undo:"))
-        field.insert("other", replacing: NSRange(location: NSNotFound, length: 0))
+        field.insert("other", replacing: none)
         XCTAssertFalse(field.performCommand("redo:"))
         XCTAssertFalse(table.values.values.contains { $0.fields[key] != nil })
     }
 
     func testKeysReachTheFocusedEditor() {
-        editor.insert("one two", replacing: NSRange(location: NSNotFound, length: 0))
+        editor.insert("one two", replacing: none)
         XCTAssertTrue(key("left"))
         XCTAssertTrue(key("backspace"))
         XCTAssertEqual(editor.string, "one to")
@@ -195,7 +227,7 @@ final class PortableTextEditorTests: XCTestCase {
 
     func testAWordGoesWithTheSpaceBehindItOnWindowsOnly() {
         let windows = LoomSystem.current == .windows
-        editor.insert("one two three", replacing: NSRange(location: NSNotFound, length: 0))
+        editor.insert("one two three", replacing: none)
         editor.select(NSRange(location: 0, length: 0))
         key("right", word)
         XCTAssertEqual(editor.selection, NSRange(location: windows ? 4 : 3, length: 0))
@@ -258,7 +290,7 @@ final class PortableTextEditorTests: XCTestCase {
             editor.registerUndo { write(before, before: text) }
             editor.editedText.text.setAttributedString(NSAttributedString(string: text, attributes: editor.typingAttributes))
         }
-        editor.insert("typed", replacing: NSRange(location: NSNotFound, length: 0))
+        editor.insert("typed", replacing: none)
         write("one", before: "typed")
         write("two", before: "one")
         key("z", main)
@@ -275,7 +307,7 @@ final class PortableTextEditorTests: XCTestCase {
     }
 
     func testAnAppMeasuresAndFindsTextInTheEditor() throws {
-        editor.insert("one two\nthree", replacing: NSRange(location: NSNotFound, length: 0))
+        editor.insert("one two\nthree", replacing: none)
         let text = editor.editedText
         XCTAssertEqual(text.lines.map(\.range), [NSRange(location: 0, length: 8), NSRange(location: 8, length: 5)])
         let word = try XCTUnwrap(text.segments(of: NSRange(location: 4, length: 3)).first?.bounds)
@@ -336,7 +368,6 @@ final class PortableTextEditorTests: XCTestCase {
         let second = LoomTypesetEditor()
         second.attach(to: other)
         defer { second.detach() }
-        let none = NSRange(location: NSNotFound, length: 0)
         editor.insert("abc", replacing: none)
         let point = other.convert(CGPoint(x: 5, y: 8), to: nil)
         for kind in [LoomEventKind.primaryDown, .primaryUp] {
@@ -441,7 +472,7 @@ final class PortableTextEditorTests: XCTestCase {
 
     func testCopyingWithinTheEditorKeepsAttachments() {
         let face = LoomTextInlineAttachment(identifier: "face", size: CGSize(width: 18, height: 18), text: "(face)")
-        editor.insert("ab", replacing: NSRange(location: NSNotFound, length: 0))
+        editor.insert("ab", replacing: none)
         editor.insertAttachment(face)
         editor.select(NSRange(location: 1, length: 2))
         pointer(.primaryDown, at: 2)
@@ -561,7 +592,7 @@ final class PortableTextEditorTests: XCTestCase {
     #if !canImport(CoreText)
     func testEveryParagraphIsDrawnWithItsOwnText() throws {
         let text = "one two three\nsecond paragraph that is long enough to wrap\n\nשלום\nlast"
-        editor.insert(text, replacing: NSRange(location: NSNotFound, length: 0))
+        editor.insert(text, replacing: none)
         view.updateNow()
         let shown = try XCTUnwrap(layout)
         XCTAssertEqual(shown.editor?.id, editor.editedText.handle?.id)
@@ -650,7 +681,7 @@ final class PortableTextEditorTests: XCTestCase {
         key("left")
         XCTAssertEqual(shapes.map(\.frame), [editor.caretRect(at: 6)])
         XCTAssertEqual(updates, 0)
-        editor.insert("s", replacing: NSRange(location: NSNotFound, length: 0))
+        editor.insert("s", replacing: none)
         XCTAssertEqual(updates, 1)
         XCTAssertEqual(drawn, "one twso")
     }
@@ -675,7 +706,7 @@ final class PortableTextEditorTests: XCTestCase {
         var frames: [LoomTextAttachmentFrame] = [], copied = ""
         LoomTypesetEditor.copiesText = { copied = $0; return true }
         editor.onAttachmentFrames = { frames = $0 }
-        editor.insert("a", replacing: NSRange(location: NSNotFound, length: 0))
+        editor.insert("a", replacing: none)
         editor.insertAttachment(LoomTextInlineAttachment(identifier: "face", size: CGSize(width: 18, height: 18), baselineOffset: 4, text: "(face)"))
         XCTAssertEqual(frames.map(\.frame.size), [CGSize(width: 18, height: 18)])
         XCTAssertEqual(frames.first?.frame.minX ?? 0, editor.caretRect(at: 1).minX, accuracy: 0.01)

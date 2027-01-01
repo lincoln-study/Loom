@@ -41,7 +41,7 @@ extension LoomTextEditor {
         if fromSelf { guard let source, source.location >= 0, source.length >= 0, source.length <= length, source.location <= length - source.length else { return false } }
         if lines.live, let source {
             draggedRange = nil
-            guard isEditable, applyStep(.drop(source, index, action == .move, shouldChangeText != nil)) else { return false }
+            guard isEditable, applyStep(.drop(source, index, action == .move)) else { return false }
             if selectionFilter != nil { setSelection(selection, user: true) }
             takeFocus()
             return true
@@ -83,3 +83,32 @@ extension LoomTextEditor {
         return text
     }
 }
+
+#if LOOM_PORTABLE
+import LoomNavigation
+
+extension LoomTypesetEditor {
+    @discardableResult
+    func cancelTextDrag(in shown: LoomView? = nil) -> Bool {
+        guard draggedRange != nil || pendingDrag != nil else { return false }
+        if LoomPortableInput.shared.pressedText === (shown ?? view) { LoomPortableInput.shared.pressedText = nil }
+        (isPressed, pendingDrag, draggedRange) = (false, nil, nil)
+        endDrag()
+        return true
+    }
+
+    @_spi(LoomDesktop) public func hoverExternalText(at point: CGPoint) -> Bool {
+        guard isEditable else { return false }
+        return dropAction(at: point, offer: .init(copy: true, move: false, generic: true), fromSelf: false) != .none
+    }
+
+    @_spi(LoomDesktop) public func dropExternalText(_ text: String, at point: CGPoint) -> Bool {
+        guard isEditable, !text.isEmpty else {
+            endDrag()
+            return false
+        }
+        let action = dropAction(at: point, offer: .init(copy: true, move: false, generic: true), fromSelf: false)
+        return drop(action, at: point, fromSelf: false) { NSAttributedString(string: text, attributes: typingAttributes) }
+    }
+}
+#endif

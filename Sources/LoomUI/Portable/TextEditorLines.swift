@@ -92,7 +92,13 @@ public protocol LoomEditorAttributes: AnyObject {
 
 typealias TextEditorLines = LoomEditorText
 
-public class LoomEditorText {
+public class LoomEditorText: TextEditorHistory {
+    func record(_ range: NSRange, replacing removed: NSRange, in source: NSAttributedString, selection: NSRange) {}
+
+    func removeActions(of editor: LoomTextEditor) {
+        if live { _ = send(.clearHistory(0)) }
+    }
+
     static let unlimited: CGFloat = 10_000_000
     static let lineBreaks = CharacterSet(charactersIn: "\n\u{B}\u{C}\r\u{85}\u{2028}\u{2029}")
 
@@ -102,11 +108,10 @@ public class LoomEditorText {
     var live: Bool { editor != nil }
     private var undoAvailable = false
     private var redoAvailable = false
-    #if LOOM_PORTABLE
+    private(set) var groupingLevel = 0
     private var nextAction: UInt64 = 0
     private var actions: [UInt64: () -> Void] = [:]
     private(set) var isApplying = false
-    #endif
 
     private struct Place: Hashable {
         var range: NSRange
@@ -121,6 +126,7 @@ public class LoomEditorText {
     private var markBytes = TextEditorPacket(), markCount = 0
     private(set) var handle: LoomBridgeObject?
     var session: UInt64 {
+        if live, handle == nil { settle() }
         if handle == nil { handle = try? LoomBridgeObject(loom_editor_open(0, [0], 0)) }
         return handle?.id ?? 0
     }
@@ -132,8 +138,9 @@ public class LoomEditorText {
     private var laid: Metrics = (.null, .zero, 0, [], [])
     private var places: [Place: TextEditorPlaces] = [:]
 
-    init(storage: NSMutableAttributedString, width: CGFloat = 0, padding: CGFloat = 0) {
+    init(storage: NSMutableAttributedString, width: CGFloat = 0, padding: CGFloat = 0, attributes: LoomEditorAttributes? = nil) {
         (self.storage, self.width, self.padding) = (storage, width, padding)
+        self.attributes = attributes
         if storage.length > 0 { edit = (0, 0, storage.length) }
         (storage as? TextEditorStorage)?.onChange = { [weak self] in self?.follow($0, length: $1, characters: $2) }
     }
@@ -144,9 +151,8 @@ public class LoomEditorText {
 
     convenience init(width: CGFloat = 0, padding: CGFloat = 0, formatted: Bool, attributes: LoomEditorAttributes? = nil) {
         let storage = TextEditorStorage(string: "")
-        self.init(storage: storage, width: width, padding: padding)
+        self.init(storage: storage, width: width, padding: padding, attributes: attributes)
         self.formatted = formatted
-        self.attributes = attributes
     }
 
     public var width: CGFloat {
@@ -156,7 +162,7 @@ public class LoomEditorText {
         }
     }
     public var padding: CGFloat { didSet { if padding != oldValue { isStale = true } } }
-    public var isOneLine = false { didSet { if isOneLine != oldValue { invalidate() } } }
+    public var isOneLine = false { didSet { invalidate() } }
     public var rules: LoomEditorLineRules? { didSet { isStale = true } }
 
     public func invalidate() {
@@ -224,6 +230,7 @@ public class LoomEditorText {
     }
 
     func send(_ step: TextEditorStep?) -> TextEditorAnswer? {
+        guard step == nil || live else { return nil }
         if step != nil, edit != nil || handle == nil { settle() }
         isStale = false
         places = [:]
@@ -261,11 +268,10 @@ public class LoomEditorText {
         } ?? []
         guard let attributes, let free = reader.counts() else { return nil }
         defer { attributes.release(free) }
-        guard let step, let answer = TextEditorAnswer(&reader, step: step, fields: { attributes.values[$0]?.fields }) else { return nil }
+        guard step != nil, let answer = TextEditorAnswer(&reader, fields: { attributes.values[$0]?.fields }) else { return nil }
         (undoAvailable, redoAvailable) = (answer.canUndo, answer.canRedo)
-        #if LOOM_PORTABLE
+        groupingLevel = answer.level
         releaseActions(except: answer.held, performing: answer.action)
-        #endif
         if let change = answer.change {
             changesItself = true
             storage.replaceExactly(in: change.range, with: change.text.storable)
@@ -282,8 +288,8 @@ public class LoomEditorText {
         var empty: LoomEditorEmptyTexts?, added: [LoomEditorAttribute] = [], runs: [(length: Int, style: Int)] = []
         if reset {
             attributes?.reset(&empty, adding: &added)
-            if let editor, let attributes, empty == nil {
-                let plain = attributes.number(editor.defaultAttributes, adding: &added)
+            if live, let attributes, empty == nil {
+                let plain = attributes.number(editor?.defaultAttributes ?? [:], adding: &added)
                 empty = (plain, plain, plain, plain, plain)
             }
         }
@@ -322,13 +328,12 @@ public class LoomEditorText {
         for entry in added { _ = look(entry.fields, font: LoomFont.attribute(entry.fields[.font]) ?? typing.plain) }
         let given = given()
         var packet = TextEditorPacket(), tail = TextEditorPacket()
-        if let step {
-            step.write(&packet, tail: &tail, system: system)
-        } else {
-            packet.byte(attributes != nil ? 1 : formatted ? 5 : 0)
-            packet.range(NSRange(location: change.start, length: change.old))
-            packet.units(units)
-        }
+        var tag: UInt8 = attributes != nil ? 1 : formatted ? 5 : 0
+        var replaced = NSRange(location: change.start, length: change.old)
+        if let step { (tag, replaced, units) = step.write(&tail, editor: editor) }
+        packet.byte(tag)
+        packet.range(replaced)
+        packet.units(units)
         packet.list(fonts) { $0.font($1) }
         packet.list(styles) { packet, style in
             let (font, fields, original) = style
@@ -535,7 +540,7 @@ public class LoomEditorText {
         markBytes.byte(tag)
         write(&markBytes)
         markCount += 1
-        invalidate()
+        isStale = true
     }
 
     public func setInk(_ color: LoomColor?, in range: NSRange) {
@@ -567,21 +572,19 @@ private extension NSAttributedString {
     }
 }
 
-#if LOOM_PORTABLE
-extension LoomEditorText: TextEditorHistory {
-    var groupingLevel: Int { 0 }
-    var canUndo: Bool { undoAvailable && editor?.allowsHistoryChanges?() != false }
+extension LoomEditorText {
+    var canUndo: Bool { (undoAvailable || editor?.openGroup != nil) && editor?.allowsHistoryChanges?() != false }
     var canRedo: Bool { redoAvailable && editor?.allowsHistoryChanges?() != false }
 
-    func beginUndoGrouping() { _ = send(.beginGroup) }
-    func endUndoGrouping() { _ = send(.endGroup) }
-    func undo() { apply(.undo) }
-    func redo() { apply(.redo) }
+    func beginUndoGrouping() { _ = send(.history(.beginGroup)) }
+    func endUndoGrouping() { _ = send(.history(.endGroup)) }
+    func undo() { apply(.history(.undo)) }
+    func redo() { apply(.history(.redo)) }
 
-    func register(_ action: @escaping () -> Void) {
+    func register(owner: UInt64? = nil, _ action: @escaping () -> Void) {
         nextAction += 1
         actions[nextAction] = action
-        _ = send(.register(nextAction))
+        if send(.register(nextAction, owner: owner)) == nil { actions[nextAction] = nil }
     }
 
     func releaseActions(except held: [UInt64], performing: UInt64?) {
@@ -590,28 +593,28 @@ extension LoomEditorText: TextEditorHistory {
     }
 
     private func apply(_ step: TextEditorStep) {
-        guard let editor, !isApplying, editor.allowsHistoryChanges?() != false else { return }
+        guard !isApplying, editor?.allowsHistoryChanges?() != false else { return }
+        editor?.breakUndoCoalescing()
         isApplying = true
         defer { isApplying = false }
         var step = step
         while let answer = send(step) {
-            if answer.change != nil { _ = editor.receive(answer, for: step) }
+            if answer.change != nil { _ = editor?.receive(answer, for: step) }
             guard let id = answer.action else { break }
             actions.removeValue(forKey: id)?()
-            step = .continueHistory
+            step = .history(.continueHistory)
         }
-        editor.onHistoryApplied?()
+        editor?.onHistoryApplied?()
     }
 
     func removeAllActions() {
-        _ = send(.clearHistory)
+        _ = send(.clearHistory(nil))
         actions.removeAll()
     }
+}
 
-    func removeActions(of editor: LoomTextEditor) {
-        if live { _ = send(.breakGroup) }
-    }
-
+#if LOOM_PORTABLE
+extension LoomEditorText {
     public var usedRect: CGRect {
         let used = self.used
         return used.isNull ? .zero : used

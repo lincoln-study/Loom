@@ -36,14 +36,7 @@ extension LoomTextEditor {
         let before = characterRevision
         change(copy)
         guard let changed, before == characterRevision, copy.length == length else { return }
-        _ = applyStep(.restyle(changed, copy.attributedSubstring(from: changed)))
-    }
-
-    private func changedByDeletion(_ step: TextEditorStep) -> Bool {
-        switch step {
-        case .key, .delete: return true
-        default: return false
-        }
+        _ = applyStep(.edit(.restyle, changed, copy.attributedSubstring(from: changed)))
     }
 
     func applyStep(_ step: TextEditorStep) -> Bool {
@@ -52,57 +45,43 @@ extension LoomTextEditor {
     }
 
     func receive(_ answer: TextEditorAnswer, for step: TextEditorStep) -> Bool {
+        let wasComposing = composing
         (anchor, head, markedRange) = (answer.anchor, answer.head, answer.marked)
         upstreamIndex = answer.upstream ? head : nil
         verticalGoal = answer.goal
         typingAttributes = answer.typing
         typingChanged = false
-        if let proposed = answer.proposedSelection {
+        openGroup = answer.group.map { ($0 ? .typing : .deleting, head) }
+        if case let .selection(id, proposed) = answer.result {
             let before = editState
-            let filtered = selectionFilter?(proposed.range, selection) ?? proposed.range
+            let filtered = selectionFilter?(proposed, selection) ?? proposed
             guard before == editState else { return false }
-            return applyStep(.filtered(proposed.id, clamp(filtered)))
+            return applyStep(.filtered(id, clamp(filtered)))
         }
-        if let question = answer.question {
+        if case let .question(id, proposed) = answer.result {
             let before = editState
-            let allowed = shouldChangeText?(question.edit.range, question.edit.text) != false
+            let allowed = shouldChangeText?(proposed.range, proposed.text) != false
             guard before == editState else { return false }
-            let accepted = applyStep(.answer(question.id, allowed && isEditable))
-            if !accepted, answer.change != nil {
-                textDidChange()
-                selectionDidChange()
-            }
-            if accepted, case .insert = step { openGroup = (.typing, head) }
-            if accepted, changedByDeletion(step) { openGroup = (.deleting, head) }
-            return accepted
+            let accept = allowed && isEditable
+            let applied = applyStep(.answer(id, accept))
+            if !accept, answer.change != nil { textDidChange(andSelection: true) }
+            return applied
         }
-        let changed = answer.change
-        var styleOnly = false
-        switch step {
-        case .restyle: styleOnly = true
-        case .insert where changed != nil: openGroup = (.typing, head)
-        case _ where changed != nil && changedByDeletion(step): openGroup = (.deleting, head)
-        case .answer where changed == nil: return false
-        default: openGroup = nil
-        }
-        if let change = changed {
+        if case .answer = step, answer.change == nil { return false }
+        if let change = answer.change {
             let range = NSRange(location: change.range.location, length: change.text.length)
-            mutateText { lines.onEdit?(range, range.length - change.range.length, !styleOnly, true) }
+            if case .edit(.restyle, _, _) = step {
+                mutateText { lines.onEdit?(range, 0, false, true) }
+                refresh()
+                return true
+            }
+            let revision = characterRevision
+            mutateText { lines.onEdit?(range, range.length - change.range.length, true, true) }
+            guard characterRevision == revision + 1 else { return false }
         }
-        if styleOnly {
-            needsFullRedraw = true
-            refresh()
-            return true
-        }
-        if changed != nil || answer.marked.length > 0 || step.endsComposition { textDidChange() }
-        selectionDidChange()
-        return true
-    }
-}
-
-private extension TextEditorStep {
-    var endsComposition: Bool {
-        if case .unmark = self { return true }
-        return false
+        let committed = editState
+        if answer.change != nil || composing || wasComposing { textDidChange(andSelection: true) }
+        else { selectionDidChange() }
+        return committed == editState
     }
 }
