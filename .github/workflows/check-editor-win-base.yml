@@ -1,0 +1,66 @@
+name: Build and start the hosted editor
+on:
+  push:
+    branches: ['check-editor-win-base']
+permissions:
+  contents: read
+jobs:
+  hosted:
+    runs-on: windows-latest
+    timeout-minutes: 55
+    env:
+      LOOM_PORTABLE: '1'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_JOBS: '4'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: compnerd/gha-setup-swift@main
+        with:
+          swift-version: swift-6.2.3-release
+          swift-build: 6.2.3-RELEASE
+      - name: Build the native host
+        shell: pwsh
+        run: |
+          swift --version
+          rustc --version
+          $target = Join-Path $env:RUNNER_TEMP 'native'
+          "LOOM_HOST_LIBRARY=$target\debug" >> $env:GITHUB_ENV
+          "LOOM_RUST_LIBRARY=$target\debug" >> $env:GITHUB_ENV
+          cargo rustc --manifest-path Devkit/gpui/Cargo.toml --target-dir $target --locked --lib --crate-type cdylib --features capture,loom-bridge/language-server
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item "$target\debug\loom_gpui.dll.lib" "$target\debug\loom_gpui.lib"
+          Get-ChildItem "$target\debug\loom*"
+      - name: Build the hosted input sample
+        shell: pwsh
+        run: |
+          swift build --package-path Devkit/desktop --product HostedEditorInput -j 4
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $dir = swift build --package-path Devkit/desktop --show-bin-path
+          Copy-Item "$env:LOOM_HOST_LIBRARY\loom_gpui.dll" $dir
+          "SAMPLE_DIR=$dir" >> $env:GITHUB_ENV
+      - name: Check that the sample opens its own window
+        shell: pwsh
+        run: |
+          $start = [System.Diagnostics.ProcessStartInfo]::new()
+          $start.FileName = Join-Path $env:SAMPLE_DIR 'HostedEditorInput.exe'
+          $start.WorkingDirectory = $env:SAMPLE_DIR
+          $start.UseShellExecute = $false
+          $start.RedirectStandardInput = $true
+          $p = [System.Diagnostics.Process]::Start($start)
+          try {
+            for ($i=0; $i -lt 90; $i++) {
+              Start-Sleep -Milliseconds 500
+              $p.Refresh()
+              if ($p.HasExited) { throw "Early exit $($p.ExitCode)" }
+              if ($p.MainWindowHandle -ne 0 -and $p.MainWindowTitle -eq 'Hosted editor') {
+                Write-Host "Opened hosted editor"
+                break
+              }
+            }
+            if ($p.MainWindowHandle -eq 0 -or $p.MainWindowTitle -ne 'Hosted editor') { throw 'No editor window' }
+          } finally {
+            if (!$p.HasExited) { $p.StandardInput.Close(); $p.Kill() }
+          }
