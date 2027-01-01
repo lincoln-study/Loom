@@ -201,6 +201,13 @@ pub enum NumberedStep {
         remember: bool,
     },
     Select(Selection),
+    Restyle {
+        range: Range<usize>,
+        runs: Vec<Run<usize>>,
+        typing: Option<u32>,
+    },
+    BreakGroup,
+    ClearHistory,
     Mark {
         replacing: Option<Range<usize>>,
         units: Vec<u16>,
@@ -217,6 +224,7 @@ pub enum NumberedStep {
     Cancel,
     Answer {
         question: u64,
+
         accept: bool,
     },
     Undo,
@@ -239,6 +247,8 @@ struct Numbered {
     composition: Option<live::Composition>,
     pending: Option<Replacement>,
     question: u64,
+    typing_end: Option<usize>,
+    pending_typing: bool,
 }
 
 impl Numbered {
@@ -253,6 +263,8 @@ impl Numbered {
             composition: None,
             pending: None,
             question: 0,
+            typing_end: None,
+            pending_typing: false,
         }
     }
 
@@ -307,6 +319,8 @@ impl Numbered {
                 {
                     return None;
                 }
+                self.close_group();
+                let table = &self.table;
                 self.pending = None;
                 self.composition = None;
                 if remember {
@@ -325,6 +339,7 @@ impl Numbered {
                     .unwrap_or(table.empty.paragraph);
             }
             NumberedStep::Undo | NumberedStep::Redo => {
+                self.close_group();
                 let phase = match step {
                     NumberedStep::Undo if self.history.can_undo(true, false) => Phase::Undoing,
                     NumberedStep::Redo if self.history.can_redo(true) => Phase::Redoing,
@@ -374,6 +389,7 @@ impl Numbered {
 #[derive(Default)]
 pub struct Layout {
     numbered: Option<Box<Numbered>>,
+    changed: Option<(Range<usize>, usize)>,
     text: Text,
     empty_style: Option<Arc<Style>>,
     settings: Settings,
@@ -512,6 +528,7 @@ impl Layout {
         registrations: Vec<(u32, Attribute, Look<Arc<Style>>)>,
         step: NumberedStep,
     ) -> Option<Vec<u32>> {
+        self.changed = None;
         let first = self.numbered.is_none();
         if first != empty.is_some() || first && !self.text.is_empty() {
             return None;
@@ -576,6 +593,17 @@ impl Layout {
         units: &[u16],
         runs: Vec<Run<usize>>,
     ) {
+        self.changed = Some(match self.changed.take() {
+            None => (range.clone(), units.len()),
+            Some((old, length)) => {
+                let start = old.start.min(range.start);
+                let end = (old.start + length).max(range.end);
+                (
+                    start..old.end + (end - (old.start + length)),
+                    end - start - range.len() + units.len(),
+                )
+            }
+        });
         self.text.numbered = true;
         let styles = runs.into_iter().map(|run| Run {
             number: run.number,

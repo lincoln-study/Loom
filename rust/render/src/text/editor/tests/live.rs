@@ -192,3 +192,47 @@ fn undo_after_the_app_edits_during_a_marked_question_restores_only_the_host_edit
     check(&layout, "a🦆!", (4, 4), None);
     assert!(layout.numbered_step(None, vec![], Redo).is_none());
 }
+
+#[test]
+fn typing_groups_end_at_selection_and_restyle_preserves_undo() {
+    let mut layout = numbered("", &[]);
+    for text in ["a", "🦆", "c"] {
+        step(&mut layout, insert(text, false));
+    }
+    assert!(layout.can_undo());
+    assert!(!layout.can_redo());
+    select(&mut layout, 3, 3);
+    step(&mut layout, insert("x", true));
+    let ticket = layout.change_question().unwrap().0;
+    assert!(layout.last_edit().is_none());
+    step(
+        &mut layout,
+        Answer {
+            question: ticket,
+            accept: true,
+        },
+    );
+    assert_eq!(layout.last_edit(), Some((3..3, 3..4)));
+    let restyle = Restyle {
+        range: 1..4,
+        runs: vec![loom_runtime::controls::numbers::Run { text: 3, number: 1 }],
+        typing: Some(1),
+    };
+    layout
+        .numbered_step(None, vec![registration(1, 0, 1, 1)], restyle)
+        .unwrap();
+    check(&layout, "a🦆xc", (4, 4), None);
+    step(&mut layout, Undo);
+    check(&layout, "a🦆c", (3, 3), None);
+    assert_eq!(layout.text().number(1), Some(1));
+    step(&mut layout, Undo);
+    assert_eq!(layout.last_edit(), Some((0..4, 0..0)));
+    check(&layout, "", (0, 0), None);
+    assert!(!layout.can_undo());
+    assert!(layout.can_redo());
+    step(&mut layout, Redo);
+    assert_eq!(layout.last_edit(), Some((0..0, 0..4)));
+    step(&mut layout, Redo);
+    check(&layout, "a🦆xc", (4, 4), None);
+    assert_eq!(layout.text().number(3), Some(1));
+}

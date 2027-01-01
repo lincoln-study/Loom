@@ -20,6 +20,23 @@ fn bounded(range: Range<usize>, length: usize) -> Range<usize> {
 }
 
 impl Layout {
+    pub fn last_edit(&self) -> Option<(Range<usize>, Range<usize>)> {
+        let (old, length) = self.changed.as_ref()?;
+        Some((old.clone(), old.start..old.start + length))
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.numbered
+            .as_ref()
+            .is_some_and(|s| s.history.can_undo(true, s.typing_end.is_some()))
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.numbered
+            .as_ref()
+            .is_some_and(|s| s.history.can_redo(true))
+    }
+
     pub fn selection(&self) -> Selection {
         self.numbered
             .as_ref()
@@ -66,6 +83,48 @@ impl Replacement {
 }
 
 impl Numbered {
+    pub(super) fn close_group(&mut self) {
+        if self.typing_end.take().is_some() {
+            self.history.end();
+        }
+    }
+
+    fn perform(&mut self, layout: &mut Layout, edit: Replacement, typing: bool) {
+        if typing {
+            if self.typing_end != Some(edit.range.start) || !edit.range.is_empty() {
+                self.close_group();
+                self.history.begin();
+            }
+            self.typing_end = Some(edit.selection.head);
+        } else {
+            self.close_group();
+        }
+        self.history.add(
+            None,
+            layout.inverse(
+                edit.range.clone(),
+                edit.units.len(),
+                self.typing,
+                self.selection,
+            ),
+        );
+        self.restore(layout, edit);
+    }
+
+    fn ask(&mut self, edit: Replacement, typing: bool) {
+        self.question = self.question.wrapping_add(1);
+        self.pending = Some(edit);
+        self.pending_typing = typing;
+    }
+
+    fn range(&self, layout: &Layout, replacing: Option<Range<usize>>) -> Range<usize> {
+        let Selection { anchor, head, .. } = self.selection;
+        replacing
+            .map(|r| bounded(r, layout.text.len()))
+            .or_else(|| self.composition.as_ref().map(|mark| mark.marked.clone()))
+            .unwrap_or(anchor.min(head)..anchor.max(head))
+    }
+
     fn restore(&mut self, layout: &mut Layout, edit: Replacement) {
         layout.install(&self.table, edit.range, &edit.units, edit.runs);
         self.selection = edit.selection;
@@ -85,11 +144,7 @@ impl Numbered {
         units: Vec<u16>,
         clause: Range<usize>,
     ) {
-        let Selection { anchor, head, .. } = self.selection;
-        let range = replacing
-            .map(|r| bounded(r, layout.text.len()))
-            .or_else(|| self.composition.as_ref().map(|mark| mark.marked.clone()))
-            .unwrap_or(anchor.min(head)..anchor.max(head));
+        let range = self.range(layout, replacing);
         let marked = range.start..range.start + units.len();
         let original = match self.composition.take() {
             Some(mut mark) => {
@@ -131,8 +186,7 @@ impl Numbered {
                 self.selection,
             );
             self.restore(layout, original);
-            self.question = self.question.wrapping_add(1);
-            self.pending = Some(proposed);
+            self.ask(proposed, false);
         } else {
             self.history.add(None, original);
         }
@@ -144,22 +198,46 @@ impl Numbered {
                 && let Some(edit) = self.pending.take()
                 && accept
             {
-                self.history.add(
-                    None,
-                    layout.inverse(
-                        edit.range.clone(),
-                        edit.units.len(),
-                        self.typing,
-                        self.selection,
-                    ),
-                );
-                self.restore(layout, edit);
+                self.perform(layout, edit, self.pending_typing);
+            }
+            return Some(());
+        }
+        if let NumberedStep::Restyle {
+            range,
+            runs,
+            typing,
+        } = step
+        {
+            let length = runs.iter().try_fold(0usize, |length, run| {
+                self.table.look(run.number)?;
+                (run.text > 0).then_some(())?;
+                length.checked_add(run.text)
+            })?;
+            if range.start > range.end
+                || range.end > layout.text.len()
+                || length != range.len()
+                || typing.is_some_and(|number| self.table.look(number).is_none())
+            {
+                return None;
+            }
+            if !range.is_empty() {
+                let units = layout.text.units()[range.clone()].to_vec();
+                layout.install(&self.table, range, &units, runs);
+            }
+            if let Some(number) = typing {
+                self.typing = number;
             }
             return Some(());
         }
         self.pending = None;
         match step {
+            NumberedStep::BreakGroup => self.close_group(),
+            NumberedStep::ClearHistory => {
+                self.close_group();
+                self.history.clear();
+            }
             NumberedStep::Select(mut selection) => {
+                self.close_group();
                 selection.anchor = selection.anchor.min(layout.text.len());
                 selection.head = selection.head.min(layout.text.len());
                 self.selection = selection;
@@ -177,6 +255,7 @@ impl Numbered {
                 units,
                 clause,
             } => {
+                self.close_group();
                 if units.is_empty() && self.composition.is_some() {
                     self.cancel(layout);
                 } else {
@@ -193,8 +272,33 @@ impl Numbered {
                 ask,
             } => {
                 let end = units.len();
-                self.replace_mark(layout, replacing, units, end..end);
-                self.commit(layout, ask);
+                if self.composition.is_some() {
+                    self.replace_mark(layout, replacing, units, end..end);
+                    self.commit(layout, ask);
+                } else {
+                    let range = self.range(layout, replacing);
+                    if !range.is_empty() || end > 0 {
+                        let edit = Replacement {
+                            selection: caret(range.start + end),
+                            typing: self.typing,
+                            range,
+                            runs: if end == 0 {
+                                vec![]
+                            } else {
+                                vec![Run {
+                                    text: end,
+                                    number: self.typing,
+                                }]
+                            },
+                            units,
+                        };
+                        if ask {
+                            self.ask(edit, true)
+                        } else {
+                            self.perform(layout, edit, true)
+                        }
+                    }
+                }
             }
             NumberedStep::Unmark { ask } => self.commit(layout, ask),
             NumberedStep::Cancel => self.cancel(layout),

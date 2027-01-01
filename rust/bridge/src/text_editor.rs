@@ -16,6 +16,8 @@ use std::{
 
 struct Input<'a>(&'a [u8]);
 
+mod live;
+
 impl Input<'_> {
     fn take<const N: usize>(&mut self) -> Option<[u8; N]> {
         let (head, rest) = self.0.split_first_chunk()?;
@@ -301,6 +303,7 @@ enum Change {
 }
 
 struct State {
+    live: bool,
     change: Change,
     settings: Settings,
     typing: Typing,
@@ -351,6 +354,7 @@ impl State {
                 runs,
                 styles,
             },
+            7..=18 => input.live_step(tag, range, units, runs, &styles)?,
             1 | 2 => {
                 let empty = input.some(Input::empty_texts)?;
                 let registrations = input.list(|input| input.registration(&styles))?;
@@ -383,6 +387,7 @@ impl State {
             _ => return None,
         };
         input.end(Self {
+            live: matches!(tag, 7..=18),
             change,
             settings,
             typing,
@@ -391,7 +396,7 @@ impl State {
         })
     }
 
-    fn apply(self, editor: &mut Editor) -> Option<Option<Vec<u32>>> {
+    fn apply(self, editor: &mut Editor) -> Option<Option<(Vec<u32>, bool)>> {
         let layout = &mut editor.layout;
         let mut released = None;
         let change = match self.change {
@@ -468,7 +473,21 @@ impl State {
                 Arc::make_mut(&mut plain).font = self.settings.plain.clone();
                 registrations.insert(0, (0, Attribute::default(), look(plain, 15)));
             }
-            released = Some(layout.numbered_step(empty, registrations, step)?);
+            let released_numbers = layout.numbered_step(empty, registrations, step)?;
+            if self.live {
+                if let Some((old, new)) = layout.last_edit() {
+                    editor.inks.edit(old, new.len());
+                }
+                editor.underlines.clear_all();
+                if let Some(marked) = layout.marked() {
+                    let clause = layout.selection();
+                    editor.underlines.set(marked, Underline::Marked);
+                    if clause.anchor < clause.head {
+                        editor.underlines.set(clause.anchor..clause.head, Underline::Clause);
+                    }
+                }
+            }
+            released = Some((released_numbers, self.live));
             layout.typing.caret_width = self.typing.caret_width;
             layout.typing.line_height = self.typing.line_height;
         } else if layout.typing_number().is_none() {
@@ -675,10 +694,13 @@ pub fn lay(id: u64, input: &[u8]) -> LoomBridgeAnswer {
             output.range(range);
             output.flag(*kind == Underline::Clause);
         });
-        if let Some(released) = released {
+        if let Some((released, live)) = released {
             output.list(released.into_iter(), |output, number| {
                 output.count(number as usize)
             });
+            if live {
+                output.live(layout);
+            }
         }
         Some(())
     })
