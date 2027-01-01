@@ -1,0 +1,46 @@
+name: Mac bridge number decoding control
+on:
+  push:
+    branches: ['check-mac-number-control']
+permissions:
+  contents: read
+jobs:
+  swift:
+    if: github.repository == 'lincoln-study/Loom' && github.event.repository.fork == true
+    runs-on: macos-26
+    timeout-minutes: 8
+    steps:
+      - name: Check both expressions with the same compiler
+        shell: bash
+        run: |
+          set -euo pipefail
+          swift --version
+          cat > test.swift <<'CODE'
+          func numbers(_ raw: [UInt8]) -> [UInt32] {
+                  return (0 ..< raw.count / 4).map { UInt32(raw[$0 * 4]) | UInt32(raw[$0 * 4 + 1]) << 8 | UInt32(raw[$0 * 4 + 2]) << 16 | UInt32(raw[$0 * 4 + 3]) << 24 }
+          }
+          CODE
+          if swiftc -typecheck test.swift; then echo 'Original compiled'; else echo 'Original failed'; fi
+          cat > split.swift <<'CODE'
+          func numbers(_ raw: [UInt8]) -> [UInt32] {
+                  return (0 ..< raw.count / 4).map { i in
+                      let j = 4 * i
+                      let low = UInt32(raw[j]) | UInt32(raw[j + 1]) << 8
+                      let high = UInt32(raw[j + 2]) | UInt32(raw[j + 3]) << 8
+                      return low | high << 16
+                  }
+          }
+          precondition(numbers([]) == [])
+          precondition(numbers([1, 2, 3]) == [])
+          precondition(numbers([0x78,0x56,0x34,0x12,0xff,0xff,0xff,0xff,0]) == [0x12345678, UInt32.max])
+          for i in 0..<4 {
+              for b in 0...255 {
+                  var row = [UInt8](repeating: 0, count: 4)
+                  row[i] = UInt8(b)
+                  precondition(numbers(row) == [UInt32(b) << (8 * i)])
+              }
+          }
+          print("Split passed 1027 cases")
+          CODE
+          swiftc split.swift -o check
+          ./check
