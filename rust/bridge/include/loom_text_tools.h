@@ -53,9 +53,6 @@ typedef struct {
     intptr_t cutStart, cutEnd, logical;
     size_t glyphs, runs;
     bool containsRTL, startsRTL, isCut;
-    uint8_t truncation;
-    double room;
-    intptr_t edge;
     bool boxed, isMark;
 } LoomLabelRow;
 

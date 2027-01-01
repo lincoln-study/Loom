@@ -78,7 +78,7 @@ impl Buffers<'_> {
             short |= found.is_none();
             let found = found.unwrap_or(line.placed.len());
             if let Some(slot) = self.rows.get_mut(index) {
-                *slot = Row { glyphs: line.placed.len(), runs: found, edge: line.edge(), ..line.row };
+                *slot = Row { glyphs: line.placed.len(), runs: found, ..line.row };
             }
             glyphs += line.placed.len();
             runs += found;

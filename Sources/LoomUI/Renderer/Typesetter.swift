@@ -95,13 +95,6 @@ final class TextLayout {
     func serves(_ width: CGFloat) -> Bool { servedWidths?.contains(min(width, .greatestFiniteMagnitude)) == true }
 }
 
-struct GlyphEdges: Equatable {
-    var left: Double
-    var right: Double
-    var start: Int
-    var backwards = false
-}
-
 public final class TextBlock {
     let layout: TextLayout
     let smooth: Bool
@@ -171,9 +164,9 @@ public final class TextBlock {
     }
 
     func x(_ line: Int, _ byte: Int) -> Double { Double(loom_text_x(id, UInt32(line), UInt32(byte))) }
-    func glyph(_ line: Int, _ byte: Int) -> GlyphEdges {
+    func glyph(_ line: Int, _ byte: Int) -> (left: Double, right: Double) {
         let glyph = loom_text_glyph(id, UInt32(line), UInt32(byte))
-        return GlyphEdges(left: Double(glyph.left), right: Double(glyph.right), start: Int(glyph.start), backwards: glyph.backwards)
+        return (Double(glyph.left), Double(glyph.right))
     }
     func start(_ line: Int) -> Int { bounds.indices.contains(line) ? bounds[line].lowerBound : 0 }
     func end(_ line: Int) -> Int { bounds.indices.contains(line) ? bounds[line].upperBound : 0 }
@@ -265,14 +258,6 @@ public final class Typesetter: LoomHostLinkMeasurer {
         case end, middle, start, balance, clip
 
         init(_ value: UInt8) { self = Self(rawValue: Int(value)) ?? .end }
-
-        var cut: LoomTextTruncation {
-            switch self {
-            case .middle: return .middle
-            case .start: return .start
-            default: return .end
-            }
-        }
     }
 
     public struct Key: Hashable {
