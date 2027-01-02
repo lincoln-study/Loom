@@ -2558,7 +2558,7 @@ fn the_words_typed_into_an_inner_page_are_checked() {
                 let inner = inside.as_ref().unwrap();
                 let field = loom_bridge::with_page(inner.0.id, |page| page.focused_identity()).flatten().unwrap();
                 let name = "spelling";
-                let packet = [&b"LPS1LPI1\x06\x02\0\0\0\x05"[..], &(name.len() as u32).to_le_bytes(), name.as_bytes(), &[3], &field.0.to_le_bytes()].concat();
+                let packet = [&b"LPI1\x06\x02\0\0\0\x05"[..], &(name.len() as u32).to_le_bytes(), name.as_bytes(), &[3], &field.0.to_le_bytes()].concat();
                 let answer = loom_bridge::loom_page_observe(inner.0.id, packet.as_ptr(), packet.len());
                 checked.set(answer.state == 0);
                 loom_bridge::loom_bridge_free(answer.id);
