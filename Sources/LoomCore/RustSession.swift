@@ -1244,7 +1244,19 @@ public final class LoomRustSession {
         if session?.projection != nil && ![0, 1, 2, 6, 10, 12, 13, 15, 16, 21].contains(kind) { return }
         switch kind {
         case 2:
-            guard let name = reader.text(), let args = reader.values(), reader.isAtEnd else { return }
+            guard let name = reader.text() else { return }
+            #if canImport(AppKit) && canImport(CoreText)
+            if name.isEmpty, session?.projection == nil, runtime?.spanTextLayout == nil {
+                let fonts = environment as? LoomTextFontProvider, theme = environment?.textFontsKey
+                if let key = LoomTextMeasure.FontKey(&reader) {
+                    answer = LoomTextMeasure.font(key, fonts: fonts).described
+                } else {
+                    answer = fonts != nil && theme == nil ? [] : LoomRustPacket(.list([.int(theme ?? 0), .int(LoomTextMeasure.fontsRevision)])).bytes
+                }
+                break
+            }
+            #endif
+            guard let args = reader.values(), reader.isAtEnd else { return }
             if let session, let projection = session.projection {
                 guard let fn = runtime?.document.functions.firstIndex(of: name) else { return }
                 answer = LoomRustPacket(projection.environment.host(Int32(fn), args)).bytes

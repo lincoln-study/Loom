@@ -108,7 +108,7 @@ fn facts(query: &TextQuery<'_>) -> Result<TextFacts, Error> {
         let metrics = look.face(values)?.0.metrics()?;
         let [ascent, descent, cap_height, x_height] =
             [metrics.ascent, metrics.descent, metrics.cap_height, metrics.x_height].map(f64::from);
-        return Ok(TextFacts::Font(TextFont { ascent, descent, cap_height, x_height }));
+        return Ok(TextFacts::Font(TextFont { ascent, descent, leading: 0., cap_height, x_height }));
     }
     let is_rendered = values.truth(look.0.field("rendered")).map_err(|_| Error::Index)?;
     let has_own_runs = match query.name {
@@ -392,6 +392,7 @@ impl<'a> Reader<'a> {
                     index,
                     line,
                     edges: [glyph.left, glyph.right].map(f64::from),
+                    carets: None,
                     is_backwards: glyph.backwards,
                     top: line as f64 * self.laid.grid.advance(),
                     baseline: *baselines.get(line).ok_or(Error::Index)?,

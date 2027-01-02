@@ -799,6 +799,38 @@ impl Library {
     }
 }
 
+#[cfg(target_os = "macos")]
+impl Library {
+    fn measure(&self, name: &str, args: &[Value], call: &mut LibraryCall<'_, '_>) -> Result<bool> {
+        use crate::core_text::{self, Fonts};
+        let Some(fonts) = self.asker.and_then(Fonts::of) else { return Ok(false) };
+        let limit = || Error::Limit("host request");
+        let mut question = Writer(fonts.sign.clone());
+        question.string(name).ok_or_else(limit)?;
+        args.iter().try_for_each(|&arg| question.value(call.values(), arg, 0)).ok_or_else(limit)?;
+        if let Some(known) = fonts.known(&question.0) {
+            packet(&known, |input| Some(call.answer(input))).ok_or(Error::InvalidReference)??;
+        } else {
+            let answer = if name == "text.ink" {
+                let Some(ink) = core_text::ink(call.values(), args, &fonts) else { return Ok(false) };
+                call.answer(match &ink.map(|sides| sides.map(Input::Double)) {
+                    Some(sides) => Input::List(sides),
+                    None => Input::Null,
+                })?;
+                call.answered()
+            } else {
+                call.answer_letters(name, args, &|query| core_text::facts(query, &fonts))?
+            };
+            let Some(answer) = answer else { return Ok(false) };
+            let mut packet = Writer(b"LPI1".to_vec());
+            packet.value(call.values(), answer, 0).ok_or_else(limit)?;
+            fonts.keep(question.0, packet.0);
+        }
+        note(&self.row, Some(()));
+        Ok(true)
+    }
+}
+
 impl Library {
     pub(super) fn released_rows(&self, session: Option<&loom_runtime::session::Session<'_>>) -> Option<Vec<u64>> {
         let mut held = self.leased.lock().ok()?;
@@ -842,7 +874,14 @@ impl LibraryHost for Library {
         if self.asker.is_some() {
             if asks_letters(name) && let Some(&queries) = LETTERS.get() {
                 let _question = self.question(Some(self.measured.clone()));
-                return call.answer_letters(name, args, queries);
+                return match call.answer_letters(name, args, &queries)? {
+                    Some(_) => Ok(()),
+                    None => call.answer(Input::Null),
+                };
+            }
+            #[cfg(target_os = "macos")]
+            if asks_letters(name) && !matches!(name, "text.drawingSize" | "text.containerSize") && self.measure(name, args, call)? {
+                return Ok(());
             }
             return self.ask(FUNCTION, |w| w.string(name), args, call);
         }
