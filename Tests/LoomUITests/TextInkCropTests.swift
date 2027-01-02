@@ -118,7 +118,7 @@ final class TextInkCropTests: XCTestCase {
         let doc = try Document(data: LoomCompiler.compile(#"VStack { HStack { Text("Popcorn").id("p"); Spacer() } }.padding(10)"#).encoded())
         let view = openPage(document: doc, frame: .zero)
         let e = try XCTUnwrap(view.element(id: "p"))
-        let key = TextSystem.key(text: "Popcorn", like: e)
+        let key = view.text.key(e.storedStyle, font: e.effectiveFont, foreground: e.effectiveForeground)
         XCTAssertTrue(view.text.cachedBoxes(key) { $0.contains { $0.width < 1 } }, "the zero-width layout made a box")
         let window = makeWindow(view, frame: NSRect(x: 0, y: 0, width: 300, height: 100), style: [.titled])
         defer { window.close() }

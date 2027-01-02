@@ -72,7 +72,7 @@ final class OffMainLayoutTests: XCTestCase {
         settle(view)
         let scroll = view.firstScroll()!
         var sender: TextKey?
-        view.tree.forEachDescendant { if $0.style.text == "Sender number 0" { sender = TextSystem.key(text: $0.style.text, like: $0) } }
+        view.tree.forEachDescendant { if $0.style.text == "Sender number 0" { sender = view.text.key($0.storedStyle, font: $0.effectiveFont, foreground: $0.effectiveForeground) } }
         let first = try XCTUnwrap(sender)
         XCTAssertFalse(view.text.cachedBoxes(first, \.isEmpty))
         for _ in 0..<120 {

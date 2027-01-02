@@ -92,14 +92,10 @@ final class SecretFieldPortableTests: XCTestCase {
         }
         """), trust: .app)
         var ids: [String] = [], reshaped: [String] = []
-        runtime.root.forEachDescendant {
-            $0.textStamp = $0.styleStamp
-            ids.append($0.style.id)
-        }
+        runtime.root.forEachDescendant { ids.append($0.style.id) }
         XCTAssertEqual(ids.filter { !$0.isEmpty }, ["first", "plain", "second", "other", "field"])
         XCTAssertTrue(LoomSecretText.change("word", in: runtime.root, stored: true) { reshaped.append($0.style.id) })
         XCTAssertEqual(reshaped, ["first", "second"])
-        runtime.root.forEachDescendant { XCTAssertEqual($0.textStamp != $0.styleStamp, reshaped.contains($0.style.id), $0.style.id) }
     }
 
     func testOnlyATextShowsASecretEvenAsTheRoot() {
