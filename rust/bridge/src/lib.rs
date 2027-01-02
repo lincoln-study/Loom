@@ -54,7 +54,7 @@ mod shader;
 mod spelling;
 pub use audio::open_sounds;
 pub use loom_spelling::{Surroundings, SystemChecker, report as spelling_report};
-pub use spelling::{accept as accept_word, open_speller};
+pub use spelling::{accept as accept_word, open_speller, share_speller};
 mod text_editor;
 mod text_morph;
 mod text_tools;

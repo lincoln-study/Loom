@@ -89,6 +89,10 @@ pub fn open_speller(system: Option<Arc<dyn SystemChecker>>) -> u64 {
     keep(|_| 0, || Some(Speller::new(Surroundings::current(), system))).id
 }
 
+pub fn share_speller(speller: u64) -> Option<u64> {
+    Some(crate::keep_shared(find::<Speller>(speller)?, 0).id)
+}
+
 #[cfg(test)]
 pub(crate) fn given(affixes: &[u8], words: &[u8]) -> LoomBridgeAnswer {
     keep(|_| 0, || Some(Speller::of(Script::Latin, loom_spelling::Dictionary::read(affixes, words)?)))
