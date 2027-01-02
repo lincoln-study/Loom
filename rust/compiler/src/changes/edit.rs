@@ -391,6 +391,11 @@ impl<'a> Edit<'a> {
     }
 }
 
+/// The folder of changes that a request names, with its key.
+pub fn folder(fields: &Record) -> Folder {
+    Edit { fields }.folder()
+}
+
 /// The answer to a change of a screen, or why it was not made.
 pub fn change(fields: &Record) -> Result<Record, String> {
     Edit { fields }.reply().map_err(|error| error.0)

@@ -10,7 +10,7 @@ extension LoomDirectoryHost {
     public var overrideTrust: LoomTrust { resolver.documentTrust }
 
     public func changeRefusal(id: String) -> String? {
-        if let problem = resolver.moduleLock(id) { return problem }
+        if let problem = LoomScreenResolver.sources?.lockReason(of: id) { return problem }
         return resolver.changeRefusal(id: id, bundled: bundledDocument(of: id))
     }
 

@@ -4,13 +4,15 @@
 //! The catalog never holds its lock while it reads a file or asks its host, so a callback may ask the catalog
 //! itself. Answers computed from an older generation are not kept.
 
-use super::{decoders::is_valid_screen_id, paths::resolved_file};
+use super::{decoders::is_valid_screen_id, modules::bytes_of, paths::resolved_file, storage::Folder};
+use crate::command::driver::decoded_text;
 use std::{
     collections::{BTreeMap, BTreeSet},
     convert::Infallible,
     fs,
     path::{Component, Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
+    time::SystemTime,
 };
 
 pub const SOURCE_BYTES: u64 = 1 << 20;
@@ -26,13 +28,13 @@ pub struct ServedSource {
     pub path: PathBuf,
 }
 
-/// Who reads a file of the catalog and knows the locked screens: the app, or the catalog itself.
+/// Who checks the files of the catalog and knows the locked screens.
 pub trait Host {
     /// A host that doesn't answer leaves the whole question without an answer, and nothing of it is kept.
     type Silence;
 
-    /// The text of a file, or `None` when it can't be read or isn't allowed.
-    fn text(&self, path: &Path) -> Result<Option<String>, Self::Silence>;
+    /// Why these very bytes of a file may not be used, if so.
+    fn refusal(&self, file: &Path, data: &[u8]) -> Result<Option<String>, Self::Silence>;
     fn is_locked(&self, screen: &str) -> Result<bool, Self::Silence>;
 }
 
@@ -44,17 +46,8 @@ struct Files {
 impl Host for Files {
     type Silence = Infallible;
 
-    fn text(&self, path: &Path) -> Result<Option<String>, Infallible> {
-        let read = || {
-            let file = resolved_file(path);
-            fs::metadata(&file).ok().filter(|info| info.is_file() && info.len() <= SOURCE_BYTES)?;
-            let data = fs::read(&file).ok()?;
-            if let Some(validate) = &self.validate {
-                validate(&file, &data).ok()?;
-            }
-            String::from_utf8(data).ok()
-        };
-        Ok(read())
+    fn refusal(&self, file: &Path, data: &[u8]) -> Result<Option<String>, Infallible> {
+        Ok(self.validate.as_ref().and_then(|validate| validate(file, data).err()))
     }
 
     fn is_locked(&self, screen: &str) -> Result<bool, Infallible> {
@@ -73,6 +66,8 @@ struct State {
     reverse: Option<Table<Vec<String>>>,
     lock_reasons: Option<Table<String>>,
     unread: BTreeSet<String>,
+    /// The changed modules of a folder, with its date.
+    changed: BTreeMap<PathBuf, (SystemTime, Vec<String>)>,
     check: Option<Validate>,
     version: u64,
 }
@@ -116,6 +111,13 @@ fn standardized(path: &Path) -> PathBuf {
 
 fn directory_of(path: &Path) -> PathBuf {
     path.parent().map(Path::to_path_buf).unwrap_or_default()
+}
+
+/// The text of a file, or `None` when it can't be read or isn't allowed.
+fn text_of<H: Host>(file: &Path, host: &H) -> Result<Option<String>, H::Silence> {
+    let Ok(Some(data)) = bytes_of(file) else { return Ok(None) };
+    let is_allowed = host.refusal(file, &data)?.is_none();
+    Ok(String::from_utf8(data).ok().filter(|_| is_allowed).map(decoded_text))
 }
 
 impl SourceCatalog {
@@ -184,6 +186,7 @@ impl SourceCatalog {
             state.reverse = None;
             state.lock_reasons = None;
             state.unread.clear();
+            state.changed.clear();
             state.version += 1;
         }
         state.check = validate;
@@ -215,9 +218,27 @@ impl SourceCatalog {
     }
 
     pub fn source_of(&self, id: &str) -> Option<ServedSource> {
-        let path = self.path_of(id)?;
-        let Ok(text) = self.files().text(&path);
-        Some(ServedSource { id: id.to_owned(), text: text?, path: resolved_file(&path) })
+        let path = resolved_file(&self.path_of(id)?);
+        let Ok(text) = text_of(&path, &self.files());
+        Some(ServedSource { id: id.to_owned(), text: text?, path })
+    }
+
+    /// The modules with a file in a folder of changes, sorted. The folder is listed again when its date or the list of
+    /// screens is another, and each time when it has no date.
+    pub fn changed_modules(&self, folder: &Path) -> Vec<String> {
+        let date = fs::metadata(folder).and_then(|info| info.modified()).ok();
+        if let Some((listed, ids)) = self.lock().changed.get(folder)
+            && Some(*listed) == date
+        {
+            return ids.clone();
+        }
+        let mut ids = Folder::new(folder, None, false).changed_ids();
+        let mut state = self.lock();
+        ids.retain(|id| state.modules.contains_key(id));
+        if let Some(date) = date {
+            state.changed.insert(folder.to_owned(), (date, ids.clone()));
+        }
+        ids
     }
 
     pub fn closure(&self, id: &str) -> BTreeSet<String> {
@@ -236,7 +257,7 @@ impl SourceCatalog {
     }
 
     fn read<H: Host>(&self, id: &str, host: &H) -> Result<Option<String>, H::Silence> {
-        self.path_of(id).map_or(Ok(None), |path| host.text(&path))
+        self.path_of(id).map_or(Ok(None), |path| text_of(&resolved_file(&path), host))
     }
 
     /// Reads a source and keeps what it imports. One that could not be read before ends the answers without it.
@@ -489,12 +510,16 @@ mod tests {
     use std::collections::BTreeMap;
     use std::fs;
     use std::path::{Path, PathBuf};
-    use std::sync::Mutex;
+    use std::sync::{
+        Mutex,
+        atomic::{AtomicU32, Ordering},
+    };
 
-    /// An app with its sources in memory: `None` can't be read, and a source that isn't there gets no answer.
+    /// An app with a folder of sources. One without a text isn't allowed, and one that isn't there gets no answer.
     #[derive(Default)]
     struct App {
-        sources: RefCell<BTreeMap<String, Option<String>>>,
+        folder: PathBuf,
+        allowed: RefCell<BTreeMap<String, bool>>,
         locked: Cell<Option<&'static str>>,
         is_silent: Cell<bool>,
         reads: RefCell<Vec<String>>,
@@ -503,27 +528,44 @@ mod tests {
     }
 
     impl App {
-        fn new(sources: &[(&str, Option<&str>)]) -> Self {
-            let app = Self::default();
+        fn new(screens: &[&str], modules: &[&str], sources: &[(&str, Option<&str>)]) -> (SourceCatalog, Self) {
+            static FOLDERS: AtomicU32 = AtomicU32::new(0);
+            let number = FOLDERS.fetch_add(1, Ordering::Relaxed);
+            let mut app = Self::default();
+            app.folder = std::env::temp_dir().join(format!("loom-module-catalog-{}-{number}", std::process::id()));
+            fs::create_dir_all(&app.folder).unwrap();
+            let listed = |ids: &[&str]| {
+                let path = |id: &&str| (id.to_string(), app.folder.join(format!("{id}.loom")));
+                ids.iter().map(path).inspect(|(_, path)| fs::write(path, "").unwrap()).collect()
+            };
+            let state = State { screens: listed(screens), modules: listed(modules), ..State::default() };
             sources.iter().for_each(|(id, text)| app.says(id, *text));
-            app
+            (SourceCatalog { state: Mutex::new(state) }, app)
         }
 
         fn says(&self, id: &str, text: Option<&str>) {
-            self.sources.borrow_mut().insert(id.to_owned(), text.map(str::to_owned));
+            fs::write(self.folder.join(format!("{id}.loom")), text.unwrap_or_default()).unwrap();
+            self.allowed.borrow_mut().insert(id.to_owned(), text.is_some());
+        }
+    }
+
+    impl Drop for App {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.folder);
         }
     }
 
     impl Host for App {
         type Silence = ();
 
-        fn text(&self, path: &Path) -> Result<Option<String>, ()> {
-            let id = path.file_stem().unwrap().to_str().unwrap();
+        fn refusal(&self, file: &Path, _: &[u8]) -> Result<Option<String>, ()> {
+            let id = file.file_stem().unwrap().to_str().unwrap();
             self.reads.borrow_mut().push(id.to_owned());
             if let Some(change) = self.while_reading.take() {
                 change();
             }
-            self.sources.borrow().get(id).cloned().ok_or(())
+            let allowed = self.allowed.borrow();
+            allowed.get(id).map(|is_allowed| (!is_allowed).then(|| "not allowed".into())).ok_or(())
         }
 
         fn is_locked(&self, screen: &str) -> Result<bool, ()> {
@@ -532,17 +574,10 @@ mod tests {
         }
     }
 
-    fn catalog(screens: &[&str], modules: &[&str]) -> SourceCatalog {
-        let listed =
-            |ids: &[&str]| ids.iter().map(|id| (id.to_string(), PathBuf::from(format!("{id}.loom")))).collect();
-        let state = State { screens: listed(screens), modules: listed(modules), ..State::default() };
-        SourceCatalog { state: Mutex::new(state) }
-    }
-
     #[test]
     fn a_question_without_an_answer_is_asked_again() {
-        let catalog = catalog(&["news", "vault"], &["row", "safe"]);
-        let app = App::new(&[("news", Some("import \"./row.loom\"")), ("row", Some("")), ("safe", Some(""))]);
+        let sources = [("news", Some("import \"./row.loom\"")), ("row", Some("")), ("safe", Some(""))];
+        let (catalog, app) = App::new(&["news", "vault"], &["row", "safe"], &sources);
         for _ in 0..3 {
             assert!(catalog.closure_for("vault", &app).is_err());
             assert!(catalog.importers_for(&app).is_err());
@@ -570,8 +605,8 @@ mod tests {
 
     #[test]
     fn a_source_that_arrives_is_read_once() {
-        let catalog = catalog(&["late", "news"], &["row"]);
-        let app = App::new(&[("late", None), ("news", Some("import \"./row.loom\"")), ("row", Some(""))]);
+        let sources = [("late", None), ("news", Some("import \"./row.loom\"")), ("row", Some(""))];
+        let (catalog, app) = App::new(&["late", "news"], &["row"], &sources);
         for _ in 0..3 {
             assert!(catalog.lock_reasons_for(&app).unwrap().is_empty());
         }
@@ -587,8 +622,8 @@ mod tests {
 
     #[test]
     fn a_closure_that_reads_a_source_again_ends_the_answers_without_it() {
-        let catalog = catalog(&["late", "news"], &["row"]);
-        let app = App::new(&[("late", None), ("news", Some("import \"./row.loom\"")), ("row", Some(""))]);
+        let sources = [("late", None), ("news", Some("import \"./row.loom\"")), ("row", Some(""))];
+        let (catalog, app) = App::new(&["late", "news"], &["row"], &sources);
         assert_eq!(catalog.importers_for(&app).unwrap()["row"], ["news"]);
         app.says("late", Some("import \"./row.loom\""));
         app.reads.take();
@@ -600,9 +635,9 @@ mod tests {
 
     #[test]
     fn the_app_says_once_for_each_screen_whether_it_is_locked() {
-        let catalog = catalog(&["login", "news"], &["cell", "row"]);
         let both = Some("import \"./row.loom\"\nimport \"./cell.loom\"");
-        let app = App::new(&[("login", both), ("news", both), ("row", Some("")), ("cell", Some(""))]);
+        let sources = [("login", both), ("news", both), ("row", Some("")), ("cell", Some(""))];
+        let (catalog, app) = App::new(&["login", "news"], &["cell", "row"], &sources);
         app.locked.set(Some("news"));
         let reasons = catalog.lock_reasons_for(&app).unwrap();
         for id in ["cell", "row"] {
@@ -613,17 +648,42 @@ mod tests {
 
     #[test]
     fn the_catalog_answers_others_while_the_app_reads() {
-        let sources = [("news", Some("import \"./row.loom\"")), ("row", Some(""))];
-        let catalog = std::sync::Arc::new(catalog(&["news"], &["row"]));
-        let app = App::new(&sources);
+        let (catalog, app) =
+            App::new(&["news"], &["row"], &[("news", Some("import \"./row.loom\"")), ("row", Some(""))]);
+        let catalog = std::sync::Arc::new(catalog);
         let asked = catalog.clone();
         app.while_reading.replace(Some(Box::new(move || {
-            let (catalog, other) = (asked.clone(), App::new(&sources));
-            assert_eq!(catalog.importers_for(&other).unwrap()["row"], ["news"]);
-            let thread = std::thread::spawn(move || catalog.importers_for(&App::new(&sources)).unwrap()["row"].clone());
-            assert_eq!(thread.join().unwrap(), ["news"]);
+            assert_eq!(asked.importers_of("row"), ["news"]);
+            let asked = asked.clone();
+            assert_eq!(std::thread::spawn(move || asked.importers_of("row")).join().unwrap(), ["news"]);
         })));
         assert_eq!(catalog.importers_for(&app).unwrap()["row"], ["news"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_of_changes_is_listed_again_for_a_new_date_or_a_new_list_of_screens() {
+        let (catalog, app) = App::new(&["news"], &["cell", "row"], &[]);
+        let folder = app.folder.join("changes");
+        let changed = |names: &[&str], date: u64| {
+            names.iter().for_each(|name| fs::write(folder.join(name), "").unwrap());
+            let date = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(date);
+            fs::File::open(&folder).unwrap().set_modified(date).unwrap();
+            catalog.changed_modules(&folder)
+        };
+        assert!(catalog.changed_modules(&folder).is_empty());
+        fs::create_dir(&folder).unwrap();
+        let others = ["news.loom", "components.loom", "row.default.loom", "row.loom.sig", "other.loom"];
+        assert!(changed(&others, 1).is_empty());
+        assert!(changed(&["row.loom"], 1).is_empty());
+        assert_eq!(changed(&[], 2), ["row"]);
+        assert_eq!(changed(&["cell.loom"], 2), ["row"]);
+        let news = BTreeMap::from([("news".to_owned(), app.folder.join("news.loom"))]);
+        catalog.update(news.clone(), None);
+        assert_eq!(changed(&[], 2), ["row"]);
+        app.says("other", Some(""));
+        catalog.update(news, None);
+        assert_eq!(changed(&[], 2), ["cell", "other", "row"]);
     }
 
     #[test]

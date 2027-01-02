@@ -12,7 +12,7 @@ use crate::{
     overrides::{
         checks::{LibraryCheck, sensitive_functions},
         components,
-        module_overrides::{ModuleResolver, file_resolver, may_import_modules},
+        module_overrides::{Folders, ModuleResolver, may_import_modules},
         storage::Folder,
     },
     protocol::{Fields, object},
@@ -284,22 +284,9 @@ impl Host {
     fn screen_modules(&self, file: &Path) -> Option<(String, ModuleResolver)> {
         let local = self.overrides.canonicalize().ok()?;
         let source_id = path_text(&local.join(file.file_name()?));
-        let bundled = file.parent()?.to_owned();
-        let folder = Folder::new(&local, None, false);
-        let resolve = file_resolver(
-            &local,
-            Some(Rc::new(move |name, from| {
-                files::module(&bundled, name, from)
-            })),
-            Rc::new(|_| true),
-            Some(Rc::new(move |path, data| {
-                match folder.rejection(path, data) {
-                    Some(problem) => Err(problem),
-                    None => Ok(()),
-                }
-            })),
-        );
-        Some((source_id, resolve))
+        let changes = Some(Folder::new(&local, None, false));
+        let folders = Folders { changes, ..Folders::beside(file.parent()?, None) };
+        Some((source_id, folders.for_change(|_| false)))
     }
 
     fn changed_screen_modules(&self, id: &str, file: &Path) -> Option<BTreeMap<String, String>> {

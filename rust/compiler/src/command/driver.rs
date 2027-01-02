@@ -21,7 +21,7 @@ pub(crate) fn open(path: &Path) -> io::Result<fs::File> {
     options.open(path)
 }
 
-pub(super) fn decoded_text(mut text: String) -> String {
+pub(crate) fn decoded_text(mut text: String) -> String {
     if text.starts_with('\u{feff}') {
         text.drain(..3);
     }

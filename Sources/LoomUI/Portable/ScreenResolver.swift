@@ -84,6 +84,7 @@ public struct LoomScreenResolver {
     }
 
     public static var activeSkin: (() -> Skin?)?
+    public static var sources: LoomSourceCatalog?
     public static var lockedScreen: ((String) -> Bool)? {
         get { LoomSourceCatalog.lockedScreen }
         set { LoomSourceCatalog.lockedScreen = newValue }
@@ -120,7 +121,7 @@ public struct LoomScreenResolver {
 
     public func isLocked(_ id: String) -> Bool {
         guard overrideTrust != .app else { return false }
-        return LoomScreenResolver.lockedScreen?(id) == true || moduleLock(id) != nil
+        return LoomScreenResolver.lockedScreen?(id) == true || LoomScreenResolver.sources?.lockReason(of: id) != nil
     }
 
     public func overrideURL(id: String) -> URL? {
@@ -221,9 +222,8 @@ public struct LoomScreenResolver {
     public func validate(id: String, source: String, bundled: Document) -> String? {
         if let problem = changeRefusal(id: id, bundled: bundled) { return problem }
         do {
-            let libraries = overrideLibraries
-            let candidate = try compileOverrideSource(id: id, source: source, prelude: effectivePrelude, libraries: libraries)
-            if let problem = libraries.violation(candidate, trust: documentTrust) { return problem }
+            let candidate = try compileOverride(id: id, source: source, isKept: false)
+            if let problem = overrideLibraries.violation(candidate, trust: documentTrust) { return problem }
             return LoomScreenResolver.contractViolation(candidate, against: bundled)
         } catch {
             return "\(error)"
@@ -237,7 +237,7 @@ public struct LoomScreenResolver {
     }
 
     public func skinRefusal(id: String, bundled: Document?, skin: Skin) -> String? {
-        if moduleLock(id) != nil { return "\(id) is a locked module and can't be changed" }
+        if Self.sources?.lockReason(of: id) != nil { return "\(id) is a locked module and can't be changed" }
         if bundled?.meta["sensitive"]?.isTruthy == true { return "\(id) is a sensitive screen and never takes a skin" }
         if skin.failed(id) { return "\(id) failed in the skin" }
         if skin.takesOnlyProtectedComponents(id), skin.protectedPreludeText == nil {
@@ -259,10 +259,12 @@ public struct LoomScreenResolver {
         try LoomCompilation.document(source, prelude: effectivePrelude, libraries: overrideLibraries, trust: documentTrust)
     }
 
+    private func folder(of id: String, _ bundledURL: URL?) -> URL? {
+        (bundledURL ?? Self.sources?.url(of: id) ?? baselineSource?(id))?.deletingLastPathComponent()
+    }
+
     public func baselineModules(for id: String, bundledURL: URL?) -> LoomModuleResolver? {
-        let catalog = Self.sources
-        let url = bundledURL ?? catalog?.url(of: id) ?? baselineSource?(id)
-        return url.map { LoomModules.fileResolver(root: $0.deletingLastPathComponent(), validate: catalog?.validate) }
+        folder(of: id, bundledURL).map { LoomModules.fileResolver(root: $0, validate: Self.sources?.validate) }
     }
 
     public func baselineText(for id: String, bundledURL: URL) throws -> String {
@@ -275,36 +277,79 @@ public struct LoomScreenResolver {
     }
 
     public func overrideModuleResolver(for id: String?, bundledURL: URL? = nil) -> LoomModuleResolver? {
-        let baseline = id.flatMap { baselineModules(for: $0, bundledURL: bundledURL) }
-        guard let directory else { return baseline }
-        let catalog = Self.sources
-        let active = activeModuleOverrides()
-        return LoomModules.fileResolver(root: directory, fallback: baseline, useLocal: { relative in
-            guard id != nil, let catalog, !relative.contains("/"), relative.hasSuffix(".loom") else { return true }
-            let module = String(relative.dropLast(".loom".count))
-            return catalog.url(of: module) == nil || active[module] != nil
-        }) { url, data in
-            if let problem = rejection(of: url, data: data) { throw LoomOverrideError(problem) }
+        let folder = id.flatMap { self.folder(of: $0, bundledURL) }
+        guard directory != nil || folder != nil else { return nil }
+        let catalog = id == nil ? nil : Self.sources
+        return modules(folder, activeModules) { [catalog?.url(of: $0) == nil ? 0 : 1] }
+    }
+
+    private var activeModules: [String] {
+        guard let directory, let changed = Self.sources?.changes(in: directory) else { return [] }
+        return changed.filter { activeOverrideSource(id: $0) != nil }
+    }
+
+    private func modules(_ folder: URL?, _ active: [String], _ fields: [String: Any?] = [:], _ about: @escaping (String) -> [UInt8] = { _ in [] }) -> LoomModuleResolver {
+        let changes: [String: Any?] = ["folder": directory?.resolvedFile.path, "signed": requireSignatures, "active": active.joined(separator: "/"),
+                                       "key": requireSignatures ? signer?.signingKey?.base64EncodedString() : nil]
+        return LoomModules.resolver(folder, Self.sources?.validate, changes.merging(fields) { $1 }, about)
+    }
+
+    private func compile(_ source: String, _ modules: LoomModuleResolver?, sourceID: String?, key: String?) throws -> Document {
+        let (prelude, libraries, trust) = (effectivePrelude, overrideLibraries, documentTrust)
+        let compile = { try LoomCompilation.document(source, prelude: prelude, libraries: libraries, trust: trust, modules: $0, sourceID: sourceID) }
+        guard let key, let cache else { return try compile(modules) }
+        return try cache.document(id: key, source: Data(source.utf8), prelude: prelude, trust: trust, refusesSensitive: refusesSensitive,
+                                  libraries: libraries.libraries, sourceID: sourceID, modules: modules, compile: compile)
+    }
+
+    private func moduleOverridden(id: String, bundled: Document) -> (Document, LoomScreenOrigin)? {
+        guard !isLocked(id), let directory, let catalog = Self.sources, case let changed = catalog.changes(in: directory), !changed.isEmpty,
+              case let used = catalog.closure(of: id).intersection(changed), !used.isEmpty,
+              case let active = activeModules, let first = used.intersection(active).min() else { return nil }
+        let url = directory.appendingPathComponent(first + ".loom")
+        guard let served = catalog.source(of: id) else { return (bundled, .rejectedOverride(url, "the source of \(id) is not available yet")) }
+        return checked(url, against: bundled) {
+            try compile(served.text, modules(served.url.deletingLastPathComponent(), active, ["shipped": true]), sourceID: served.url.path, key: "modules:" + id)
         }
     }
 
-    private func compileOverrideSource(id: String, source: String, prelude: String?, libraries: LoomLibraries, cache: LoomOverrideCompileCache? = nil) throws -> Document {
-        let modules = LoomCompilation.mayImportModules(source) ? overrideModuleResolver(for: id) : nil
-        let sourceID = directory?.appendingPathComponent(id + ".loom").resolvedFile.path
-        let compile = { (modules: LoomModuleResolver?) in
-            return try LoomCompilation.document(source, prelude: prelude, libraries: libraries, trust: documentTrust, modules: modules, sourceID: sourceID)
+    public func compileImporters(module id: String, source: String, limit: Int = 8) -> [(screen: String, result: Result<Document, Error>)] {
+        guard let catalog = Self.sources else { return [] }
+        let active = activeModules
+        return catalog.importers(of: id).prefix(limit).compactMap { screen in
+            guard let served = catalog.source(of: screen) else { return nil }
+            let own = activeOverrideSource(id: screen)
+            let modules = modules(served.url.deletingLastPathComponent(), active, ["shipped": true, "checked": id]) { _ in Array(source.utf8) }
+            return (screen, Result { try compile(own ?? served.text, modules, sourceID: own == nil ? served.url.path : sourceID(screen), key: nil) })
         }
-        guard let cache else { return try compile(modules) }
-        return try cache.document(id: id, source: Data(source.utf8), prelude: prelude, trust: documentTrust, refusesSensitive: refusesSensitive,
-                                  libraries: libraries.libraries, sourceID: sourceID, modules: modules, compile: compile)
     }
+
+    public func isModule(_ id: String) -> Bool { Self.sources?.isModule(id) == true }
+
+    public func validateModule(id: String, source: String) -> String? {
+        if let problem = Self.sources?.lockReason(of: id) { return problem }
+        let compiled = compileImporters(module: id, source: source)
+        guard !compiled.isEmpty else { return "no screen imports \(id)" }
+        for entry in compiled {
+            switch entry.result {
+            case let .success(document):
+                if let problem = overrideLibraries.violation(document, trust: documentTrust) { return "\(entry.screen): \(problem)" }
+            case let .failure(error):
+                return "\(entry.screen) does not compile with it: \(error)"
+            }
+        }
+        return nil
+    }
+
+    private func sourceID(_ id: String) -> String? { directory?.appendingPathComponent(id + ".loom").resolvedFile.path }
 
     public func compileOverride(id: String, data: Data) throws -> Document {
         try compileOverride(id: id, source: LoomFile.source(data, fileName: id + ".loom"))
     }
 
-    private func compileOverride(id: String, source: String) throws -> Document {
-        try compileOverrideSource(id: id, source: source, prelude: effectivePrelude, libraries: overrideLibraries, cache: cache)
+    private func compileOverride(id: String, source: String, isKept: Bool = true) throws -> Document {
+        let modules = LoomCompilation.mayImportModules(source) ? overrideModuleResolver(for: id) : nil
+        return try compile(source, modules, sourceID: sourceID(id), key: isKept ? id : nil)
     }
 
     public func warm(id: String) {

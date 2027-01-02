@@ -11,6 +11,7 @@
 //! * `prelude_cache`: the signed compiled copies of screens on disk, and the index a start reads them by.
 //! * `components`: what the shared components declare.
 //! * `module_catalog`: the sources of the screens and the modules that they import.
+//! * `modules`: which file an import of a screen stands for.
 //! * `waiting`: the changes of a folder that wait, are applied again or have failed.
 
 pub mod components;
@@ -20,6 +21,7 @@ pub mod edit;
 pub mod history;
 pub mod merge;
 pub mod module_catalog;
+pub mod modules;
 pub mod paths;
 pub mod policy;
 pub mod prelude_cache;

@@ -10,7 +10,7 @@ use loom_tools::overrides::{
     compile_cache::CompileCache,
     loom_compiler_host::LoomCompiler,
     module_catalog::{SourceCatalog, set_locked_screen},
-    module_overrides::{Compiler, Origin, ScreenResolver, file_resolver},
+    module_overrides::{Compiler, Folders, Origin, ScreenResolver},
     reconciler::Reconciler,
     signing::Signer,
 };
@@ -143,7 +143,7 @@ impl Host {
 
     fn bundled(&self, id: &str) -> Document {
         let served = self.catalog.source_of(id).expect("a source");
-        let modules = file_resolver(&self.folder, None, Rc::new(|_| true), None);
+        let modules = Folders::beside(&self.folder, None).for_change(|_| false);
         let resolver: &dyn Fn(&str, Option<&str>) -> _ = &*modules;
         LoomCompiler::default()
             .compile(
@@ -286,7 +286,7 @@ fn an_importer_outside_the_folder_is_refused_though_its_module_is_inside() {
     fs::create_dir_all(folder.join("parts")).unwrap();
     fs::create_dir_all(parent.join("other")).unwrap();
     fs::write(folder.join("post.loom"), POST).unwrap();
-    let modules = file_resolver(&folder, None, Rc::new(|_| true), None);
+    let modules = Folders::beside(&folder, None).for_change(|_| false);
     let root = path_text(&resolved_file(&folder));
 
     let inside = format!("{root}/parts/row.loom");

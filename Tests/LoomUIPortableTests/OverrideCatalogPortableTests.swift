@@ -111,10 +111,12 @@ final class OverrideCatalogPortableTests: XCTestCase {
         XCTAssertEqual(catalog.importers(of: "row"), ["news"])
         catalog.update(screens: ["a\0b": news])
         XCTAssertEqual(catalog.importers(of: "row"), ["a\0b"])
-        XCTAssertEqual(catalog.moduleIDs, [])
+        XCTAssertEqual(catalog.moduleIDs, ["row"])
+        XCTAssertNotNil(catalog.lockReason(of: "row"))
         XCTAssertNil(catalog.url(of: "news"))
         catalog.update(screens: ["news": news])
         XCTAssertEqual(catalog.importers(of: "row"), ["news"])
+        XCTAssertNil(catalog.lockReason(of: "row"))
     }
 
     func testASourceThatArrivesDuringTheFirstPassIsNotLost() throws {

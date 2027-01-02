@@ -1,27 +1,26 @@
-//! Port of `Sources/LoomUI/Portable/ModuleOverrides.swift` and of the part of `ScreenResolver.swift` it leans on:
-//! overrides of shared modules, which reach a screen through its imports, and the checks of a changed screen.
+//! Port of the part of `Sources/LoomUI/Portable/ScreenResolver.swift` about changes of shared modules, which reach a
+//! screen through its imports, and the checks of a changed screen. `loom_compiler::changes::modules` has the rules.
 //!
 //! The compiler is a trait (`Compiler`); the module catalog, the clock and the folder are fields, not globals.
 
 use super::{
     compile_cache::{Answer, CompileCache, Failure, Inputs, Modules},
-    module_catalog::SourceCatalog,
+    module_catalog::{SourceCatalog, Validate},
     record::Versioning,
     signing::Signer,
     storage::Folder,
 };
 use crate::live::paths::{path_text, resolved_file};
-use loom_compiler::{ModuleSource, Trust};
+use loom_compiler::{
+    Trust,
+    changes::modules::{self, Module, Root},
+};
 use std::{
     collections::BTreeMap,
-    fs,
     path::{Path, PathBuf},
     rc::Rc,
-    sync::{Arc, Mutex},
-    time::SystemTime,
+    sync::Arc,
 };
-
-const MEBIBYTE: u64 = 1_048_576;
 
 /// What the screen resolver needs from the Loom compiler and the libraries.
 pub trait Compiler {
@@ -86,102 +85,63 @@ impl Origin {
 }
 
 pub type ModuleResolver = Rc<dyn Fn(&str, Option<&str>) -> Answer>;
-pub type Active = BTreeMap<String, (PathBuf, Vec<u8>)>;
 
 pub use loom_compiler::changes::rules::may_import_modules;
 
-fn error_text(error: &std::io::Error) -> String {
-    error.to_string()
+/// The folders that the imports of a screen are looked up in.
+#[derive(Clone, Default)]
+pub struct Folders {
+    /// The resolved folder of the screen in the app, and who checks its files.
+    pub served: Option<(String, Option<Validate>)>,
+    /// The folder of changes.
+    pub changes: Option<Folder>,
+    /// The changed modules that are in use.
+    pub active: Vec<String>,
 }
 
-/// `LoomModules.fileResolver`: modules are read below `root`; a missing `.loom` file falls back, and a file
-/// `use_local` refuses is answered by the fallback too.
-pub fn file_resolver(
-    root: &Path,
-    fallback: Option<ModuleResolver>,
-    use_local: Rc<dyn Fn(&str) -> bool>,
-    validate: Option<Rc<dyn Fn(&Path, &[u8]) -> Result<(), String>>>,
-) -> ModuleResolver {
-    let root = resolved_file(root);
-    let mut prefix = path_text(&root);
-    if !prefix.ends_with('/') {
-        prefix.push('/');
+impl Folders {
+    pub fn beside(served: &Path, validate: Option<Validate>) -> Self {
+        let served = Some((path_text(&resolved_file(served)), validate));
+        Self { served, ..Self::default() }
     }
-    Rc::new(move |path: &str, importer: Option<&str>| -> Answer {
-        let base = match importer {
-            Some(importer) => {
-                let importer = Path::new(importer);
-                let source = resolved_file(importer);
-                if !importer.is_absolute() || !path_text(&source).starts_with(&prefix) {
-                    return Err("module importer leaves the source directory".into());
-                }
-                source.parent().map(Path::to_path_buf).unwrap_or_default()
-            }
-            None => root.clone(),
-        };
-        let file = resolved_file(&base.join(path));
-        let Some(relative) = path_text(&file)
-            .strip_prefix(prefix.as_str())
-            .map(String::from)
-        else {
-            return Err("module path leaves the source directory".into());
-        };
-        let info = match fs::metadata(&file) {
-            Ok(info) => info,
-            Err(error) => {
-                let is_loom = file
-                    .extension()
-                    .is_some_and(|e| e.to_string_lossy().eq_ignore_ascii_case("loom"));
-                if error.kind() == std::io::ErrorKind::NotFound {
-                    if let (Some(fallback), true) = (&fallback, is_loom) {
-                        return Ok(ModuleSource {
-                            id: path_text(&file),
-                            text: fallback(&relative, None)?.text,
-                        });
-                    }
-                }
-                return Err(error_text(&error));
-            }
-        };
-        if !info.is_file() || info.len() > MEBIBYTE {
-            return Err("module must be a regular file of at most 1 MiB".into());
-        }
-        let bytes = fs::read(&file).map_err(|e| error_text(&e))?;
-        if bytes.len() as u64 > MEBIBYTE {
-            return Err("module must be at most 1 MiB".into());
-        }
-        let binary = file.extension().is_some_and(|e| {
-            let e = e.to_string_lossy().to_lowercase();
-            e == "ase" || e == "aseprite"
-        });
-        let text = if binary {
-            loom_wire_bytes::encode_base64(&bytes)
-        } else {
-            String::from_utf8(bytes.clone())
-                .map_err(|_| "module must be UTF-8 and at most 1 MiB".to_string())?
-        };
-        if let Some(validate) = &validate {
-            validate(&file, &bytes)?;
-        }
-        if !use_local(&relative) {
-            let Some(fallback) = &fallback else {
-                return Err(format!("no baseline module for {relative}"));
-            };
-            let baseline = fallback(&relative, None)?;
-            return Ok(ModuleSource {
-                id: path_text(&file),
-                text: baseline.text,
-            });
-        }
-        Ok(ModuleSource {
-            id: path_text(&file),
-            text,
-        })
-    })
-}
 
-type Listing = (SystemTime, u64, Vec<String>);
-static LISTINGS: Mutex<BTreeMap<PathBuf, Listing>> = Mutex::new(BTreeMap::new());
+    fn import(&self, find: impl Fn(&modules::Modules) -> Result<Module, String>) -> Answer {
+        let allowed = |file: &str, data: &[u8]| {
+            let validate = self.served.as_ref().and_then(|(_, validate)| validate.as_ref());
+            validate.map_or(Ok(()), |validate| validate(Path::new(file), data))
+        };
+        let accepted = |file: &str, data: &[u8]| {
+            let problem = self.changes.as_ref().and_then(|folder| folder.rejection(Path::new(file), data));
+            problem.map_or(Ok(()), Err)
+        };
+        let changes = self.changes.as_ref().and_then(|folder| folder.directory.as_deref());
+        let changes = changes.map(|folder| path_text(&resolved_file(folder)));
+        let found = find(&modules::Modules {
+            served: self.served.as_ref().map(|(path, _)| Root { path, check: &allowed }),
+            changes: changes.as_deref().map(|path| Root { path, check: &accepted }),
+            active: &self.active,
+        });
+        found.map(Into::into)
+    }
+
+    /// The imports of a changed screen, or of any file when there are no changes.
+    pub fn for_change(self, is_known: impl Fn(&str) -> bool + 'static) -> ModuleResolver {
+        Rc::new(move |path, importer| {
+            self.import(|modules| modules.for_change(path, importer, &is_known))
+        })
+    }
+
+    /// The imports of a screen of the app; `new` is a module with the text that is being checked.
+    fn for_screen(self, new: Option<(String, String)>) -> ModuleResolver {
+        Rc::new(move |path, _| {
+            let new = |id: &str| {
+                let (_, text) = new.as_ref().filter(|(checked, _)| checked == id)?;
+                Some(Ok(text.clone()))
+            };
+            self.import(|modules| modules.for_screen(path, &new))
+        })
+    }
+}
 
 /// `LoomScreenResolver`: the override folder with the compiler, the components prelude and the module catalog.
 pub struct ScreenResolver<C: Compiler> {
@@ -444,22 +404,27 @@ impl<C: Compiler> ScreenResolver<C> {
         self.compile_override_source(id, &source, prelude.as_deref(), true)
     }
 
-    pub fn baseline_modules(&self, id: &str, bundled: Option<&Path>) -> Option<ModuleResolver> {
+    /// The folder of a screen in the app.
+    fn served(&self, id: &str, bundled: Option<&Path>) -> Option<Folders> {
         let catalog = self.sources.as_ref();
         let path = bundled
             .map(Path::to_path_buf)
             .or_else(|| catalog.and_then(|catalog| catalog.path_of(id)))
             .or_else(|| self.baseline_source.as_ref().and_then(|lookup| lookup(id)))?;
-        let validate = catalog.and_then(|catalog| catalog.validate()).map(|check| {
-            Rc::new(move |path: &Path, data: &[u8]| check(path, data))
-                as Rc<dyn Fn(&Path, &[u8]) -> Result<(), String>>
-        });
-        Some(file_resolver(
-            path.parent().unwrap_or(Path::new("")),
-            None,
-            Rc::new(|_| true),
-            validate,
-        ))
+        Some(self.beside(&path))
+    }
+
+    fn beside(&self, screen: &Path) -> Folders {
+        let validate = self.sources.as_ref().and_then(|catalog| catalog.validate());
+        Folders::beside(screen.parent().unwrap_or(Path::new("")), validate)
+    }
+
+    fn with_changes(&self, folders: Folders, active: Vec<String>) -> Folders {
+        Folders { changes: Some(self.folder.clone()), active, ..folders }
+    }
+
+    pub fn baseline_modules(&self, id: &str, bundled: Option<&Path>) -> Option<ModuleResolver> {
+        Some(self.served(id, bundled)?.for_change(|_| false))
     }
 
     pub fn override_module_resolver(
@@ -467,166 +432,26 @@ impl<C: Compiler> ScreenResolver<C> {
         id: Option<&str>,
         bundled: Option<&Path>,
     ) -> Option<ModuleResolver> {
-        let baseline = id.and_then(|id| self.baseline_modules(id, bundled));
-        let Some(directory) = self.directory().map(Path::to_path_buf) else {
-            return baseline;
-        };
-        let catalog = self.sources.clone();
-        let active = self.active_module_overrides();
-        let has_id = id.is_some();
-        let folder = self.folder.clone();
-        let use_local: Rc<dyn Fn(&str) -> bool> = Rc::new(move |relative: &str| {
-            let Some(catalog) = catalog.as_ref().filter(|_| has_id) else {
-                return true;
-            };
-            if relative.contains('/') || !relative.ends_with(".loom") {
-                return true;
-            }
-            let module = &relative[..relative.len() - ".loom".len()];
-            catalog.path_of(module).is_none() || active.contains_key(module)
-        });
-        let validate: Rc<dyn Fn(&Path, &[u8]) -> Result<(), String>> = Rc::new(
-            move |path: &Path, data: &[u8]| match folder.rejection(path, data) {
-                Some(problem) => Err(problem),
-                None => Ok(()),
-            },
-        );
-        Some(file_resolver(
-            &directory,
-            baseline,
-            use_local,
-            Some(validate),
-        ))
-    }
-
-    /// `moduleOverrideIDs`: the module files of the override folder, listed again when its modification time or
-    /// the catalog's generation changes.
-    fn module_override_ids(&self, dir: &Path, catalog: &SourceCatalog) -> Vec<String> {
-        let stamp = fs::metadata(dir).and_then(|info| info.modified()).ok();
-        let generation = catalog.generation();
-        if let Some(stamp) = stamp {
-            let listings = LISTINGS.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some((cached, version, ids)) = listings.get(dir) {
-                if *cached == stamp && *version == generation {
-                    return ids.clone();
-                }
-            }
-        }
-        let mut ids = self.folder.changed_ids();
-        ids.retain(|id| catalog.is_module(id));
-        if let Some(stamp) = stamp {
-            LISTINGS
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(dir.to_path_buf(), (stamp, generation, ids.clone()));
-        }
-        ids
-    }
-
-    pub fn active_module_overrides(&self) -> Active {
-        let (Some(dir), Some(catalog)) = (self.directory(), self.sources.as_ref()) else {
-            return Active::new();
-        };
-        if !catalog.has_modules() {
-            return Active::new();
-        }
-        let mut active = Active::new();
-        for id in self.module_override_ids(dir, catalog) {
-            if self.is_locked(&id) {
-                continue;
-            }
-            let path = dir.join(format!("{id}.loom"));
-            let Ok(data) = self.folder.read_source(&path) else {
-                continue;
-            };
-            if self.folder.rejection(&path, &data).is_some()
-                || self.folder.version_problem(&id, &data).is_some()
-            {
-                continue;
-            }
-            active.insert(id, (path, data));
-        }
-        active
-    }
-
-    /// `moduleResolver`: the resolver for a screen of a bundled folder; `substitute` replaces one module's text.
-    pub fn module_resolver(
-        &self,
-        folder: Option<&Path>,
-        active: Active,
-        substitute: Option<(String, String)>,
-    ) -> Option<ModuleResolver> {
-        let directory = self.directory().map(Path::to_path_buf);
-        let rejects = self.folder.clone();
-        let override_files = directory.as_ref().map(|dir| {
-            let rejects = rejects.clone();
-            let validate: Rc<dyn Fn(&Path, &[u8]) -> Result<(), String>> = Rc::new(
-                move |path: &Path, data: &[u8]| match rejects.rejection(path, data) {
-                    Some(problem) => Err(problem),
-                    None => Ok(()),
-                },
-            );
-            file_resolver(dir, None, Rc::new(|_| true), Some(validate))
-        });
-        let bundled_files = folder.map(|folder| {
-            let validate = self
-                .sources
-                .as_ref()
-                .and_then(|catalog| catalog.validate())
-                .map(|check| {
-                    Rc::new(move |path: &Path, data: &[u8]| check(path, data))
-                        as Rc<dyn Fn(&Path, &[u8]) -> Result<(), String>>
-                });
-            file_resolver(folder, None, Rc::new(|_| true), validate)
-        });
-        if override_files.is_none() && bundled_files.is_none() {
+        let served = id.and_then(|id| self.served(id, bundled));
+        if served.is_none() && self.directory().is_none() {
             return None;
         }
-        let substitute_root = folder.map(Path::to_path_buf).or(directory);
-        Some(Rc::new(
-            move |path: &str, importer: Option<&str>| -> Answer {
-                let relative = path.strip_prefix("./").unwrap_or(path);
-                if !relative.ends_with(".loom") || relative.contains('/') {
-                    if let Some(bundled) = &bundled_files {
-                        return bundled(path, None);
-                    }
-                    let Some(overrides) = &override_files else {
-                        return Err("no module folder".into());
-                    };
-                    return overrides(path, importer);
-                }
-                let id = &relative[..relative.len() - ".loom".len()];
-                if let Some((target, text)) = &substitute {
-                    if target == id {
-                        let source_id = substitute_root
-                            .as_ref()
-                            .map(|root| {
-                                resolved_file(root)
-                                    .join(relative)
-                                    .to_string_lossy()
-                                    .into_owned()
-                            })
-                            .unwrap_or_else(|| relative.to_owned());
-                        return Ok(ModuleSource {
-                            id: source_id,
-                            text: text.clone(),
-                        });
-                    }
-                }
-                if active.contains_key(id) {
-                    if let Some(overrides) = &override_files {
-                        return overrides(relative, None);
-                    }
-                }
-                if let Some(bundled) = &bundled_files {
-                    return bundled(relative, None);
-                }
-                let Some(overrides) = &override_files else {
-                    return Err("no module folder".into());
-                };
-                overrides(relative, None)
-            },
-        ))
+        let catalog = self.sources.clone().filter(|_| id.is_some());
+        let is_known = move |id: &str| {
+            catalog.as_ref().is_some_and(|catalog| catalog.path_of(id).is_some())
+        };
+        let folders = self.with_changes(served.unwrap_or_default(), self.active_module_overrides());
+        Some(folders.for_change(is_known))
+    }
+
+    /// The changed modules that are in use.
+    pub fn active_module_overrides(&self) -> Vec<String> {
+        let (Some(folder), Some(catalog)) = (self.directory(), self.sources.as_ref()) else {
+            return Vec::new();
+        };
+        let mut ids = catalog.changed_modules(folder);
+        ids.retain(|id| self.active_override_source(id).is_some());
+        ids
     }
 
     /// `checked`: the candidate when it passes the library and contract checks, else the bundled screen.
@@ -732,28 +557,18 @@ impl<C: Compiler> ScreenResolver<C> {
         if active.is_empty() {
             return None;
         }
-        let mut used: Vec<String> = catalog
-            .closure(id)
-            .into_iter()
-            .filter(|module| active.contains_key(module))
-            .collect();
-        used.sort();
-        let path = active.get(used.first()?)?.0.clone();
+        let used = catalog.closure(id).into_iter().find(|module| active.contains(module))?;
+        let path = self.directory()?.join(format!("{used}.loom"));
         let Some(served) = catalog.source_of(id) else {
             return Some((
                 bundled.clone(),
                 Origin::RejectedOverride(path, format!("the source of {id} is not available yet")),
             ));
         };
-        let folder = served
-            .path
-            .parent()
-            .map(Path::to_path_buf)
-            .unwrap_or_default();
         let prelude = self.effective_prelude();
         let source_id = path_text(&served.path);
-        let modules = self.module_resolver(Some(&folder), active, None);
-        let modules_ref = modules.as_deref().map(|resolver| resolver as Modules);
+        let modules = self.with_changes(self.beside(&served.path), active).for_screen(None);
+        let modules_ref = Some(modules.as_ref() as Modules);
         let compile = |modules: Option<Modules>| {
             self.compile_document(&served.text, prelude.as_deref(), modules, Some(&source_id))
         };
@@ -794,22 +609,15 @@ impl<C: Compiler> ScreenResolver<C> {
                 continue;
             };
             let own = self.active_override_source(&screen);
-            let folder = served
-                .path
-                .parent()
-                .map(Path::to_path_buf)
-                .unwrap_or_default();
-            let modules = self.module_resolver(
-                Some(&folder),
-                active.clone(),
-                Some((module.to_owned(), source.to_owned())),
-            );
+            let modules = self
+                .with_changes(self.beside(&served.path), active.clone())
+                .for_screen(Some((module.to_owned(), source.to_owned())));
             let source_id = match &own {
                 None => Some(path_text(&served.path)),
                 Some(_) => self.source_id(&screen),
             };
             let prelude = self.effective_prelude();
-            let modules_ref = modules.as_deref().map(|resolver| resolver as Modules);
+            let modules_ref = Some(modules.as_ref() as Modules);
             let text = own.as_deref().unwrap_or(&served.text);
             let result = self
                 .compile_document(text, prelude.as_deref(), modules_ref, source_id.as_deref())

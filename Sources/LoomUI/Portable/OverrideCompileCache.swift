@@ -39,13 +39,9 @@ public final class LoomOverrideCompileCache {
         func hasAnswer(of other: Import) -> Bool {
             switch (answer, other.answer) {
             case let (.success(a), .success(b)): return LoomText.identical(a.id, b.id) && a.bytes == b.bytes && LoomText.identical(a.text, b.text)
-            case let (.failure(a), .failure(b)): return Import.reason(a) == Import.reason(b)
+            case let (.failure(a), .failure(b)): return "\(a)" == "\(b)"
             default: return false
             }
-        }
-
-        private static func reason(_ error: Error) -> String {
-            (error as? CocoaError).map { "\($0.code.rawValue) \($0.filePath ?? "")" } ?? "\(error)"
         }
     }
 

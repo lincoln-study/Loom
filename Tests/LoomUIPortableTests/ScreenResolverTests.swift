@@ -278,6 +278,56 @@ final class ScreenResolverTests: XCTestCase {
         XCTAssertFalse(resolver.isModule("row"))
     }
 
+    func testAModuleKeepsThePathThatTheAppWrites() throws {
+        _ = try serve()
+        let served = root.appendingPathComponent("served")
+        try Data([0xE0, 0xA5]).write(to: served.appendingPathComponent("art.ase"))
+        try Data().write(to: served.appendingPathComponent("empty.loom"))
+        var checked: [String] = []
+        let modules = LoomModules.fileResolver(root: served) { url, data in
+            checked.append(url.path)
+            if data.isEmpty { throw LoomOverrideError("\(url.lastPathComponent) is empty") }
+        }
+        var importers: [String?] = [nil, served.path + "/news.loom"]
+        #if os(macOS)
+        XCTAssertTrue(served.path.hasPrefix("/var/"))
+        importers.append("/private" + served.path + "/news.loom")
+        #endif
+        for importer in importers {
+            let row = try modules("./row.loom", importer), art = try modules("./art.ase", importer)
+            XCTAssertEqual([row.id, art.id, checked.removeFirst(), checked.removeFirst()], ["/row.loom", "/art.ase", "/row.loom", "/art.ase"].map { served.path + $0 })
+            XCTAssertEqual(row.text, "component Row() { Text(\"served\") }")
+            XCTAssertNil(row.bytes)
+            XCTAssertEqual(art.bytes, [0xE0, 0xA5])
+        }
+        for (path, reason) in ["./empty.loom": "empty.loom is empty", "../overrides": "module path leaves the source directory"] {
+            XCTAssertThrowsError(try modules(path, nil)) { XCTAssertEqual("\($0)", reason) }
+        }
+    }
+
+    func testAModuleSavedDuringACompileIsInTheNextOne() throws {
+        var (resolver, bundled) = try serve()
+        let served = root.appendingPathComponent("served")
+        for id in ["cell", "line"] { try Data("component \(id.capitalized)() { Text(\"\(id)\") }".utf8).write(to: served.appendingPathComponent(id + ".loom")) }
+        try resolver.writeOverride(id: "row", source: "import \"./cell.loom\"\nimport \"./line.loom\"\ncomponent Row() { VStack { Cell() Line() } }")
+        var isSaving = false
+        LoomScreenResolver.sources?.update(screens: ["news": served.appendingPathComponent("news.loom")]) { [resolver] url, _ in
+            guard isSaving, url.lastPathComponent == "cell.loom" else { return }
+            isSaving = false
+            for id in ["cell", "line"] { try resolver.writeOverride(id: id, source: "component \(id.capitalized)() { Text(\"saved\") }") }
+        }
+        let before = resolver.resolve(id: "news", bundled: bundled).0
+        let cache = LoomOverrideCompileCache()
+        resolver.cache = cache
+        isSaving = true
+        XCTAssertEqual(resolver.resolve(id: "news", bundled: bundled).0, before)
+        XCTAssertFalse(isSaving)
+        let after = resolver.resolve(id: "news", bundled: bundled).0
+        XCTAssertNotEqual(after, before)
+        XCTAssertEqual(resolver.resolve(id: "news", bundled: bundled).0, after)
+        XCTAssertEqual(cache.compiles, 2)
+    }
+
     func testTheCompileCacheKeepsTheLastResultOfAScreen() throws {
         let cache = LoomOverrideCompileCache()
         let document = try compile(base)
