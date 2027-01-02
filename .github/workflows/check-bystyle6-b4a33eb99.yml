@@ -1,0 +1,98 @@
+name: Text editor, text fields and search fields on the Mac
+
+on:
+  push:
+    branches: ["check-*"]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  fields:
+    name: Editor and field tests
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
+      NAMES: "CounterTests|TextBaselineTests|TextInkCropTests|TextKerningTests|RichSpanTests|FieldBaselineTests|TextWidthTests|DirectTextScrollTests|NativeHostTextParityTests|DirectHostTextTests|RecolorSpansTests|BoxModelRenderTests|TextBackendTests"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Tools
+        run: |
+          sw_vers
+          xcode=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1 || true)
+          test -z "$xcode" || sudo xcode-select -s "$xcode"
+          xcrun -f metal || xcodebuild -downloadComponent MetalToolchain
+          swift --version
+          rustup toolchain install 1.100.0 --profile minimal
+          rustup default 1.100.0
+          mkdir -p "$RUNNER_TEMP/kept"
+          cat > "$RUNNER_TEMP/build.sh" <<'SH'
+          kept="$RUNNER_TEMP/kept"; log="$RUNNER_TEMP/build-$1.log"
+          echo 'package.targets.removeAll { $0.type == .test && !["LoomUITests", "LoomUIPortableTests", "LoomTests"].contains($0.name) }' >> Package.swift
+          sed -i '' 's/layout = (changed != 0, radius, bleed, amount, height)/layout = (changed != 0, CGFloat(radius), CGFloat(bleed), CGFloat(amount), CGFloat(height))/' Sources/LoomUI/Mac/PageLayers.swift
+          bash Scripts/build-rust.sh 2>&1 | grep -vE "^ *(Compiling|Downloaded|Downloading|Updating) " | tail -8
+          for round in $(seq 1 12); do
+            if swift build --build-tests -Xswiftc -gnone > "$log" 2>&1; then echo "$1: built in round $round"; exit 0; fi
+            echo "=== $1, round $round"
+            grep -A3 -E "error:" "$log" | cut -c1-300 | head -50 | tee -a "$kept/errors-$1.txt"
+            if grep -qE "Sources/[A-Za-z0-9_/+.-]+:[0-9]+:[0-9]+: error" "$log"; then echo "$1: the sources do not compile"; exit 1; fi
+            bad=$(grep -oE "Tests/[A-Za-z0-9_/+.-]+\.swift:[0-9]+:[0-9]+: error" "$log" | cut -d: -f1 | sort -u)
+            test -n "$bad" || { tail -60 "$log"; exit 1; }
+            for file in $bad; do echo "$1: left out, it does not compile here: $file" | tee -a "$kept/left-out.txt"; rm "$file"; done
+          done
+          exit 1
+          SH
+          cat > "$RUNNER_TEMP/tests.sh" <<'SH'
+          kept="$RUNNER_TEMP/kept"; where=$1; shift
+          bundle=$(ls -d .build/*/debug/LoomPackageTests.xctest | head -1)
+          for name in "$@"; do
+            target=LoomUITests
+            grep -rqE "class $name *:" Tests/LoomUITests || target=LoomUIPortableTests
+            grep -rqE "class $name *:" Tests/LoomTests && target=LoomTests || true
+            out="$kept/$where-$name.txt"; code=0
+            perl -e 'alarm 600; exec @ARGV' xcrun xctest -XCTest "$target.$name" "$bundle" > "$out" 2>&1 < /dev/null || code=$?
+            passed=$(grep -cE '^Test Case .* passed' "$out" || true); failed=$(grep -cE '^Test Case .* failed' "$out" || true)
+            echo "$where $name: passed $passed, failed $failed, exit $code"
+            grep -E "^Test Case .* (failed|skipped)" "$out" | head -20 || true
+            grep -E "error:|Fatal" "$out" | cut -c1-260 | head -10 || true
+            test "$code" = 0 && test "$passed" != 0 || echo "$name" >> "$kept/red-$where.txt"
+          done
+          SH
+      - name: Build the change
+        run: bash "$RUNNER_TEMP/build.sh" change
+      - name: Test the change
+        run: |
+          names=$(grep -rhoE "class [A-Za-z0-9_]+ *: *[A-Za-z]*TestCase" Tests/LoomUITests Tests/LoomUIPortableTests Tests/LoomTests | sed -E 's/class ([A-Za-z0-9_]+).*/\1/' | grep -E "$NAMES" | sort -u)
+          bash "$RUNNER_TEMP/tests.sh" change $names > "$RUNNER_TEMP/kept/summary-change.txt"
+          cat "$RUNNER_TEMP/kept/summary-change.txt"
+      - name: The red classes on the parent
+        run: |
+          red="$RUNNER_TEMP/kept/red-change.txt"
+          test -s "$red" || { echo "nothing is red"; exit 0; }
+          git worktree add "$RUNNER_TEMP/parent" HEAD~2
+          cd "$RUNNER_TEMP/parent"
+          bash "$RUNNER_TEMP/build.sh" parent
+          bash "$RUNNER_TEMP/tests.sh" parent $(cat "$red") > "$RUNNER_TEMP/kept/summary-parent.txt"
+      - name: Summary
+        if: always()
+        run: cat "$RUNNER_TEMP"/kept/left-out.txt "$RUNNER_TEMP"/kept/summary-*.txt || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fields-${{ matrix.os }}
+          path: ${{ runner.temp }}/kept
+          if-no-files-found: ignore
