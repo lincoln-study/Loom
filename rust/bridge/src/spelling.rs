@@ -75,7 +75,7 @@ pub(crate) fn guesses(asked: &mut Asked, speller: u64, word: &[u16]) -> Vec<u32>
     vec![SEARCHING]
 }
 
-pub(crate) fn accept(speller: u64, word: &[u16], keeps: bool) -> Option<usize> {
+pub fn accept(speller: u64, word: &[u16], keeps: bool) -> Option<usize> {
     let speller = find::<Speller>(speller)?;
     let work = if keeps { speller.learn_word(word) } else { speller.ignore(word) };
     tell(work.faults);

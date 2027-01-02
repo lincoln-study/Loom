@@ -2576,7 +2576,7 @@ fn a_word_ignored_through_the_speller_of_the_host_is_ignored_by_the_window() {
         match index {
             0 => super::system::open_speller(),
             1 => click(page, 20., 30.),
-            2 => _ = loom_bridge::loom_spelling_accept(host, word.as_ptr(), word.len(), false),
+            2 => _ = loom_bridge::accept_word(host, &word, false),
             3 => page.type_character("a"),
             4 => heard = super::system::heard_words(),
             _ => return false,

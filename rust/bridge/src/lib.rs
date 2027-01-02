@@ -54,7 +54,7 @@ mod shader;
 mod spelling;
 pub use audio::open_sounds;
 pub use loom_spelling::{Surroundings, SystemChecker, report as spelling_report};
-pub use spelling::open_speller;
+pub use spelling::{accept as accept_word, open_speller};
 mod text_editor;
 mod text_morph;
 mod text_tools;
@@ -65,7 +65,7 @@ mod vectors;
 #[doc(hidden)]
 pub use border::{answer, answer_into, loom_bridge_free, loom_page_advance, loom_page_open, physics_2d_kernels, physics_kernels};
 #[doc(hidden)]
-pub use border::{loom_page_accessibility_action, loom_bridge_read, loom_page_answer, loom_page_input, loom_page_motion, loom_page_observe, loom_page_open_hosted, loom_spelling_accept};
+pub use border::{loom_page_accessibility_action, loom_bridge_read, loom_page_answer, loom_page_input, loom_page_motion, loom_page_observe, loom_page_open_hosted};
 pub use page::pointer_lock::{PointerCaptureHost, pointer_lock, set_pointer_capture};
 pub use page::press_pass::{passed_press, set_press_wake, take_passed_press};
 
