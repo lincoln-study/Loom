@@ -1214,7 +1214,9 @@ mod tests {
             if about == [3] && let Some(notice) = NOTICE.get() {
                 loom_bridge::loom_page_answer(request, notice.as_ptr(), notice.len());
             }
-            ABOUT.with_borrow_mut(|told| told.push(about));
+            if about != [11] {
+                ABOUT.with_borrow_mut(|told| told.push(about));
+            }
         } else if kind == 33 {
             ASKED.set(ASKED.get() + 1);
             if LINKS.get() > 0 {
