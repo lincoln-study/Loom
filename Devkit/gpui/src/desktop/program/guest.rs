@@ -236,7 +236,7 @@ impl Page {
     }
 
     pub(super) fn describe_view(&self, slot: &str, [x, y, width, height]: [f64; 4], waits: bool) -> Vec<(u64, u32)> {
-        if !self.0.is_guest || !(self.0.has_views.get() || self.is_read_by_host(slot)) {
+        if !self.0.is_guest || !(slot == "\u{1f}" || self.0.has_views.get() || self.is_read_by_host(slot)) {
             return Vec::new();
         }
         let first = access::told();

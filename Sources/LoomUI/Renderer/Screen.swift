@@ -1616,7 +1616,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         if question.count > 34, question[0] == 1, question[1] <= 1, let slot = String(bytes: question[34...], encoding: .utf8) {
             let sides = [2, 10, 18, 26].map { Double(bitPattern: whole($0)) }, reads = loom_access_screen_reader()
             guard sides.allSatisfy(\.isFinite) else { return }
-            var nodes = Self.placeHosts(slotNodes(slot, readsSensitive: reads, in: CGRect(x: sides[0], y: sides[1], width: sides[2], height: sides[3]), waits: question[1] == 1), readsSensitive: reads)
+            var nodes = Self.placeHosts(slot == "\u{1f}" ? RenderWindows.current.announcements.nodes(at: clock.now, on: self).nodes : slotNodes(slot, readsSensitive: reads, in: CGRect(x: sides[0], y: sides[1], width: sides[2], height: sides[3]), waits: question[1] == 1), readsSensitive: reads)
             Access.joinHosts(&nodes)
             slotRows[slot] = Dictionary((question[1] == 1 ? [] : nodes).map { (Described(id: $0.id | Access.hostRow, part: $0.part), $0) }, uniquingKeysWith: { first, _ in first })
             for node in nodes { node.send(marked: Access.hostRow) }
@@ -1660,7 +1660,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
             if let page = child.toldPage { pages.append((slot, page, (child.passesThroughNonInteractive ? 3 : 2) | (child.hostingView == nil ? 0 : 16))) }
         }
         for gone in nested.values where !seated.values.contains(where: { $0 === gone }) { (gone.drawsRustPage, gone.wantedFocus) = (false, nil) }
-        (nestedBefore, nested, slotRows) = (nested, seated, slotRows.filter { seated[$0.key] != nil }); closeStaleMenu(); readEditMenu(); finishRustPointer(clock.advanced)
+        (nestedBefore, nested, slotRows) = (nested, seated, slotRows.filter { seated[$0.key] != nil }); closeStaleMenu(); readEditMenu(); finishRustPointer(clock.advanced); if !loom_access_active() { _ = describe(at: clock.now) }
         func bytes(_ number: some FixedWidthInteger) -> [UInt8] { stride(from: 0, to: number.bitWidth, by: 8).map { UInt8(truncatingIfNeeded: number >> $0) } }
         func text(_ text: String) -> [UInt8] { bytes(UInt32(text.utf8.count)) + Array(text.utf8) }
         func numbers(_ numbers: Double...) -> [UInt8] { numbers.flatMap { bytes($0.bitPattern) } }
