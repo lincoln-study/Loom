@@ -54,8 +54,6 @@ final class PortableThemeTests: XCTestCase {
         let theme = LoomTheme.light.applyingDocumentTokens(["tokens": .record(["accent": .string("#102030")])])
         assertColor(theme.colorOrNil(.token("accent")), hex(0x102030))
         XCTAssertNotEqual(theme.identity, LoomTheme.light.identity)
-        XCTAssertFalse(theme.samePalette(.light))
-        XCTAssertTrue(LoomTheme.light.samePalette(.light))
     }
 
     func testStyleOverridesSizesAndKeepsWeights() {

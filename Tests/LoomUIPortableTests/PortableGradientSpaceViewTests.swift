@@ -28,13 +28,10 @@ final class PortableGradientSpaceViewTests: XCTestCase {
         let view = try view()
         view.setGradientSpace("card", offset: 0) { LoomColor(red: $0, green: 0, blue: 0, alpha: 1) }
         frames = 0
-        view.setGradientSpaceOffset("card", 0)
-        view.setGradientSpaceOffset("other", 3)
         view.removeGradientSpace("other")
         XCTAssertEqual(frames, 0)
-        view.setGradientSpaceOffset("card", 1)
         view.removeGradientSpace("card")
-        XCTAssertEqual(frames, 2)
+        XCTAssertEqual(frames, 1)
     }
 
     func testTheSurfaceGetsTheSpacesOfItsView() throws {

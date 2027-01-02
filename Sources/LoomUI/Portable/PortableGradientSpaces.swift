@@ -18,13 +18,6 @@ public final class LoomSurfaceGradientSpaces: LoomGradientSpaceStore {
         spaces[name] = (offset, color, version)
     }
 
-    func move(_ name: String, offset: CGFloat) -> Bool {
-        guard let space = spaces[name], space.offset != offset else { return false }
-        version &+= 1
-        spaces[name]?.offset = offset
-        return true
-    }
-
     func remove(_ name: String) -> Bool { spaces.removeValue(forKey: name) != nil }
 }
 

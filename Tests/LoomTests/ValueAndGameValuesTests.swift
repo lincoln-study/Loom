@@ -32,11 +32,6 @@ final class ValueAndGameValuesTests: XCTestCase {
         XCTAssertEqual(Value.string("inf").asDouble, .infinity)
     }
 
-    func testClampedFloatHandlesNonfiniteAndMissingValues() {
-        let values: [Value?] = [.double(2e8), .double(-2e8), .double(.nan), .double(.infinity), nil, .string("4.5")]
-        XCTAssertEqual(values.map { $0?.clampedFloat(in: -1e7...1e7) ?? 7 }, [1e7, -1e7, 7, 7, 7, 4.5])
-    }
-
     func testValueAndArrayFiniteNumericHelpers() {
         let args: [Value] = [
             .int(10),
@@ -52,12 +47,8 @@ final class ValueAndGameValuesTests: XCTestCase {
 
         XCTAssertEqual(args.finiteDouble(at: 0), 10.0)
         XCTAssertEqual(args[1].asFiniteFloat, 2.5)
-        XCTAssertEqual(args[2].clampedFloat(in: -1e6...1e6), -1e6)
-        XCTAssertEqual(args[0].clampedFloat(in: 1...8), 8)
-        XCTAssertEqual(args[3].clampedFloat(in: 2...5), 2)
         XCTAssertNil(args.finiteDouble(at: 4))
         XCTAssertNil(args[5].asFiniteFloat)
-        XCTAssertNil(args[6].clampedFloat(in: -1e6...1e6))
         XCTAssertNil(args[7].asFiniteFloat)
         XCTAssertNil(args[8].asFiniteFloat)
         XCTAssertNil(args.finiteDouble(at: -1))
@@ -73,7 +64,5 @@ final class ValueAndGameValuesTests: XCTestCase {
             XCTAssertNotNil(value.asFiniteDouble)
             XCTAssertNil(value.asFiniteFloat)
         }
-        XCTAssertEqual(args[2].clampedFloat(in: -1e6...1e6), 1e6)
-        XCTAssertEqual(args[3].clampedFloat(in: -1e6...1e6), -1e6)
     }
 }

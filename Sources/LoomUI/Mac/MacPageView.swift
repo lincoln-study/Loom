@@ -33,9 +33,10 @@ package final class LoomMacPageView: LoomPageHostView, LoomRuntimeDelegate, Loom
     package var hostAccessibilityChildren: ((() -> [Any]?) -> [Any]?)?
     package var textFieldInset: CGFloat = 8 { didSet { if textFieldInset != oldValue { needsLayout = true } } }
     package var structuralAnimation = 0.0 { didSet { if opened { session.setStructuralAnimation(structuralAnimation) } } }
+    package var fadesOffscreenListMoves = false { didSet { if fadesOffscreenListMoves != oldValue { configureRowMoves() } } }
     package var rigidListRows = false { didSet { if rigidListRows != oldValue { configureRowMoves() } } }
     package var listMoveBackdrop: String? { didSet { if listMoveBackdrop != oldValue { configureRowMoves() } } }
-    private func configureRowMoves() { _ = session.request([.string("rowMoves"), .int(rigidListRows ? 4 : 0), listMoveBackdrop.map { .string($0) } ?? .null]) }
+    private func configureRowMoves() { _ = session.request([.string("rowMoves"), .int((rigidListRows ? 4 : 0) | (fadesOffscreenListMoves ? 1 : 0)), listMoveBackdrop.map { .string($0) } ?? .null]) }
     private var opened = false, presenting = false, placing = false, asked = false
     package override var needsLayout: Bool {
         get { super.needsLayout }
@@ -1140,7 +1141,7 @@ package final class LoomMacPageView: LoomPageHostView, LoomRuntimeDelegate, Loom
             if !opened, window != nil {
                 opened = true
                 session.setStructuralAnimation(structuralAnimation)
-                if rigidListRows || listMoveBackdrop != nil { configureRowMoves() }
+                if rigidListRows || fadesOffscreenListMoves || listMoveBackdrop != nil { configureRowMoves() }
             }
             loadPassedPictures()
             finishPresentedShaders()

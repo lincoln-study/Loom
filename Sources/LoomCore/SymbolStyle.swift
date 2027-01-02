@@ -7,8 +7,10 @@ public struct LoomSymbolStyle: Hashable {
 
     public init?(_ value: Value) {
         guard case let .record(r) = value else { return nil }
-        let size = r["size"]?.asDouble ?? 0
-        self.size = size.isFinite ? CGFloat(max(0, min(size, 1024))) : 0
+        var packet = LoomPicturePacket(7, 0)
+        packet.f64(r["size"]?.asDouble ?? 0)
+        var reader = packet.call()
+        size = CGFloat(reader?.double() ?? 0)
         weight = r["weight"]?.asString.flatMap { $0.isEmpty ? nil : $0 }
         fallback = r["fallback"]?.asString.flatMap { $0.isEmpty ? nil : $0 }
     }
@@ -26,20 +28,30 @@ public struct LoomSymbolStyle: Hashable {
     public static func isAvailable(_ name: String) -> Bool { LoomSymbolAvailability.isAvailable(name) }
 
     public static func rasterSize(natural: CGSize, mode: String, hasSliceOrNine: Bool, scale: CGFloat) -> CGSize? {
-        guard !mode.isEmpty, !hasSliceOrNine, scale > 0 else { return nil }
-        return CGSize(width: ceil(natural.width * scale) / scale, height: ceil(natural.height * scale) / scale)
+        var packet = LoomPicturePacket(7, 1)
+        packet.size(natural)
+        packet.text(mode)
+        packet.bool(hasSliceOrNine)
+        packet.f64(scale)
+        guard var reader = packet.call(), let w = reader.double(), let h = reader.double() else { return nil }
+        return CGSize(width: w, height: h)
     }
 
     public func natural(_ art: CGSize) -> CGSize? {
-        let side = max(art.width, art.height)
-        guard size > 0, side > 0, side.isFinite else { return nil }
-        return CGSize(width: art.width * size / side, height: art.height * size / side)
+        var packet = LoomPicturePacket(7, 2)
+        packet.f64(size)
+        packet.size(art)
+        guard var reader = packet.call(), let w = reader.double(), let h = reader.double() else { return nil }
+        return CGSize(width: w, height: h)
     }
 
     public static func drawRect(natural: CGSize, in size: CGSize, shrinkOnly: Bool) -> CGRect {
-        let fit = min(size.width / max(natural.width, 1), size.height / max(natural.height, 1))
-        let f = shrinkOnly ? min(fit, 1) : fit
-        let w = natural.width * f, h = natural.height * f
-        return CGRect(x: (size.width - w) / 2, y: (size.height - h) / 2, width: w, height: h)
+        var packet = LoomPicturePacket(7, 3)
+        packet.size(natural)
+        packet.size(size)
+        packet.bool(shrinkOnly)
+        guard var reader = packet.call(),
+              let x = reader.double(), let y = reader.double(), let w = reader.double(), let h = reader.double() else { return .zero }
+        return CGRect(x: x, y: y, width: w, height: h)
     }
 }

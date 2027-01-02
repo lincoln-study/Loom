@@ -78,10 +78,6 @@ public final class LoomCoreTextBackend {
     private let layoutLimit: Int
     private let costLimit: Int
     private let widthLimit: Int
-    private var shapes = 0
-
-    public var shapedCount: Int { lock.withLock { shapes } }
-    public var cachedLayouts: Int { lock.withLock { layouts.count + previousLayouts.count } }
 
     public init(layoutLimit: Int = 1024, costLimit: Int = 4 * 1024 * 1024, widthLimit: Int = 2048) {
         self.layoutLimit = layoutLimit
@@ -122,7 +118,6 @@ public final class LoomCoreTextBackend {
         }) { return cached }
         guard let made = make(key, theme: theme) else { return nil }
         return lock.withLock {
-            shapes += 1
             if let cached = layouts[key] ?? previousLayouts[key] { return cached }
             store(made, for: key)
             return made
@@ -474,8 +469,6 @@ public final class LoomCoreTextBackend {
             }
             return LabelLayout(label, lineLimit: lineLimit, truncation: truncation, width: width, alignment: alignment)
         }
-
-        public var numberOfLines: Int { lines.count }
     }
 }
 

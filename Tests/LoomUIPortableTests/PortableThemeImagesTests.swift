@@ -37,7 +37,10 @@ final class PortableThemeImagesTests: XCTestCase {
         resume.signal()
         XCTAssertNil(images.image("second"))
         XCTAssertEqual(calls, ["first", "second"])
-        XCTAssertEqual(images.landedCount, 1)
+        XCTAssertNil(images.image("second"))
+        XCTAssertEqual(calls, ["first", "second"])
+        XCTAssertNil(images.image("first"))
+        XCTAssertEqual(calls, ["first", "second", "first"])
     }
 
     #if !canImport(CoreGraphics)

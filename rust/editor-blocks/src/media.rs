@@ -255,7 +255,8 @@ impl Editor {
     /// An emoji or a formula at the caret. `replacing` is the place of a formula that the new one takes;
     /// without a number it is deleted.
     pub(crate) fn insert_atom(&mut self, number: Option<u32>, replacing: Option<usize>) {
-        let in_code = self.document.text(self.head).is_some_and(|(region, _)| self.is_code(&region));
+        let target = replacing.unwrap_or(self.head);
+        let in_code = self.document.text(target).is_some_and(|(region, _)| self.is_code(&region));
         if self.document.blocks.is_empty() || in_code {
             return;
         }

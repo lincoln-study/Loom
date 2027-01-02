@@ -845,7 +845,7 @@ impl ExitGroups {
 
     pub fn playback(&self, sample: &Sample, entered: Option<Pose>, before: Affine, after: Affine) -> Option<(Pose, Affine, crate::display::Loop)> {
         self.cleanup?;
-        let (moving, interval) = self.active.iter().find(|e| e.exit.id() == sample.id)?.playback()?;
+        let (moving, [start, end]) = self.active.iter().find(|e| e.exit.id() == sample.id)?.playback()?;
         let original = moving.pose(sample.time);
         let at = |time| {
             let mut current = *sample;
@@ -856,11 +856,11 @@ impl ExitGroups {
             (pose, before.then(turn).then(after))
         };
         let mut tracks = crate::display::finite::Tracks::default();
-        tracks.pose(interval, sample.frame.width.hypot(sample.frame.height), |time| {
+        tracks.pose([start, end, end - start], sample.frame.width.hypot(sample.frame.height), |time| {
             let (pose, turn) = at(time);
             [pose.opacity.min(1.), turn.a.hypot(turn.b), turn.tx, turn.ty]
         });
-        let (pose, turn) = at(interval[1]);
+        let (pose, turn) = at(end);
         Some((pose, turn, tracks.play(crate::display::LoopPart::Turn)))
     }
 

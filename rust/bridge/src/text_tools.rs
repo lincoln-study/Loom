@@ -216,7 +216,7 @@ impl EditorPositions {
             self.pose.head = follow(self.pose.head as isize) as usize;
         }
         if self.caret >= 0 { self.caret = follow(self.caret) }
-        if original < 0 { return self }
+        if original < 0 || self.marked.location == NOT_FOUND { return self }
 
         if self.marked.length > 0 && self.marked.location < old_end && edit.location < self.marked.end() {
             self.marked = Span::new(NOT_FOUND, 0);

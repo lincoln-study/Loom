@@ -17,7 +17,6 @@ extension LoomView: LoomSecretFieldHost, LoomPageView {}
 
 public extension LoomPlatformView {
     static var isReplacingAppearance: Bool { LoomAppearance.isChanging }
-    static func replaceAppearance(_ changes: () -> Void) { LoomAppearance.change(changes) }
 
     static var busyLoadingText = "Loading"
     static var busyDoneText = "Done"
@@ -192,10 +191,6 @@ public extension LoomView {
     func setGradientSpace(_ name: String, offset: CGFloat, color: @escaping (CGFloat) -> LoomColor) {
         gradientSpaceStore.set(name, offset: offset, color: color)
         gradientSpaceDidChange(name)
-    }
-
-    func setGradientSpaceOffset(_ name: String, _ offset: CGFloat) {
-        if gradientSpaceStore.move(name, offset: offset) { gradientSpaceDidChange(name) }
     }
 
     func removeGradientSpace(_ name: String) {

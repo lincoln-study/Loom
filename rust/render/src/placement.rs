@@ -83,6 +83,83 @@ impl Placement {
         matches!(self, Self::Fill | Self::Center)
     }
 
+    pub fn rect(self, source: Size, frame: Frame) -> Frame {
+        if source.width <= 0. || source.height <= 0. || self == Self::Stretch {
+            return frame;
+        }
+        let picture = if self == Self::Center {
+            source
+        } else {
+            let x = frame.width / source.width;
+            let y = frame.height / source.height;
+            let scale = if self == Self::Fit { x.min(y) } else { x.max(y) };
+            Size { width: source.width * scale, height: source.height * scale }
+        };
+        Frame {
+            x: frame.x + frame.width / 2. - picture.width / 2.,
+            y: frame.y + frame.height / 2. - picture.height / 2.,
+            width: picture.width,
+            height: picture.height,
+        }
+    }
+
+    pub fn slice_parts(
+        self,
+        source: Size,
+        frame: Frame,
+        mut snap: impl FnMut(f64, f64) -> (f64, f64),
+    ) -> Vec<(Frame, Frame)> {
+        if source.width <= 0. || source.height <= 0. {
+            return vec![(frame, self.rect(source, frame))];
+        }
+        let Self::Slice([top, left, bottom, right]) = self else {
+            return vec![(frame, self.rect(source, frame))];
+        };
+        let (w, h) = (source.width, source.height);
+        let left = left.min(w);
+        let right = right.min(w - left);
+        let top = top.min(h);
+        let bottom = bottom.min(h - top);
+        let sx = [0., left, w - right, w];
+        let sy = [0., top, h - bottom, h];
+        let (x, y, far_x, far_y) = (frame.x, frame.y, frame.x + frame.width, frame.y + frame.height);
+        let near = snap(x + left, y + top);
+        let far = snap(far_x - right, far_y - bottom);
+        let dx = [
+            x,
+            if left > 0. { x.max(near.0) } else { x },
+            if right > 0. { far_x.min(far.0) } else { far_x },
+            far_x,
+        ];
+        let dy = [
+            y,
+            if top > 0. { y.max(near.1) } else { y },
+            if bottom > 0. { far_y.min(far.1) } else { far_y },
+            far_y,
+        ];
+        let mut parts = Vec::with_capacity(9);
+        for row in 0..3 {
+            for col in 0..3 {
+                let (sw, sh) = (sx[col + 1] - sx[col], sy[row + 1] - sy[row]);
+                let (dw, dh) = (dx[col + 1] - dx[col], dy[row + 1] - dy[row]);
+                if sw <= 0. || sh <= 0. || dw <= 0. || dh <= 0. {
+                    continue;
+                }
+                let (kx, ky) = (dw / sw, dh / sh);
+                parts.push((
+                    Frame { x: dx[col], y: dy[row], width: dw, height: dh },
+                    Frame {
+                        x: dx[col] - sx[col] * kx,
+                        y: dy[row] - sy[row] * ky,
+                        width: w * kx,
+                        height: h * ky,
+                    },
+                ));
+            }
+        }
+        parts
+    }
+
     pub fn parts(
         self,
         source: Size,
@@ -530,4 +607,253 @@ mod tests {
         assert_eq!(drawing.pictures.len(), 9);
         assert!(drawing.pictures.iter().all(|p| p.handle == 2));
     }
+
+    #[test]
+    fn every_name_of_an_image_mode() {
+        let viewport = |x, y, width, height| Some(Placement::Viewport(Frame { x, y, width, height }));
+        let slice = |t, l, b, r| Some(Placement::Slice([t, l, b, r]));
+        for (name, expected) in [
+            ("fit", Some(Placement::Fit)), ("aspect", Some(Placement::Fit)),
+            ("fill", Some(Placement::Fill)), ("aspectFill", Some(Placement::Fill)),
+            ("stretch", Some(Placement::Stretch)), ("resize", Some(Placement::Stretch)),
+            ("center", Some(Placement::Center)),
+            ("", None), ("original", None), ("aspectFit", None), ("Fill", None),
+            ("slice", slice(0., 0., 0., 0.)), ("slice 3", slice(3., 3., 3., 3.)),
+            ("slice 3 5", slice(3., 5., 3., 5.)), ("slice 3 5 7", slice(0., 0., 0., 0.)),
+            ("slice 3 5 3 15", slice(3., 5., 3., 15.)), ("slice 1 2 3 4 5", slice(0., 0., 0., 0.)),
+            ("nine 0,4, 0.5,17", slice(0., 4., 0.5, 17.)), ("nine -4", slice(0., 0., 0., 0.)),
+            ("slice -2 3", slice(0., 3., 0., 3.)), ("nine 2 -3 2 4", slice(2., 0., 2., 4.)),
+            ("viewport 0 -30 600 860", viewport(0., -30., 600., 860.)),
+            ("viewport 0.5,-30.25, 600.0, 860", viewport(0.5, -30.25, 600., 860.)),
+            ("viewport", None), ("viewport 0 -30 600", None), ("viewport 0 -30 0 860", None),
+            ("viewport 0 -30 600 -1", None), ("viewport a b c d", None), ("viewport 0 0 inf 1", None),
+        ] {
+            assert_eq!(Placement::parse(name), expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_picture_lies_in_its_frame_and_handles_small_orientations() {
+        let frame = Frame { x: 10., y: 20., width: 40., height: 40. };
+        let size = Size { width: 80., height: 40. };
+        let covering = Frame { x: -10., y: 20., width: 80., height: 40. };
+        for (placement, rect, clips) in [
+            (Placement::Fit, Frame { x: 10., y: 30., width: 40., height: 20. }, false),
+            (Placement::Fill, covering, true),
+            (Placement::Stretch, frame, false),
+            (Placement::Center, covering, true),
+            (Placement::Slice([0.; 4]), covering, false),
+            (Placement::Viewport(frame), covering, false),
+        ] {
+            assert_eq!(placement.rect(size, frame), rect);
+            assert_eq!(placement.rect(Size { width: 80., height: 0. }, frame), frame);
+            assert_eq!(placement.clips(), clips);
+        }
+        assert_eq!(Placement::Center.rect(Size { width: 10., height: 6. }, frame), Frame { x: 25., y: 37., width: 10., height: 6. });
+        let box_frame = Frame { x: 0., y: 0., width: 40., height: 40. };
+        let wide = Size { width: 20., height: 10. };
+        let tall = Size { width: 10., height: 20. };
+        assert_eq!(Placement::Center.rect(wide, box_frame), Frame { x: 10., y: 15., width: 20., height: 10. });
+        assert_eq!(Placement::Center.rect(tall, box_frame), Frame { x: 15., y: 10., width: 10., height: 20. });
+        assert_eq!(Placement::Fit.rect(wide, box_frame), Frame { x: 0., y: 10., width: 40., height: 20. });
+        assert_eq!(Placement::Fit.rect(tall, box_frame), Frame { x: 10., y: 0., width: 20., height: 40. });
+        assert_eq!(Placement::Fill.rect(wide, box_frame), Frame { x: -20., y: 0., width: 80., height: 40. });
+        assert_eq!(Placement::Fill.rect(tall, box_frame), Frame { x: 0., y: -20., width: 40., height: 80. });
+        assert_eq!(Placement::parse("resize").unwrap().rect(wide, box_frame), box_frame);
+        for name in ["left", "right", "top", "bottom", "topLeft", "topRight", "bottomLeft", "bottomRight"] {
+            assert!(Placement::parse(name).is_none());
+        }
+    }
+
+    #[test]
+    fn a_sliced_picture_keeps_its_corners_snaps_inner_edges_and_omits_empty_parts() {
+        let frame = Frame { x: 10., y: 20., width: 70., height: 40. };
+        let size = Size { width: 40., height: 20. };
+        let parts = Placement::Slice([2., 3., 4., 5.]).slice_parts(size, frame, |x, y| (x, y));
+        let targets: Vec<_> = parts.iter().map(|p| p.0).collect();
+        assert_eq!(targets, vec![
+            Frame { x: 10., y: 20., width: 3., height: 2. }, Frame { x: 13., y: 20., width: 62., height: 2. }, Frame { x: 75., y: 20., width: 5., height: 2. },
+            Frame { x: 10., y: 22., width: 3., height: 34. }, Frame { x: 13., y: 22., width: 62., height: 34. }, Frame { x: 75., y: 22., width: 5., height: 34. },
+            Frame { x: 10., y: 56., width: 3., height: 4. }, Frame { x: 13., y: 56., width: 62., height: 4. }, Frame { x: 75., y: 56., width: 5., height: 4. },
+        ]);
+        assert_eq!(parts[0].1, Frame { x: 10., y: 20., width: 40., height: 20. });
+        assert_eq!(parts[8].1, Frame { x: 40., y: 40., width: 40., height: 20. });
+        assert!((parts[4].1.x - (13. - 3. * 62. / 32.)).abs() < 1e-9);
+        assert!((parts[4].1.height - 20. * 34. / 14.).abs() < 1e-9);
+
+        let f2 = Frame { x: 0.25, y: 0.5, width: 41., height: 23. };
+        let s2 = Size { width: 20., height: 10. };
+        for mode in [Placement::Fit, Placement::Fill, Placement::Stretch, Placement::Center] {
+            let p = mode.slice_parts(s2, f2, |_, _| panic!("unexpected snap"));
+            assert_eq!(p, vec![(f2, mode.rect(s2, f2))]);
+        }
+
+        let snap_frame = Frame { x: 0.25, y: 0.25, width: 50., height: 50. };
+        let sq = Size { width: 20., height: 20. };
+        let snap = |x: f64, y: f64| (x.round(), y.round());
+        assert_eq!(
+            Placement::Slice([3., 0., 3., 0.]).slice_parts(sq, snap_frame, snap).into_iter().map(|p| p.0).collect::<Vec<_>>(),
+            vec![
+                Frame { x: 0.25, y: 0.25, width: 50., height: 2.75 },
+                Frame { x: 0.25, y: 3., width: 50., height: 44. },
+                Frame { x: 0.25, y: 47., width: 50., height: 3.25 },
+            ]
+        );
+        assert_eq!(
+            Placement::Slice([0., 3., 0., 3.]).slice_parts(sq, snap_frame, snap).into_iter().map(|p| p.0).collect::<Vec<_>>(),
+            vec![
+                Frame { x: 0.25, y: 0.25, width: 2.75, height: 50. },
+                Frame { x: 3., y: 0.25, width: 44., height: 50. },
+                Frame { x: 47., y: 0.25, width: 3.25, height: 50. },
+            ]
+        );
+
+        let thin = Frame { x: 0.4, y: 0.4, width: 30.2, height: 30.2 };
+        let thin_parts = Placement::Slice([0.05; 4]).slice_parts(sq, thin, snap);
+        assert!(!thin_parts.is_empty());
+        for (target, _) in thin_parts {
+            assert!(target.x >= thin.x && target.y >= thin.y && target.x + target.width <= thin.x + thin.width + 1e-12 && target.y + target.height <= thin.y + thin.height + 1e-12);
+        }
+
+        let wide = Frame { x: 0., y: 0., width: 12., height: 8. };
+        let sz = Size { width: 6., height: 8. };
+        let targets_of = |insets, s, f| Placement::Slice(insets).slice_parts(s, f, |x, y| (x, y)).into_iter().map(|p| p.0).collect::<Vec<_>>();
+        assert_eq!(targets_of([0.; 4], sz, wide), vec![wide]);
+        assert_eq!(targets_of([0., 3., 0., 3.], sz, wide), vec![Frame { x: 0., y: 0., width: 3., height: 8. }, Frame { x: 9., y: 0., width: 3., height: 8. }]);
+        assert_eq!(targets_of([0., 9., 0., 9.], sz, wide), vec![Frame { x: 0., y: 0., width: 6., height: 8. }]);
+        assert_eq!(targets_of([0., 2., 0., 2.], sz, Frame { x: 0., y: 0., width: 3., height: 8. }), vec![Frame { x: 0., y: 0., width: 2., height: 8. }, Frame { x: 1., y: 0., width: 2., height: 8. }]);
+        assert_eq!(targets_of([0., 3., 0., 3.], Size { width: 0., height: 0. }, wide), vec![wide]);
+        assert_eq!(Placement::Fit.slice_parts(sz, wide, |x, y| (x, y))[0].1, Frame { x: 3., y: 0., width: 6., height: 8. });
+    }
+
+    #[test]
+    fn raster_plan_sizes_flips_and_cuts_pixels_within_limits() {
+        let rect = Frame { x: 10., y: 20., width: 30.5, height: 40. };
+        assert_eq!(raster_plan(rect, 2.), Some((61, 80)));
+        assert_eq!(raster_plan(Frame { x: 0., y: 0., width: 10.1, height: 0.4 }, 1.), Some((11, 1)));
+        assert!(raster_plan(rect, 0.).is_none());
+        assert!(raster_plan(rect, -1.).is_none());
+        assert!(raster_plan(Frame { x: 0., y: 0., width: 0., height: 10. }, 1.).is_none());
+        assert!(raster_plan(Frame { x: 2e9, y: 0., width: 10., height: 10. }, 1.).is_none());
+        assert!(raster_plan(Frame { x: 0., y: 0., width: 8193., height: 10. }, 1.).is_none());
+        assert!(raster_plan(Frame { x: 0., y: 0., width: f64::NAN, height: 10. }, 1.).is_none());
+
+        let place = |flipped, x, y| {
+            let [sx, sy, tx, ty] = raster_place(rect, 2., flipped);
+            (x * sx + tx, y * sy + ty)
+        };
+        assert_eq!(place(false, 10., 20.), (0., 0.));
+        assert_eq!(place(false, 40.5, 60.), (61., 80.));
+        assert_eq!(place(true, 10., 60.), (0., 0.));
+        assert_eq!(place(true, 10., 20.), (0., 80.));
+        assert_eq!(place(true, 40.5, 60.), (61., 0.));
+
+        let canvas = Size { width: 100., height: 50. };
+        assert_eq!(raster_cut(Frame { x: 10., y: 20., width: 30., height: 5. }, canvas, 2.), Some([20, 40, 60, 10]));
+        assert_eq!(raster_cut(Frame { x: 10.3, y: 20.7, width: 1., height: 1. }, canvas, 1.), Some([10, 20, 2, 2]));
+        assert_eq!(raster_cut(Frame { x: 0.1 + 0.2, y: 0., width: 0.7, height: 1. }, canvas, 10.), Some([3, 0, 7, 10]));
+
+        let small = Size { width: 8., height: 8. };
+        assert!(raster_cut(Frame { x: 0.25, y: 1., width: 0., height: 1. }, small, 2.).is_none());
+        assert!(raster_cut(Frame { x: 1., y: 0.25, width: 1., height: 0. }, small, 2.).is_none());
+        assert_eq!(raster_cut(Frame { x: 0.25, y: 0.25, width: 0.25, height: 0.25 }, small, 2.), Some([0, 0, 1, 1]));
+
+        assert_eq!(raster_cut(Frame { x: -20., y: 40., width: 500., height: 500. }, canvas, 1.), Some([0, 40, 100, 10]));
+        assert!(raster_cut(Frame { x: 100., y: 0., width: 10., height: 10. }, canvas, 1.).is_none());
+        assert!(raster_cut(Frame { x: 5., y: 5., width: 0., height: 10. }, canvas, 1.).is_none());
+        assert!(raster_cut(Frame { x: f64::INFINITY, y: f64::INFINITY, width: 0., height: 0. }, canvas, 1.).is_none());
+        assert!(raster_cut(Frame { x: 0., y: 0., width: 1e12, height: 1. }, canvas, 1.).is_none());
+        assert!(raster_cut(Frame { x: 0., y: 0., width: 9., height: 9. }, canvas, 0.).is_none());
+    }
+
+    #[test]
+    fn symbol_style_clamps_scales_and_fits_symbols() {
+        assert_eq!(symbol_clamp_size(5000.), 1024.);
+        assert_eq!(symbol_clamp_size(-12.), 0.);
+        assert_eq!(symbol_clamp_size(f64::NAN), 0.);
+        assert_eq!(symbol_clamp_size(16.), 16.);
+
+        assert_eq!(symbol_natural_size(12., Size { width: 24., height: 24. }), Some(Size { width: 12., height: 12. }));
+        assert_eq!(symbol_natural_size(12., Size { width: 10., height: 20. }), Some(Size { width: 6., height: 12. }));
+        assert_eq!(symbol_natural_size(12., Size { width: 6., height: 3. }), Some(Size { width: 12., height: 6. }));
+        assert!(symbol_natural_size(12., Size { width: 0., height: 0. }).is_none());
+        assert!(symbol_natural_size(12., Size { width: f64::INFINITY, height: 1. }).is_none());
+        assert!(symbol_natural_size(0., Size { width: 24., height: 24. }).is_none());
+
+        assert!(symbol_raster_size(Size { width: 10.2, height: 10.2 }, "", false, 2.).is_none());
+        assert!(symbol_raster_size(Size { width: 10.2, height: 10.2 }, "fit", true, 2.).is_none());
+        assert!(symbol_raster_size(Size { width: 10.2, height: 10.2 }, "fit", false, 0.).is_none());
+        assert_eq!(symbol_raster_size(Size { width: 10.1, height: 10.6 }, "fit", false, 2.), Some(Size { width: 10.5, height: 11. }));
+
+        assert_eq!(
+            symbol_draw_rect(Size { width: 10., height: 20. }, Size { width: 40., height: 40. }, false),
+            Frame { x: 10., y: 0., width: 20., height: 40. }
+        );
+        assert_eq!(
+            symbol_draw_rect(Size { width: 10., height: 20. }, Size { width: 40., height: 40. }, true),
+            Frame { x: 15., y: 10., width: 10., height: 20. }
+        );
+    }
+}
+
+pub fn raster_plan(rect: Frame, scale: f64) -> Option<(usize, usize)> {
+    if !crate::context::codec::is_sane_frame(rect) || !(scale > 0.) {
+        return None;
+    }
+    crate::context::codec::bitmap_dimensions(rect.width, rect.height, scale)
+}
+
+pub fn raster_place(rect: Frame, scale: f64, flipped: bool) -> [f64; 4] {
+    if flipped {
+        [scale, -scale, -rect.x * scale, (rect.height + rect.y) * scale]
+    } else {
+        [scale, scale, -rect.x * scale, -rect.y * scale]
+    }
+}
+
+pub fn raster_cut(rect: Frame, canvas: Size, scale: f64) -> Option<[usize; 4]> {
+    if !crate::context::codec::is_sane_frame(rect) || rect.width <= 0. || rect.height <= 0. || !(scale > 0.) {
+        return None;
+    }
+    let (whole_w, whole_h) = crate::context::codec::bitmap_dimensions(canvas.width, canvas.height, scale)?;
+    let edge = |value: f64, up: bool, limit: usize| -> usize {
+        let pixels = value * scale;
+        let near = pixels.round();
+        let chosen = if (pixels - near).abs() < 0.001 { near } else if up { pixels.ceil() } else { pixels.floor() };
+        (chosen as isize).clamp(0, limit as isize) as usize
+    };
+    let x = edge(rect.x, false, whole_w);
+    let y = edge(rect.y, false, whole_h);
+    let width = edge(rect.x + rect.width, true, whole_w).saturating_sub(x);
+    let height = edge(rect.y + rect.height, true, whole_h).saturating_sub(y);
+    (width > 0 && height > 0).then_some([x, y, width, height])
+}
+
+pub fn symbol_clamp_size(size: f64) -> f64 {
+    if size.is_finite() { size.clamp(0., 1024.) } else { 0. }
+}
+
+pub fn symbol_raster_size(natural: Size, mode: &str, has_slice_or_nine: bool, scale: f64) -> Option<Size> {
+    if mode.is_empty() || has_slice_or_nine || !(scale > 0.) {
+        return None;
+    }
+    Some(Size {
+        width: (natural.width * scale).ceil() / scale,
+        height: (natural.height * scale).ceil() / scale,
+    })
+}
+
+pub fn symbol_natural_size(size: f64, art: Size) -> Option<Size> {
+    let side = art.width.max(art.height);
+    if !(size > 0. && side > 0. && side.is_finite()) {
+        return None;
+    }
+    Some(Size { width: art.width * size / side, height: art.height * size / side })
+}
+
+pub fn symbol_draw_rect(natural: Size, in_size: Size, shrink_only: bool) -> Frame {
+    let fit = (in_size.width / natural.width.max(1.)).min(in_size.height / natural.height.max(1.));
+    let f = if shrink_only { fit.min(1.) } else { fit };
+    let (w, h) = (natural.width * f, natural.height * f);
+    Frame { x: (in_size.width - w) / 2., y: (in_size.height - h) / 2., width: w, height: h }
 }

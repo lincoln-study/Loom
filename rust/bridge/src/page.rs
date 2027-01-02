@@ -46,6 +46,8 @@ mod sticky_neighbour;
 #[cfg(test)]
 mod list_change_tests;
 #[cfg(test)]
+mod list_ops_tests;
+#[cfg(test)]
 mod native_scroll_tests;
 pub(crate) mod host;
 mod input;
@@ -3366,6 +3368,56 @@ fn voiceover_measures_the_hosted_service_link_with_its_drawn_lines() {
 }
 
 #[test]
+fn voiceover_gets_the_tab_group_and_the_zero_based_action_for_each_segment() {
+    use Input::{Bool, Int, List, Null, Text};
+    use loom_runtime::access::Role;
+    let stage = stage::Stage::ready(r#"
+        state selected = 1
+        HStack {
+            Segments(titles: ["One", "Two"], selected: selected).onChange { selected = newValue }
+        }.accessibility("Filter", role: "tabGroup")
+    "#);
+    let tree = query(stage.id, &[
+        Text("accessTree"), Bool(false), Int(0), Int(0), Int(300), Int(200), Int(0), Null,
+        Null, Null, Null, List(&[]), List(&[]), Bool(true),
+    ]).unwrap();
+    let mut reply = stage::Reply(&tree);
+    assert_eq!(reply.count(), 2);
+    reply.0 = &reply.0[12..];
+    for role in [Role::TabGroup, Role::RadioGroup] {
+        assert_eq!(reply.count(), 0);
+        reply.0 = &reply.0[16..];
+        assert_eq!(reply.byte(), role as u8);
+        reply.0 = &reply.0[2..];
+        let flags = reply.byte();
+        if flags & 8 != 0 { reply.numbers::<4>(); }
+        if flags & 16 != 0 { reply.numbers::<4>(); }
+        reply.text();
+        reply.text();
+        match reply.byte() {
+            1 => { reply.text(); }
+            2 => { reply.number(); }
+            _ => {}
+        }
+        reply.0 = &reply.0[2..];
+        for _ in 0..reply.count() {
+            reply.byte();
+            reply.text();
+        }
+        assert_eq!(reply.count(), if role == Role::TabGroup { 0 } else { 2 });
+    }
+    for (index, title) in ["One", "Two"].iter().enumerate() {
+        assert_eq!(reply.count(), index);
+        assert_eq!(reply.byte(), Role::RadioButton as u8);
+        assert_eq!(reply.text(), *title);
+        assert_eq!(reply.byte() & 7, if index == 1 { 7 } else { 5 });
+        reply.numbers::<4>();
+    }
+    assert_eq!(reply.count(), 0);
+    assert!(reply.0.is_empty());
+}
+
+#[test]
 fn voiceover_finds_both_lines_of_a_wrapped_link() {
     use Input::{Bool, Double, Int, List, Null, Text};
     extern "C" fn measure<const RTL: bool>(_: u64, kind: u32, request: u64, _: usize) {
@@ -3476,7 +3528,20 @@ fn recited_tree_live(live:&mut LivePage,sensitive:bool,surface:SpokenSurface,x:f
             use loom_runtime::access::Role;
             let index=node.instance as usize;
             let instance=instances.get(index)?;
-            out.u32(instance.node.0)?;
+            let tabs = (instance.kind == loom_runtime::layout::tree::Kind::Segments as u8)
+                .then(|| loom_runtime::access::segments(snapshot.session, snapshot.layout, snapshot.display.drawing(), node))
+                .transpose().ok()?;
+            let owner = if !direct {
+                instance.node.0
+            } else if tabs.as_ref().is_some_and(|tabs| !tabs.items.is_empty())
+                && let Some(parent) = node.parent
+                && nodes.get(parent as usize)?.role == Role::TabGroup
+            {
+                parent
+            } else {
+                u32::try_from(row).ok()?
+            };
+            out.u32(owner)?;
             out.put(&instance.identity.0.to_le_bytes())?;
             out.u32(node.instance)?;
             out.u32(node.parent.unwrap_or(u32::MAX))?;
@@ -3490,7 +3555,7 @@ fn recited_tree_live(live:&mut LivePage,sensitive:bool,surface:SpokenSurface,x:f
             out.byte(u8::from(node.enabled))?;
             let digits = direct && node.role == Role::Group && instance.kind == loom_runtime::layout::tree::Kind::CodeField as u8;
             out.byte(u8::from(node.focused))?;
-            let lists_tabs = instance.kind == loom_runtime::layout::tree::Kind::Segments as u8;
+            let lists_tabs = tabs.is_some();
             let is_link = node.link.is_some() || match live.hosted_texts.get(&node.instance) {
                 Some(ShownText { acts: true, text, links, .. }) => loom_runtime::access::is_shown_link(snapshot.session, node.instance, text, links).ok()?,
                 _ => false,
@@ -3498,8 +3563,7 @@ fn recited_tree_live(live:&mut LivePage,sensitive:bool,surface:SpokenSurface,x:f
             let (placed, shown) = boxes[row];
             let clip = placed.and_then(|(_, clip)| clip);
             let is_secret = loom_runtime::access::is_secret(snapshot.session, node.instance).unwrap_or(true);
-            let joins = direct && lists_tabs && node.parent.and_then(|p| nodes.get(p as usize)).is_some_and(|p| p.role == Role::TabGroup);
-            out.byte(u8::from(is_link) | u8::from(lists_tabs || digits) << 1 | u8::from(shown.is_some()) << 2 | u8::from(placed.is_some()) << 3 | u8::from(clip.is_some()) << 4 | u8::from(is_secret) << 5 | u8::from(instance.kind == loom_runtime::layout::tree::Kind::SearchField as u8) << 6 | u8::from(joins) << 7)?;
+            out.byte(u8::from(is_link) | u8::from(lists_tabs) << 1 | u8::from(shown.is_some()) << 2 | u8::from(placed.is_some()) << 3 | u8::from(clip.is_some()) << 4 | u8::from(is_secret) << 5 | u8::from(instance.kind == loom_runtime::layout::tree::Kind::SearchField as u8) << 6)?;
             if let Some((frame, _)) = placed {
                 out.floats(&[frame.x, frame.y, frame.width, frame.height])?;
                 if let Some(clip) = clip {
@@ -3546,12 +3610,13 @@ fn recited_tree_live(live:&mut LivePage,sensitive:bool,surface:SpokenSurface,x:f
                         f.x += base.x;
                         f.y += base.y;
                     }
+                    out.count(i + 1)?;
+                    out.byte(Role::TextField as u8)?;
                     out.string(&cell.label)?;
-                    out.byte(16 | u8::from(cell.is_focused) << 5 | u8::from(cells.allowed.has(loom_runtime::access::Allowed::FOCUS)) << 6)?;
+                    out.byte(u8::from(cells.allowed.has(loom_runtime::access::Allowed::FOCUS)) | u8::from(cell.is_focused) << 4)?;
                     out.floats(&[f.x, f.y, f.width, f.height])?;
                 }
-            } else if lists_tabs {
-                let tabs = loom_runtime::access::segments(snapshot.session, snapshot.layout, snapshot.display.drawing(), node).ok()?;
+            } else if let Some(tabs) = tabs {
                 out.count(tabs.items.len())?;
                 let picked = local.filter(|_| hit as usize == row).and_then(|(x, y)| tabs.items.iter().position(|tab| {
                     tab.frame.is_some_and(|r| x >= r.x && y >= r.y && x < r.x + r.width && y < r.y + r.height)
@@ -3559,11 +3624,15 @@ fn recited_tree_live(live:&mut LivePage,sensitive:bool,surface:SpokenSurface,x:f
                 use loom_runtime::access::Allowed;
                 if let Some(index) = picked { hit_part = u32::try_from(index + 1).ok()?; }
                 for (i, tab) in tabs.items.iter().enumerate() {
+                    let press = tabs.allowed.has(Allowed::PRESS);
+                    let menu = tabs.allowed.has(Allowed::MENU) && (!direct || press);
+                    if direct {
+                        out.count(i)?;
+                        out.byte(Role::RadioButton as u8)?;
+                    }
                     out.string(&tab.title)?;
-                    out.byte(u8::from(picked == Some(i))
-                        | u8::from(tab.is_selected) << 1
-                        | u8::from(tabs.allowed.has(Allowed::PRESS)) << 2
-                        | u8::from(tabs.allowed.has(Allowed::MENU) && (!direct || tabs.allowed.has(Allowed::PRESS))) << 3)?;
+                    out.byte(u8::from(if direct { press } else { picked == Some(i) })
+                        | u8::from(tab.is_selected) << 1 | u8::from(press) << 2 | u8::from(menu) << 3)?;
                     let mut f = tab.frame.unwrap_or_default();
                     if direct && let Some((base, _)) = placed {
                         if f.width > 0. && f.height > 0. {
@@ -3598,8 +3667,13 @@ fn recited_tree_live(live:&mut LivePage,sensitive:bool,surface:SpokenSurface,x:f
                 {
                     hit_part = u32::try_from(index + 1).ok()?;
                 }
-                for (title, target, range) in links {
+                for (i, (title, target, range)) in links.into_iter().enumerate() {
+                    if direct {
+                        out.count(i + 1)?;
+                        out.byte(Role::Link as u8)?;
+                    }
                     out.string(&title)?;
+                    if direct { out.byte(u8::from(node.enabled) | 4)?; }
                     out.string(&target)?;
                     out.count(range.start)?;
                     out.count(range.len())?;
@@ -4653,7 +4727,7 @@ HStack {{
         let handle = find::<PageHandle>(id).unwrap();
         let rows = handle.try_lock().unwrap().as_mut().unwrap().page.spoken_nodes(&Spoken(false, None, None, None, false)).unwrap();
         let rows: Vec<_> = rows.iter().map(|n| (n.role, n.label.as_str())).collect();
-        assert_eq!(rows, [(Role::Group, ""), (Role::Group, ""), (Role::Group, "Opening Time")]);
+        assert_eq!(rows, [(Role::Group, ""), (Role::Group, "Time"), (Role::Group, "Opening Time")]);
         assert!(crate::free(id));
     }
 

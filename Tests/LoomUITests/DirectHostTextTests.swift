@@ -317,7 +317,7 @@ final class DirectHostTextTests: LoomUITestCase {
         let view = try view(id, text: "Fallback", modifiers: ".color(paintColor)", hostTextRegistry: registry)
         let element = try XCTUnwrap(view.element(id: "t"))
         func cachedBox() -> TextBox? {
-            let key = TextSystem.key(text: "Fallback", like: element)
+            let key = view.text.key(element.storedStyle, font: element.effectiveFont, foreground: element.effectiveForeground)
             return view.text.cached(key, width: 300)
         }
         let fresh = try drawnBox(view)
@@ -610,7 +610,8 @@ final class DirectHostTextTests: LoomUITestCase {
         let ordinarySpan = try view(nil, text: text, pool: pool)
         let fallback = try drawnBox(hostedSpan)
         let ordinary = try drawnBox(ordinarySpan)
-        let key = TextSystem.key(text: text, like: try XCTUnwrap(hostedSpan.element(id: "t")))
+        let element = try XCTUnwrap(hostedSpan.element(id: "t"))
+        let key = hostedSpan.text.key(element.storedStyle, font: element.effectiveFont, foreground: element.effectiveForeground)
 
         XCTAssertEqual(fallback.key.spans, ordinary.key.spans)
         XCTAssertEqual(fallback.size, ordinary.size)
@@ -865,7 +866,7 @@ final class DirectHostTextTests: LoomUITestCase {
         XCTAssertEqual(plain.accessibilityLabel(), "Span fallback")
     }
 
-    private func asked(_ view: LoomMacPageView, sensitive: Bool = false) throws -> (requests: [String], rows: [(UInt64, Int, LoomAccessibilityInfo, LoomSpokenItem, [LoomSpokenSegment], [LoomAccessibilityElement.Link])]) {
+    private func asked(_ view: LoomMacPageView, sensitive: Bool = false) throws -> (requests: [String], rows: [(info: LoomAccessibilityInfo, links: [LoomAccessibilityElement.Link])]) {
         var requests: [String] = []
         LoomAccessibilityRole.crossing = { call, text in if "\(call)" == "loom_page_observe", text.contains("accessTree") { requests.append(text) } }
         defer { LoomAccessibilityRole.crossing = nil }
@@ -874,8 +875,21 @@ final class DirectHostTextTests: LoomUITestCase {
                                                   .double(0), .null, .null, .null, .null, .list([]), .list([]), .bool(true)]))
         let count = try XCTUnwrap(reader.count())
         _ = try XCTUnwrap(reader.count())
-        let revision = try XCTUnwrap(reader.integer(8)), recital = LoomRecital()
-        let rows = try (0..<count).map { _ in try XCTUnwrap(LoomSpokenItem.read(&reader, handle.id, revision, sensitive, recital)) }
+        let revision = try XCTUnwrap(reader.integer(8))
+        let rows = try (0..<count).map { row in
+            let (owner, _, info, _, parts) = try XCTUnwrap(LoomSpokenItem.read(&reader, handle.id, revision, sensitive))
+            XCTAssertEqual(owner, row)
+            let links = try (0..<parts).map { index in
+                XCTAssertEqual(reader.count(), index + 1)
+                XCTAssertEqual(reader.byte(), LoomAccessibilityRole.link.rawValue)
+                let title = try XCTUnwrap(reader.text())
+                XCTAssertEqual(reader.byte(), info.enabled ? 5 : 4)
+                return try XCTUnwrap(LoomSpokenItem.link(&reader, title))
+            }
+            return (info, links)
+        }
+        XCTAssertEqual(reader.count(), 0)
+        XCTAssertTrue(reader.isAtEnd)
         XCTAssertEqual(requests.count, 1)
         return (requests, rows)
     }
@@ -916,15 +930,15 @@ final class DirectHostTextTests: LoomUITestCase {
         let answer = try asked(view)
         XCTAssertFalse(answer.requests.contains { $0.contains("Read the hosted text") })
         XCTAssertFalse(answer.requests.contains { $0.contains("Zeta") })
-        let heard = answer.rows.flatMap { row in ["\(row.2.label) \(String(describing: row.2.value)) \(row.2.help ?? "")"] + row.5.map { "\($0.text) \($0.target)" } }
+        let heard = answer.rows.flatMap { row in ["\(row.info.label) \(String(describing: row.info.value)) \(row.info.help ?? "")"] + row.links.map { "\($0.text) \($0.target)" } }
         XCTAssertFalse(heard.isEmpty)
         XCTAssertFalse(heard.contains { $0.contains("Zeta") })
 
         let aloud = try asked(view, sensitive: true)
         XCTAssertFalse(aloud.requests.contains { $0.contains("Zeta hidden words") })
-        let labelled = try XCTUnwrap(aloud.rows.first { $0.2.label == "Code" })
-        XCTAssertEqual(labelled.2.role, .staticText)
-        XCTAssertEqual(labelled.5.map(\.text), ["Zeta"])
+        let labelled = try XCTUnwrap(aloud.rows.first { $0.info.label == "Code" })
+        XCTAssertEqual(labelled.info.role, .staticText)
+        XCTAssertEqual(labelled.links.map(\.text), ["Zeta"])
     }
 
     func testNoSecretEntersTheDirectTreeRequest() throws {
@@ -951,7 +965,7 @@ final class DirectHostTextTests: LoomUITestCase {
                 XCTAssertNotNil(view.session.handle)
                 let answer = try asked(view, sensitive: true)
                 XCTAssertFalse(answer.requests.contains { $0.contains("Read the hosted text") })
-                XCTAssertTrue(answer.rows.contains { $0.2.label == "Read the hosted text" })
+                XCTAssertTrue(answer.rows.contains { $0.info.label == "Read the hosted text" })
                 XCTAssertFalse(answer.requests.contains { $0.contains(secret) })
             }
         }
@@ -981,7 +995,7 @@ final class DirectHostTextTests: LoomUITestCase {
         func check(_ ids: [String], sensitive: Bool = false) throws {
             for _ in 0..<2 {
                 let answer = try asked(view, sensitive: sensitive)
-                let labels = answer.rows.map { $0.2.label }
+                let labels = answer.rows.map { $0.info.label }
                 for (id, word) in words {
                     XCTAssertEqual(labels.contains(word), ids.contains(id), id)
                     XCTAssertFalse(answer.requests.contains { $0.contains(word) })
@@ -1303,22 +1317,19 @@ final class DirectHostTextTests: LoomUITestCase {
         let registry = LoomHostText(limit: 2, keepsTextForRegistration: true)
         let id = "chat/a"
         let first = try layout("First layout")
-        let generation = registry.register(id, first)
+        registry.register(id, first)
         let view = try view(id, text: "Fallback", hostTextRegistry: registry)
         let element = try XCTUnwrap(view.element(id: "t"))
         let original = view.text.box(element, maxWidth: 300)
         XCTAssertTrue(original.lines.first === first.lines.first)
         registry.register("chat/b", first)
-        XCTAssertFalse(registry.isNewestRegistration(generation))
         for _ in 0..<3 {
             XCTAssertTrue(view.text.box(element, maxWidth: 300) === original)
-            XCTAssertTrue(registry.isNewestRegistration(generation))
         }
         registry.register("chat/c", first)
         XCTAssertNil(registry.layout("chat/b"))
         let replacement = try layout("Replacement")
         registry.register(id, replacement)
-        XCTAssertFalse(registry.isNewestRegistration(generation))
         let updated = view.text.box(element, maxWidth: 300)
         XCTAssertFalse(updated === original)
         XCTAssertTrue(updated.lines.first === replacement.lines.first)

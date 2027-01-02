@@ -41,7 +41,6 @@ final class FirstRenderTests: LoomUITestCase {
         view.onUpdate = { _ in updates += 1 }
         view.setScrollInsets(top: 50, bottom: 20)
         XCTAssertEqual(updates, 0, "nothing renders before the host asks for the first update")
-        XCTAssertEqual(view.metrics.createdLayers, 0)
         view.updateNow()
         XCTAssertEqual(updates, 1)
 
@@ -49,7 +48,6 @@ final class FirstRenderTests: LoomUITestCase {
         eager.setScrollInsets(top: 50, bottom: 20)
         eager.updateNow()
         XCTAssertEqual(view.metrics.liveLayers, eager.metrics.liveLayers)
-        XCTAssertLessThanOrEqual(view.metrics.createdLayers, eager.metrics.createdLayers)
 
         let scroll = try XCTUnwrap(view.firstScroll())
         let eagerScroll = try XCTUnwrap(eager.firstScroll())

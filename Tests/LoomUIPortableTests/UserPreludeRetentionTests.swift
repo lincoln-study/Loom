@@ -30,7 +30,6 @@ extension UserPreludeTests {
         XCTAssertEqual(counts, LoomUserPrelude.Counters(lookups: 6, reads: 1, verifications: 1, decodes: 1, contractChecks: 1))
         XCTAssertTrue(documents.allSatisfy { $0.identityToken === documents[0].identityToken }, "every open gets the same decoded document, so its prepared kernels stay warm")
         XCTAssertEqual(text(documents[0]), "40")
-        XCTAssertEqual(store.retainedDocuments.count, 1)
     }
 
     func testAnotherServedDocumentIsCheckedAgainWithoutDecoding() throws {
@@ -51,13 +50,11 @@ extension UserPreludeTests {
         XCTAssertEqual(text(resolver.resolve(id: "settings.main", bundled: bundled).0), "40")
         try writeComponents("let pageInset = 30")
         store.componentsChanged()
-        XCTAssertEqual(store.retainedDocuments.count, 0)
         XCTAssertTrue(store.waitUntilIdle())
         XCTAssertEqual(text(resolver.resolve(id: "settings.main", bundled: bundled).0), "30")
         try FileManager.default.removeItem(at: componentsFile)
         settle(store) { $0.componentsChanged() }
         XCTAssertEqual(resolver.resolve(id: "settings.main", bundled: bundled).0, bundled)
-        XCTAssertEqual(store.retainedDocuments.count, 0)
     }
 
     func testASourceChangeReplacesTheRetainedDocument() throws {
@@ -67,7 +64,6 @@ extension UserPreludeTests {
         sources["settings.main"] = "state on = false\nText(pageInset + 1)"
         store.refresh(ids: ["settings.main"])
         XCTAssertTrue(store.waitUntilIdle())
-        XCTAssertEqual(store.retainedDocuments.count, 0, "the new copy drops the old document")
         XCTAssertEqual(text(resolver.resolve(id: "settings.main", bundled: bundled).0), "41")
     }
 
@@ -100,7 +96,6 @@ extension UserPreludeTests {
         LoomScreenResolver.activeSkin = nil
         settle(store) { $0.componentsChanged() }
         XCTAssertEqual(resolver.resolve(id: "settings.main", bundled: bundled).0, bundled)
-        XCTAssertEqual(store.retainedDocuments.count, 0)
     }
 
     func opened(_ count: Int, components: String = "let pageInset = 40") throws -> (LoomUserPrelude, LoomScreenResolver) {
@@ -115,7 +110,6 @@ extension UserPreludeTests {
     func testRetentionIsBoundedAndEvictedDocumentsAreDecodedAgain() throws {
         let (store, resolver) = try opened(16)
         _ = resolver.resolve(id: "settings.main", bundled: try bundled("settings.main"))
-        XCTAssertEqual(store.retainedDocuments.count, 16)
         let first = try bundled("other.0")
         let counts = counted(store) { _ = resolver.resolve(id: "other.0", bundled: first) }
         XCTAssertEqual(counts.verifications, 1, "an evicted copy is verified again before it is decoded")
@@ -141,10 +135,7 @@ extension UserPreludeTests {
         let (store, resolver) = try installed()
         let main = try bundled("settings.main")
         XCTAssertEqual(text(resolver.resolve(id: "settings.main", bundled: main).0), "40")
-        XCTAssertEqual(store.retainedDocuments.count, 1)
         LoomUserPrelude.purgeRetained()
-        XCTAssertEqual(store.retainedDocuments.count, 0)
-        XCTAssertEqual(store.retainedDocuments.cost, 0)
         let counts = try counted(store) { XCTAssertEqual(text(resolver.resolve(id: "settings.main", bundled: main).0), "40") }
         XCTAssertEqual(counts.decodes, 1)
     }

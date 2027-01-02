@@ -2,8 +2,6 @@
 import Foundation
 import LoomCore
 
-public protocol LoomWordSurface: LoomViewSurface { func word(at point: CGPoint) -> NSRange? }
-
 public extension LoomView {
     var permitsTextSelection: (() -> Bool)? {
         get { surface.textRules.permits }
@@ -33,13 +31,6 @@ public extension LoomView {
     func clearTextSelection() { surface.textSelection = nil }
     func clearTextSelection(in element: Element) {
         if surface.textSelection?.element === element { clearTextSelection() }
-    }
-
-    func concealsSpoiler(at point: CGPoint) -> Bool { surface.text(at: point)?.isConcealed == true }
-    func nativeParagraphLink(at point: CGPoint) -> (target: String, frame: CGRect)? { nativeParagraphText == nil ? nil : surface.text(at: point)?.link }
-    func nativeParagraphWordRange(at point: CGPoint) -> NSRange? {
-        guard textSelectionPermitted, nativeParagraphText != nil, let text = surface.text(at: point), !text.element.style.disabled else { return nil }
-        return (surface as? LoomWordSurface)?.word(at: point)
     }
 
     var holdsHostedTextSelection: Bool { textSelectionPermitted && window?.focusTarget === self && hostedTextSelection?.hasSelection() == true }
@@ -99,7 +90,8 @@ extension LoomView {
             return out
         }, spans: { range in
             if let host { return host.sourceSpans?.rich.slice(range) }
-            return TextSystem.key(text: text, like: e).selectedSpans(range, of: string)
+            let s = e.style, rich = TextSystem.spanText(s.spans, markdown: s.markdown, boldInk: s.markdownInk, linkWeight: s.markdownLink)
+            return !s.spans.isNull && rich.string.utf8.elementsEqual(text.utf8) ? rich.slice(range) : nil
         })
     }
 }

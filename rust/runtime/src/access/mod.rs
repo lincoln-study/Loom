@@ -570,6 +570,12 @@ impl<'d, H: AccessHost> Reader<'_, 'd, H> {
                     });
                 }
             }
+            Kind::TimePicker => {
+                if unnamed {
+                    view.label = time_fields::word(self.session, "Time");
+                }
+                view.value = Some(given.map_or_else(|| time_fields::text(self.session, self.page.instance_of(e)), Ok)?);
+            }
             Kind::Segments => {
                 view.value = self.segment(e).filter(|title| !title.is_empty());
             }
@@ -824,8 +830,7 @@ impl<'d, H: AccessHost> Reader<'_, 'd, H> {
             if label.is_empty() {
                 label = time_fields::word(self.session, "Time");
             }
-            let digits: Vec<_> = time_fields::time(self.session, instance)?.digits().collect();
-            (Role::TimePicker, digits.join(":"))
+            (Role::TimePicker, time_fields::text(self.session, instance)?)
         };
         self.nodes.push(AccessNode {
             element: e,

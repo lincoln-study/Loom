@@ -596,7 +596,7 @@ final class NativeFollowTests: VisibleWindowTestCase {
             Media("pane").frame(height: 40).fillWidth()
         }.fillWidth().keyframes(opacity: [0, 1], duration: 0.4).id("container")
         """#)
-        LoomMacPageView.replaceAppearance { view.reload(context: LoomUIContext(theme: .dark, localize: { $0 }), document: next) }
+        LoomAppearance.change { view.reload(context: LoomUIContext(theme: .dark, localize: { $0 }), document: next) }
         let native = try XCTUnwrap(natives(view).first)
         XCTAssertTrue(mirrors(native.layer).isEmpty)
         XCTAssertNil((view.attachmentLayer(id: "container"))?.animation(forKey: "opacity"))

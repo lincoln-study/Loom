@@ -10,7 +10,6 @@ protocol LoomGradientSpaceLayer: AnyObject {
 
 protocol LoomGradientSpaceStore: AnyObject {
     func set(_ name: String, offset: CGFloat, color: @escaping (CGFloat) -> LoomColor)
-    func move(_ name: String, offset: CGFloat) -> Bool
     func remove(_ name: String) -> Bool
 }
 
@@ -47,13 +46,6 @@ final class LoomGradientSpaces<Layer: LoomGradientSpaceLayer> {
     func set(_ name: String, offset: CGFloat, color: @escaping (CGFloat) -> Layer.Color) {
         generation &+= 1
         spaces[name] = Space(offset: offset, color: color, generation: generation)
-    }
-
-    func move(_ name: String, offset: CGFloat) -> Bool {
-        guard var space = spaces[name], space.offset != offset else { return false }
-        space.offset = offset
-        spaces[name] = space
-        return true
     }
 
     func remove(_ name: String) -> Bool {

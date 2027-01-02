@@ -38,14 +38,11 @@ public struct LoomElementInspector {
         let s = e.style.snapshot
         let q = question?.lowercased() ?? ""
         let color = q.contains("color") || q.contains("colour")
-        let text = q.contains("truncat") || q.contains("clip")
-        let position = q.contains("here") || q.contains("position") || q.contains("size")
-        let all = !color && !text && !position
+        let all = !color && !q.contains("truncat") && !q.contains("clip") && !q.contains("here") && !q.contains("position") && !q.contains("size")
         item["path"] = path
         if let symbols = runtime.document.symbols {
             item["source"] = symbols.nodeSites[e.node]?.description
-            var components = [String]()
-            var index = symbols.nodeCalls[e.node] ?? -1
+            var components = [String](), index = symbols.nodeCalls[e.node] ?? -1
             while symbols.calls.indices.contains(Int(index)), components.count < 12 {
                 let call = symbols.calls[Int(index)]
                 components.append(call.name + (call.site.map { "@" + $0.description } ?? ""))
@@ -53,33 +50,49 @@ public struct LoomElementInspector {
             }
             if !components.isEmpty { item["components"] = components }
         }
-        func name(_ node: Element) -> String { node.style.id.isEmpty ? "\(node.kind)@\(node.node)" : node.style.id }
-        var visible = frame.intersection(bounds)
-        var clipped = [String]()
-        if !bounds.contains(frame) { clipped.append("viewport") }
-        var hidden = LoomElementReach.isHidden(e)
-        var containers = [[String: Any]]()
-        func insets(_ i: Insets) -> [Double] { [i.top, i.leading, i.bottom, i.trailing].map { Double($0) } }
-        for p in sequence(first: e, next: \.parent).dropFirst() {
-            let ps = p.style.snapshot
-            hidden = hidden || LoomElementReach.isHidden(p)
-            if LoomElementReach.clips(p) {
-                let clip = drawnFrameInRoot(p)
-                if !clip.contains(frame) { clipped.append(name(p)) }
-                visible = visible.intersection(clip)
-            }
-            if !p.kind.isTransparent, containers.count < (position || text ? 8 : 1) {
-                var container: [String: Any] = ["parent": name(p), "kind": "\(p.kind)", "size": [Double(p.frame.width), Double(p.frame.height)]]
-                if let gap = ps.spacing { container["spacing"] = Double(gap) }
-                if ps.align != .null { container["align"] = ps.align.asString }
-                if ps.padding != Insets() { container["padding"] = insets(ps.padding) }
-                if ps.width != nil || ps.height != nil { container["frame"] = [axis(ps.width, ps.maxWidth), axis(ps.height, ps.maxHeight)] }
-                containers.append(container)
+        func rect(_ r: CGRect) -> [Value] { [.double(Double(r.minX)), .double(Double(r.minY)), .double(Double(r.width)), .double(Double(r.height))] }
+        func opt(_ v: CGFloat?) -> Value { v.map { .double(Double($0)) } ?? .null }
+        let ancestors: [Value] = sequence(first: e, next: \.parent).dropFirst().map { p in
+            let ps = p.style.snapshot, clips = LoomElementReach.clips(p)
+            let clip = clips ? drawnFrameInRoot(p) : .zero
+            let name = p.style.id.isEmpty ? "\(p.kind)@\(p.node)" : p.style.id
+            return .list([
+                .string(name), .string("\(p.kind)"), .bool(p.kind.isTransparent), .bool(LoomElementReach.isHidden(p)), .bool(clips),
+                .double(Double(clip.minX)), .double(Double(clip.minY)), .double(Double(clip.width)), .double(Double(clip.height)),
+                .double(Double(p.frame.width)), .double(Double(p.frame.height)), opt(ps.spacing),
+                ps.align.asString.map(Value.string) ?? .null,
+                .double(Double(ps.padding.top)), .double(Double(ps.padding.leading)), .double(Double(ps.padding.bottom)), .double(Double(ps.padding.trailing)),
+                opt(ps.width), opt(ps.maxWidth), opt(ps.height), opt(ps.maxHeight)
+            ])
+        }
+        var inks: [Value] = []
+        if all || color {
+            for (key, ref) in [("foreground", s.foreground ?? (e.kind == .text ? .token("text") : nil)), ("background", s.background), ("tint", s.tint), ("borderColor", s.borderColor)] {
+                if let ref, let rgb = inspectionColor(ref) {
+                    inks.append(.list([.string(key), .list(rgb.map { .double(Double($0)) }), .string(String(describing: ref))]))
+                }
             }
         }
-        if !bounds.intersects(frame) { item["offscreen"] = true }
-        item["visible"] = !hidden && !visible.isEmpty
-        if !clipped.isEmpty { item["clippedBy"] = clipped }
+        var textMetrics: [Value] = []
+        if !color, e.kind == .text, item["secure"] == nil, !s.text.isEmpty {
+            let available = max(0, e.frame.width - s.padding.horizontal)
+            let m = inspectionText(s, s.lineLimit > 0 ? max(1, available) : nil)
+            textMetrics = [.string(m.font), .string(s.font.style ?? (s.fontSet ? ".font" : "default")), .double(Double(available)), .int(s.lineLimit), opt(m.fullWidth), .int(m.lines)]
+        }
+        let ownLayout: [Value] = [
+            opt(s.width), opt(s.maxWidth), opt(s.height), opt(s.maxHeight), .double(Double(s.grow)),
+            .double(Double(s.padding.top)), .double(Double(s.padding.leading)), .double(Double(s.padding.bottom)), .double(Double(s.padding.trailing)),
+            opt(s.spacing), s.align.asString.map(Value.string) ?? .null, s.alignSelf.asString.map(Value.string) ?? .null
+        ]
+        if var reader = loomPageAsk([
+            .string("inspectElement"), question.map(Value.string) ?? .null, .list(rect(bounds)), .list(rect(frame)),
+            .bool(LoomElementReach.isHidden(e)), .list(ownLayout),
+            .list([.list(inks), .double(Double(s.borderWidth)), .double(Double(s.opacity)), .double(Double(s.cornerRadius))]),
+            .list(textMetrics), .list(ancestors)
+        ]), let json = reader.text(),
+           let parsed = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any] {
+            for (k, v) in parsed { item[k] = v }
+        }
         if !s.accessibilityRole.isEmpty { item["role"] = s.accessibilityRole }
         if !s.accessibilityLabel.isEmpty, item["secure"] == nil { item["label"] = (redactor ?? runtime.redactor()).text(s.accessibilityLabel) }
         if let selected = s.accessibilitySelected { item["selected"] = selected }
@@ -90,60 +103,6 @@ public struct LoomElementInspector {
             if e === hovered { item["hovered"] = true }
             if s.onHover != nil { item["hoverable"] = true }
         }
-        func axis(_ fixed: CGFloat?, _ maximum: CGFloat?) -> String {
-            if let fixed { return fixed.isFinite ? "fixed \(fixed)" : "fill" }
-            if let maximum { return maximum.isFinite ? "max \(maximum)" : "fill" }
-            return "content"
-        }
-        if !color {
-            var layout: [String: Any] = ["width": axis(s.width, s.maxWidth), "height": axis(s.height, s.maxHeight)]
-            if s.grow > 0 { layout["grow"] = Double(s.grow) }
-            if s.padding != Insets() { layout["padding"] = insets(s.padding) }
-            if let gap = s.spacing { layout["spacing"] = Double(gap) }
-            if s.align != .null { layout["align"] = s.align.asString }
-            if s.alignSelf != .null { layout["alignSelf"] = s.alignSelf.asString }
-            if !containers.isEmpty { layout["containers"] = containers }
-            item["layout"] = layout
-        }
-        var style = [String: Any]()
-        func ink(_ key: String, _ ref: ColorRef?) {
-            guard let ref, let rgb = inspectionColor(ref) else { return }
-            style[key] = "#" + rgb.map { String(format: "%02X", Int((min(1, max(0, $0)) * 255).rounded())) }.joined()
-            style[key + "From"] = String(describing: ref)
-        }
-        if all || color {
-            ink("foreground", s.foreground ?? (e.kind == .text ? .token("text") : nil))
-            ink("background", s.background)
-            ink("tint", s.tint)
-            ink("borderColor", s.borderColor)
-            if s.borderWidth != 0 { style["borderWidth"] = Double(s.borderWidth) }
-            if s.opacity != 1 { style["opacity"] = Double(s.opacity) }
-            if s.cornerRadius != 0 { style["cornerRadius"] = Double(s.cornerRadius) }
-        }
-        if !color, e.kind == .text, item["secure"] == nil, !s.text.isEmpty {
-            let available = max(0, e.frame.width - s.padding.horizontal)
-            let metrics = inspectionText(s, s.lineLimit > 0 ? max(1, available) : nil)
-            style["font"] = metrics.font
-            style["fontFrom"] = s.font.style ?? (s.fontSet ? ".font" : "default")
-            if let full = metrics.fullWidth {
-                let truncated = s.lineLimit > 0 && (metrics.lines > s.lineLimit || (s.lineLimit == 1 && full > available + 0.5))
-                item["measurement"] = ["fullWidth": Double(full), "availableWidth": Double(available), "lines": s.lineLimit, "truncated": truncated] as [String: Any]
-            }
-        }
-        if let question, !question.isEmpty {
-            if text, let measurement = item["measurement"] as? [String: Any], measurement["truncated"] as? Bool == true {
-                item["why"] = "Text exceeds the available width at the configured line limit."
-            } else if text {
-                item["why"] = clipped.isEmpty ? "No clipping or truncation detected." : "Clipped by " + clipped.joined(separator: ", ")
-            } else if color {
-                item["why"] = ["foreground", "background", "tint", "borderColor"].compactMap { key in
-                    (style[key + "From"] as? String).map { key + " from " + $0 }
-                }.joined(separator: ", ")
-            } else if position {
-                item["why"] = "\(axis(s.width, s.maxWidth)) × \(axis(s.height, s.maxHeight)) in " + (containers.first?["parent"] as? String ?? "viewport")
-            }
-        }
-        if !style.isEmpty { item["style"] = style }
     }
 }
 

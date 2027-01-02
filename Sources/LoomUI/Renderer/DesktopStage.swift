@@ -74,7 +74,7 @@ extension Screen {
     }
 }
 
-extension Screen: LoomWordSurface {
+extension Screen: LoomViewSurface {
     convenience init(_ request: LoomViewSurfaceRequest) throws {
         try self.init(document: request.document, title: request.document.title, size: .zero, state: request.state, rightToLeft: LoomNavigationStage.rightToLeft,
                       palette: Palette(request.context.theme), libraries: request.context.libraries, trust: request.trust, fallback: request.environment)
@@ -362,8 +362,6 @@ extension Screen: LoomWordSurface {
     public func text(at point: CGPoint) -> LoomSurfaceText? {
         hit(point) { $0.kind == .text }.map { text($0.element, hostedPage?.text($0.element, at: $0.local)) }
     }
-
-    public func word(at point: CGPoint) -> NSRange? { hit(point) { $0.kind == .text }.flatMap { word(in: $0.element, at: $0.local) } }
 
     func word(in element: Element, at local: CGPoint) -> NSRange? {
         hostedPage?.select(element, at: local, TextSelection.look).map { $0.text.text.units($0.text.range) }

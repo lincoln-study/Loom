@@ -245,13 +245,8 @@ public final class TextSystem: TextMeasurer {
         return format.replacingCharacters(in: placeholder, with: secret)
     }
 
-    private func key(_ e: Element) -> TextKey {
-        let s = e.style
-        return e.withStyle { key($0, font: e.effectiveFont, foreground: e.effectiveForeground, flow: (s.textAlign, s.indentsFromRight)) }
-    }
-
-    func key(_ s: borrowing Style, font: FontSpec, foreground: ColorRef?, flow: (align: Align, indentsFromRight: Bool)? = nil) -> TextKey {
-        let (align, indentsFromRight) = flow ?? s.pageTextFlow
+    func key(_ s: borrowing Style, font: FontSpec, foreground: ColorRef?) -> TextKey {
+        let (align, indentsFromRight) = s.pageTextFlow
         guard let t = s.leafText else {
             return TextKey(text: s.rawText, font: font, lineLimit: s.lineLimit, align: align, strike: false, underline: false, naturalAlignment: s.naturalTextAlignment)
         }
@@ -286,31 +281,13 @@ public final class TextSystem: TextMeasurer {
         return entry
     }
 
-    private func hostMatches(_ id: String?, existing: HostTextIdentity?, for e: Element) -> Bool {
-        guard let id else { return existing == nil }
-        let snapshot = lock.withLock { lockedHost() }
-        if let existing = existing as? RegisteredHostTextIdentity,
-           existing.id == id, existing.paletteIdentity == snapshot.paletteIdentity, snapshot.resolves,
-           hostRegistry.isNewestRegistration(existing.generation) {
-            return existing.filterID == snapshot.filter?.id
-                && existing.smooth == e.style.smoothFonts && existing.font == e.effectiveFont
-        }
-        guard let entry = hostEntry(id, snapshot) else { return existing == nil }
-        guard let existing else { return false }
-        return existing.matchesRegistration(id: id, generation: entry.generation, paletteIdentity: entry.layout.paletteIdentity, filterID: snapshot.filter?.id)
-            && existing.smooth == e.style.smoothFonts && existing.font == e.effectiveFont
-    }
-
-    private func hostBox(_ k: TextKey, id: String, generation g: Int?, reusing old: TextBox?) -> TextBox? {
+    private func hostBox(_ k: TextKey, id: String, generation g: Int?) -> TextBox? {
         let snapshot = lock.withLock { lockedHost(generation: g) }
         guard snapshot.resolves else { return nil }
         let cache = lock.withLock { hostBoxes }
         let filter = snapshot.filter
         return hostRegistry.cachedBox(id, cache: cache) { layout, generation in
             guard layout.supported, layout.matchesPalette(snapshot.paletteIdentity) else { return nil }
-            if let old, let host = old.key.host,
-               host.matchesRegistration(id: id, generation: generation, paletteIdentity: layout.paletteIdentity, filterID: filter?.id),
-               host.smooth == k.smooth, host.font == k.font { return old }
             let identity: HostTextIdentity
             if hostRegistry.keepsTextForRegistration {
                 identity = RegisteredHostTextIdentity(id: id, generation: generation, paletteIdentity: layout.paletteIdentity, filterID: filter?.id, smooth: k.smooth, font: k.font)
@@ -362,9 +339,9 @@ public final class TextSystem: TextMeasurer {
         }
     }
 
-    private func resolveHost(_ k: TextKey, generation: Int? = nil, reusing old: TextBox? = nil) -> (key: TextKey, host: TextBox?) {
+    private func resolveHost(_ k: TextKey, generation: Int? = nil) -> (key: TextKey, host: TextBox?) {
         guard let id = LoomHostText.id(k.spans) else { return (k, nil) }
-        if let box = hostBox(k, id: id, generation: generation, reusing: old) { return (k, box) }
+        if let box = hostBox(k, id: id, generation: generation) { return (k, box) }
         return (hostFallbackKey(k), nil)
     }
 
@@ -405,40 +382,9 @@ public final class TextSystem: TextMeasurer {
         maxWidth.isFinite ? max(0, (maxWidth + 1e-6).rounded(.down)) : .greatestFiniteMagnitude
     }
 
-    private func current(_ e: Element, width: CGFloat, maxWidth: CGFloat) -> TextBox? {
-        guard e.textStamp == e.styleStamp, let b = e.textLayout as? TextBox,
-              b.serves(b.key.host == nil ? width : maxWidth) else { return nil }
-        if b.themed, b.key.host == nil, b.paletteIdentity != self.current.identity { return nil }
-        if b.checksHostRegistration {
-            guard let id = b.key.host?.id ?? LoomHostText.id(e.style.spans),
-                  hostMatches(id, existing: b.key.host, for: e) else { return nil }
-        }
-        return b
-    }
-
-    func box(_ e: Element, maxWidth: CGFloat) -> TextBox {
-        let width = TextSystem.width(maxWidth)
-        if let b = current(e, width: width, maxWidth: maxWidth) { return b }
-        let (k, hosted) = resolveHost(key(e), reusing: e.textLayout as? TextBox)
-        if let hosted {
-            e.textLayout = hosted
-            e.textStamp = e.styleStamp
-            return hosted
-        }
-        return box(e, key: k, width: width)
-    }
-
     func box(_ s: borrowing Style, font: FontSpec, foreground: ColorRef?, maxWidth: CGFloat) -> TextBox {
         let width = TextSystem.width(maxWidth), (k, hosted) = resolveHost(key(s, font: font, foreground: foreground))
         return (hosted ?? resolveBox(k, width: width)).piece(for: s.glyphRange)
-    }
-
-    private func box(_ e: Element, key k: TextKey, width: CGFloat) -> TextBox {
-        if let b = e.textLayout as? TextBox, b.key == k, b.serves(width), adopt(b) { e.textStamp = e.styleStamp; return b }
-        e.textStamp = e.styleStamp
-        let b = resolveBox(k, width: width)
-        e.textLayout = b
-        return b
     }
 
     private func resolveBox(_ raw: TextKey, width: CGFloat) -> TextBox {
@@ -574,14 +520,6 @@ public final class TextSystem: TextMeasurer {
 
     static func spanText(_ spans: Value, markdown: String, boldInk: ColorRef?, linkWeight: String = "") -> LoomRichText {
         LoomSpans.parse(spans, markdown: markdown, boldInk: boldInk, linkWeight: linkWeight)
-    }
-
-    public static func key(text: String, like e: Element) -> TextKey {
-        let s = e.style
-        let text = s.spans.isNull ? text : ""
-        var k = TextKey(text: text, font: e.effectiveFont, lineLimit: s.lineLimit, align: s.textAlign, strike: s.strikethrough, underline: s.underline, markdown: s.markdown, ink: TextSystem.ink(text, e, s), boldInk: s.markdownInk, spans: s.spans, linkWeight: s.markdownLink, truncation: s.truncation, smooth: s.smoothFonts, legacyStrike: s.legacyStrike, firstLineIndent: s.firstLineIndent, indentsFromRight: s.indentsFromRight, naturalAlignment: s.naturalTextAlignment, linkInk: s.markdownLinkInk)
-        k.kern = s.kerning
-        return k
     }
 
     func layout(_ k: TextKey, width: CGFloat, generation g: Int?) -> TextBox? {
@@ -1088,21 +1026,11 @@ public final class TextSystem: TextMeasurer {
         return (height - metrics.height) / 2 + metrics.baseline
     }
 
-    public func firstBaseline(_ element: Element) -> CGFloat? {
-        if let counter = element.textLayout as? CounterLine { return counter.box.origins.first?.y ?? 0 }
-        return (element.textLayout as? TextBox)?.origins.first?.y
-    }
-
     static func ink(_ ref: ColorRef?, _ fallback: String, _ inks: inout [TextInk]) -> Int {
         let ink = TextInk(ref: ref, fallback: fallback)
         if let i = inks.firstIndex(of: ink) { return i }
         inks.append(ink)
         return inks.count - 1
-    }
-
-    public func textBrokeLines(_ element: Element) -> Bool? {
-        guard element.textStamp == element.styleStamp, let box = element.textLayout as? TextBox else { return nil }
-        return textBrokeLines(box)
     }
 
     func textBrokeLines(_ box: TextBox) -> Bool? {
@@ -1111,29 +1039,44 @@ public final class TextSystem: TextMeasurer {
         return box.truncated || box.lines.count > 1
     }
 
-    func counterBox(_ element: Element) -> TextBox {
-        let style = element.style, isSecret = !style.secretText.isEmpty
-        var font = element.effectiveFont
+    func counterBox(_ s: borrowing Style, font: FontSpec) -> TextBox {
+        let hidden = s.leafText.flatMap { $0.secretText.isEmpty ? nil : ($0.secretText, $0.secretFormat) }
+        var font = font
         if font.monospaced != true { font.digits = true }
-        let text = isSecret ? secretText(for: style.secretText, format: style.secretFormat) ?? "" : style.text
-        var key = TextKey(text: text, font: font, lineLimit: 1, align: .start, strike: false, underline: false)
-        key.secret = isSecret || element.withStyle { $0.isPrivateInput }
-        if let line = (element.textLayout as? CounterLine)?.box, line.key == key { return line }
+        var key = TextKey(text: hidden.map { secretText(for: $0.0, format: $0.1) ?? "" } ?? s.text, font: font, lineLimit: 1, align: .start, strike: false, underline: false)
+        key.secret = hidden != nil || s.isPrivateInput
         return box(for: key)
     }
 
-    private final class CounterLine {
-        let box: TextBox
-        init(_ box: TextBox) { self.box = box }
+    func box(_ element: Element, maxWidth: CGFloat) -> TextBox {
+        var style = element.withStyle { copy $0 }
+        if element.rightToLeft { style.apply(.layoutDirection, .string("rtl")) }
+        return style.hasCounter ? counterBox(style, font: element.effectiveFont) : box(style, font: element.effectiveFont, foreground: element.effectiveForeground, maxWidth: maxWidth)
     }
 
-    public func measureText(_ element: Element, maxWidth: CGFloat) -> CGSize {
-        if !element.style.counter.isEmpty {
-            let counter = CounterLine(counterBox(element))
-            element.textLayout = counter
-            return counter.box.size
+    public func measureText(_ element: Element, maxWidth: CGFloat) -> CGSize { box(element, maxWidth: maxWidth).size }
+
+    func measured(_ kind: UInt32, _ request: LoomRustReader) -> [UInt8]? {
+        var request = request, style = Style()
+        let asked = kind == 1 ? 0 : request.double()
+        guard [0, 1, 10].contains(kind), let asked, kind != 0 || request.integer(8) != nil, let leaf = request.readLeaf(into: &style) else { return nil }
+        if kind == 1 { return LoomRustPacket.size(imageSize(style, font: leaf.font)) }
+        if kind == 10, leaf.kind == .textField {
+            let field = Element.hostedTarget(nil, node: 0, locals: [], style: style, font: leaf.font, foreground: leaf.foreground)
+            return fieldBaseline(field, height: asked).map { LoomRustPacket.size(CGSize(width: 0, height: $0)) }
         }
-        return box(element, maxWidth: maxWidth).size
+        let width: CGFloat = kind == 0 && asked.isFinite ? asked : .greatestFiniteMagnitude, counts = style.hasCounter
+        let box = counts ? counterBox(style, font: leaf.font) : self.box(style, font: leaf.font, foreground: leaf.foreground, maxWidth: width)
+        let broke = counts ? nil : textBrokeLines(box), baseline = box.origins.first?.y ?? (counts ? 0 : nil)
+        if kind == 10 { return baseline.map { LoomRustPacket.size(CGSize(width: 0, height: $0)) } }
+        var out = LoomRustPacket.size(box.size)
+        out[5] = 3
+        out.append(broke == true ? 2 : broke == false ? 1 : 0)
+        guard let baseline, (0...1e7).contains(baseline), !asked.isFinite || broke == false && box.size.width < width else { return out }
+        out[5] = 4
+        out.append(4)
+        for shift in stride(from: 0, to: 64, by: 8) { out.append(UInt8(truncatingIfNeeded: Double(baseline).bitPattern &>> shift)) }
+        return out
     }
 
     static func key(spans: Value, style s: Style, lineLimit: Int?) -> TextKey {

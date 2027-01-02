@@ -173,11 +173,6 @@ public struct LoomTheme {
         LoomThemeIdentity.hash(colors: colors, fontSizes: fonts, nativeFonts: nativeFonts, isDark: dark, filter: filter, family: family) { ($0.numberOfComponents, $0.components ?? []) }
     }
 
-    public func samePalette(_ other: LoomTheme) -> Bool {
-        identity == other.identity && colorFilter == other.colorFilter && symbolsOnly == other.symbolsOnly && isDark == other.isDark && imageScale == other.imageScale && icons === other.icons
-            && compactSegmentStyle == other.compactSegmentStyle && colors == other.colors && sameFonts(other)
-    }
-
     @_spi(LoomDesktop) public func resolvedImageScale(fallback: CGFloat) -> CGFloat {
         guard let imageScale, imageScale.isFinite, imageScale > 0 else { return max(1, fallback) }
         return imageScale
@@ -307,7 +302,6 @@ public final class LoomThemeStyle {
     public let colors: [String: LoomColor]
     public let fontSizes: [String: CGFloat]
     private let lock = NSLock()
-    private var computeCount = 0
     private var applied: (base: Palette, result: Palette)?
 
     private struct Palette {
@@ -331,7 +325,6 @@ public final class LoomThemeStyle {
     }
 
     public var isEmpty: Bool { colors.isEmpty && fontSizes.isEmpty }
-    var computations: Int { lock.withLock { computeCount } }
 
     public func apply(to theme: inout LoomTheme) {
         guard !isEmpty else { return }
@@ -352,7 +345,6 @@ public final class LoomThemeStyle {
         result.identity = LoomTheme.identity(result.colors, result.fonts, result.native, base.dark, base.filter, base.family)
         lock.withLock {
             applied = (base, result)
-            computeCount += 1
         }
         return result
     }

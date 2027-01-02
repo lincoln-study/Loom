@@ -43,7 +43,6 @@ Set `view.textMenu` to receive the selected `spans`, `selectionRange` and text. 
 A range takes its glyph rects, a hotspot a rect in the layout's coordinates inside the `Text` frame. `payload` is any Loom value, `cursor` a `cursor()` name (default `pointingHand`), `label` the accessibility label (a range defaults to its text).
 Actions are live only under a view with `onTextAction` (the `input` topic). The pointer shows the action's cursor, even over a host `pointerCursor`. A click runs `tap` unless it made a selection, hovering runs `enter` and `exit`, and a right-click runs `menu` with `menuEvent` set.
 Each action is an accessibility link whose press and show-menu run `tap` and `menu`. A host that filters clicks with `allowsHitTest` asks `loomView.textAction(at:)` for the id, payload, frame and cursor under a point.
-Spoilers need no action: `loomView.concealsSpoiler(at:)` tells such a host whether a still concealed spoiler is under a point, and a revealed one is plain text again.
 
 ### Connected text backgrounds and raster images
 
@@ -152,7 +151,7 @@ It works with native or fallback lenses and does not require `glass(interactive:
 `gradient(space:"name", samples: 8)` fills the element with a vertical gradient whose colours the host gives in its own coordinates.
 `LoomView.setGradientSpace("name", offset:, color:)` registers a function from a y in the host's space to a colour, and the element's `samples` colours (2 to 64) are that function at `offset + top + height * i / (samples - 1)`, where `top` is the element's top in the LoomView, evenly spaced from top to bottom.
 `sampleAt: y` fills the element with one colour, the function at `offset + top + y`: a control laid over a gradient takes the colour under a point of its own, such as its label's centre, without a host-side space per control.
-`setGradientSpaceOffset("name", offset)` moves the space (call it on every scroll step of a host table) and resamples only the bound gradients, without a document update or render; a render resamples the gradients whose element moved or resized, and `removeGradientSpace("name")` clears them. Without a registered space the element is clear.
+A render resamples the gradients whose element moved or resized, and `removeGradientSpace("name")` clears them. Without a registered space the element is clear.
 The view keeps the function, so capture the host weakly. Scrolls inside the document do not resample.
 
 ### Row thumbnails

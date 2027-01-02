@@ -432,6 +432,34 @@ fn an_indivisible_thing_is_replaced_or_deleted_in_its_place() {
     assert_state(&editor, "'ab'", 2);
 }
 
+#[test]
+fn insert_atom_checks_the_replaced_position_against_code_blocks() {
+    let code = block("c", Kind::Code { language: Some("rs".into()), runs: run("xy") });
+    let mut editor = editor(vec![paragraph("p", "ab"), code], 1, 1);
+    let atom = |number| Attribute { indivisible: true, next: 0, without_link: number, ..Attribute::default() };
+    editor.numbers_mut().register(7, atom(7));
+    editor.numbers_mut().register(8, atom(8));
+
+    editor.execute(Command::InsertAtom { number: Some(7), replacing: Some(10) });
+    assert_state(&editor, "'ab' code:rs:'xy'", 1);
+    assert!(!editor.can_undo());
+
+    editor.execute(Command::InsertAtom { number: None, replacing: Some(10) });
+    assert_state(&editor, "'ab' code:rs:'xy'", 1);
+    assert!(!editor.can_undo());
+
+    editor.execute(Command::InsertAtom { number: Some(7), replacing: Some(6) });
+    assert_state(&editor, "'ab' code:rs:'xy'", 1);
+    assert!(!editor.can_undo());
+
+    editor.execute(Command::InsertAtom { number: Some(7), replacing: None });
+    assert_eq!(editor.number_at(1), Some(7));
+    editor.execute(Command::Select { anchor: 11, head: 11 });
+    editor.execute(Command::InsertAtom { number: Some(8), replacing: Some(1) });
+    assert_eq!(editor.number_at(1), Some(8));
+    assert_state(&editor, "'\u{fffc}ab' code:rs:'xy'", 2);
+}
+
 const MOVEMENTS: [Movement; 8] = [
     Movement::Left,
     Movement::Right,
@@ -540,13 +568,25 @@ fn delete_to_word_does_not_change_the_other_table_cell() {
 
 #[test]
 fn delete_to_document_edge_preserves_the_line_separator() {
-    for separator in ["\n", "\r\n", "\u{2029}"] {
+    for separator in ["\n", "\r\n", "\u{2029}", "\r"] {
         let source = format!("e\u{301} one{separator}two");
         let mut editor = editor(vec![paragraph("p", &source)], 2, 2);
         editor.execute(Command::DeleteTo { movement: Movement::DocumentEnd, forward: true });
         let Kind::Paragraph(paragraph) = &editor.document().blocks[0].kind else { panic!("expected a paragraph") };
-        assert_eq!(paragraph.runs, run(&format!("{separator}two")));
-        assert_eq!(editor.selection(), (1, 1));
+        assert_eq!(paragraph.runs, run(&format!("{separator}two")), "{separator:?}");
+        assert_eq!(editor.selection(), (1, 1), "{separator:?}");
+    }
+}
+
+#[test]
+fn paragraph_forward_stops_after_a_carriage_return() {
+    for separator in ["\n", "\r\n", "\u{2029}", "\r"] {
+        let source = format!("one{separator}two");
+        let next = 1 + 3 + separator.encode_utf16().count();
+        let end = 1 + source.encode_utf16().count();
+        let mut editor = editor(vec![paragraph("p", &source), paragraph("q", "last")], 1, 1);
+        assert_eq!(move_by(&mut editor, Movement::ParagraphForward), next, "{separator:?}");
+        assert_eq!(move_by(&mut editor, Movement::ParagraphForward), end + 2, "{separator:?}");
     }
 }
 

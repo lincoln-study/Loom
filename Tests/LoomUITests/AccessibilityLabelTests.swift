@@ -228,7 +228,7 @@ final class AccessibilityLabelTests: XCTestCase {
             \(String(repeating: "VStack { ", count: 30))Text("Deep")\(String(repeating: " }.accessibilityLabel(\"Group\")", count: 30))
         }
         """)
-        XCTAssertEqual(items.compactMap { $0.accessibilityLabel() }.filter { !$0.isEmpty }, ["Progress", "Handle", "Anna", "Deep"])
+        XCTAssertEqual(items.compactMap { $0.accessibilityLabel() }.filter { !$0.isEmpty }, ["Progress", "Handle", "Anna", "Time", "Deep"])
         XCTAssertEqual(items.first?.accessibilityValue() as? String, "Step 2 of 4")
         XCTAssertEqual(items.dropFirst().first?.accessibilityCustomActions()?.map(\.name), ["Move up"])
     }

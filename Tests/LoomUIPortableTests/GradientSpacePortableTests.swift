@@ -27,14 +27,13 @@ final class GradientSpacePortableTests: XCTestCase {
         XCTAssertEqual(layer.colors, [130, 165, 200])
         spaces.resample(in: ())
         XCTAssertEqual(layer.draws, 1)
-        XCTAssertFalse(spaces.move("card", offset: 100))
-        XCTAssertTrue(spaces.move("card", offset: 90))
+        spaces.set("card", offset: 90) { $0 }
         spaces.resample(in: (), only: "other")
         XCTAssertEqual(layer.draws, 1)
         spaces.resample(in: (), only: "card")
         XCTAssertEqual(layer.colors, [120, 155, 190])
         layer.extent = nil
-        XCTAssertTrue(spaces.move("card", offset: 0))
+        spaces.set("card", offset: 0) { $0 }
         spaces.resample(in: ())
         XCTAssertEqual(layer.draws, 2)
     }

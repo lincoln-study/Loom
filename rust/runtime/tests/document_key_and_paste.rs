@@ -811,3 +811,49 @@ fn field_key_return_with_control_and_newline_modifier_keeps_instead_of_sending()
         .collect();
     assert_eq!(sends, vec![false, false, false, true, true]);
 }
+
+#[test]
+fn a_bound_field_keeps_undo_when_the_same_letter_is_pasted_in_another_spelling() {
+    use loom_runtime::controls::typing::Segmented;
+    fn clusters(text: &str) -> Vec<usize> {
+        loom_strings::characters(text).scan(0, |end, c| {
+            *end += c.len();
+            Some(*end)
+        }).collect()
+    }
+    let rules = Segmented { clusters, words: clusters };
+    let data = fixture("shortcuts_and_field_key");
+    let undo = || Typed::Key { code: 0, letter: Some("z"), flags: COMMAND };
+    for (old, new) in [("é", "e\u{301}"), ("e\u{301}", "é"), ("가", "가")] {
+        let mut screen = Screen::open(&data);
+        screen.set("draft", Argument::Text("keep this draft"));
+        screen.focus_field("draft");
+        let send = |screen: &mut Screen<'_>, input| {
+            screen.surface.now += 0.1;
+            screen.page.type_into(input, &rules, &Rows::default(), System::Linux, screen.surface, &mut Host).unwrap();
+        };
+        for text in [old, new] {
+            let end = screen.text("draft").encode_utf16().count();
+            send(&mut screen, Typed::Select([0, end]));
+            send(&mut screen, Typed::Paste(text));
+            assert_eq!(screen.text("draft"), text);
+            for _ in 0..2 {
+                let normalized = if old == "가" { "가" } else { "é" };
+                screen.set("draft", Argument::Text(normalized));
+                screen.page.follow_field_text(&rules).unwrap();
+                assert_eq!(screen.text("draft"), text);
+            }
+        }
+        send(&mut screen, undo());
+        assert_eq!(screen.text("draft"), old);
+        send(&mut screen, undo());
+        assert_eq!(screen.text("draft"), "keep this draft");
+        send(&mut screen, Typed::Key { code: 0, letter: Some("z"), flags: COMMAND | SHIFT });
+        assert_eq!(screen.text("draft"), old);
+        screen.set("draft", Argument::Text("replacement"));
+        screen.page.follow_field_text(&rules).unwrap();
+        assert_eq!(screen.page.field_edit().unwrap().undo_depth(), 0);
+        send(&mut screen, undo());
+        assert_eq!(screen.text("draft"), "replacement");
+    }
+}

@@ -375,9 +375,7 @@ public final class LoomView: LoomHostView, LoomRuntimeDelegate, LoomDocumentHost
     public var nativeParagraphText: LoomCoreTextBackend.Label?
     private var margins: (create: CGFloat, keep: CGFloat) = (200, 520)
     public var renderMargins: (create: CGFloat, keep: CGFloat) { get { margins } set { margins = (newValue.create, max(newValue.create, newValue.keep)) } }
-    public var prewarmsListText = true
     public var shapesOffMain = true
-    public var coalescesListScrollUpdates = true
     var hostRules = LoomView.defaultHostRules { didSet { surface.session.hostRules = hostRules } }
     weak var rowPinSource: LoomView?
     var rowPinFollowers = LoomWeakSet<LoomView>()

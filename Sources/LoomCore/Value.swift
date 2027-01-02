@@ -61,11 +61,6 @@ public enum Value: Hashable, Sendable {
         return narrowed.isFinite ? narrowed : nil
     }
 
-    @inlinable
-    public func clampedFloat(in range: ClosedRange<Double>) -> Float? {
-        asFiniteDouble.map { Float(min(max($0, range.lowerBound), range.upperBound)) }
-    }
-
     public var asInt: Int? {
         switch self {
         case let .int(i): return i

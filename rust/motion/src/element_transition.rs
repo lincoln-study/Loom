@@ -318,6 +318,12 @@ impl Moving {
         }
     }
 
+    pub fn opacity_duration(&self) -> Option<f64> {
+        let span = self.opacity?;
+        (self.scale.is_none() && self.exit.is_none() && self.has_constant_offset() && span.from != span.to)
+            .then_some(span.curve.delay + span.curve.duration)
+    }
+
     pub fn has_constant_offset(&self) -> bool {
         self.shifts.is_empty() && self.held.x.is_finite() && self.held.y.is_finite()
     }

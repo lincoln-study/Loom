@@ -236,8 +236,12 @@ impl Turn<'_, '_> {
     }
 
     pub(super) fn assign(&mut self, slot: SlotId, value: Value) -> Result<()> {
+        self.assign_input(slot, value, false)
+    }
+
+    pub(super) fn assign_input(&mut self, slot: SlotId, value: Value, field_text: bool) -> Result<()> {
         let before = self.state.written.len();
-        self.put(slot, value)?;
+        self.put_input(slot, value, field_text)?;
         if self.state.written.len() != before {
             self.state.moved.replace(slot);
         }
@@ -245,14 +249,20 @@ impl Turn<'_, '_> {
     }
 
     pub(super) fn put(&mut self, slot: SlotId, value: Value) -> Result<()> {
+        self.put_input(slot, value, false)
+    }
+
+    fn put_input(&mut self, slot: SlotId, value: Value, field_text: bool) -> Result<()> {
         let old = *self
             .state
             .slots
             .get(slot.0 as usize)
             .ok_or(Error::InvalidReference)?;
-        if std::mem::discriminant(&old) == std::mem::discriminant(&value)
-            && self.values().equivalent(old, value)?
-        {
+        let unchanged = match (old, value) {
+            (Value::String(a), Value::String(b)) if field_text => self.values().string(a)? == self.values().string(b)?,
+            _ => std::mem::discriminant(&old) == std::mem::discriminant(&value) && self.values().equivalent(old, value)?,
+        };
+        if unchanged {
             return Ok(());
         }
         if self.trust != Trust::App {

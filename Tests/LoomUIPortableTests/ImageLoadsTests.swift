@@ -135,7 +135,7 @@ final class ImageLoadsTests: XCTestCase {
         XCTAssertNil(bench.load("photo:1") { updates.append(($0?.width, $1)) })
         XCTAssertEqual(updates.last?.0, 9)
         XCTAssertEqual(updates.last?.1, false)
-        XCTAssertEqual(bench.cache.previewBytes, 0)
+        XCTAssertEqual(bench.cache.previewCount, 0)
         request?.cancel()
         late?.cancel()
         XCTAssertEqual(bench.stops, [])

@@ -242,9 +242,6 @@ public final class LoomRustSession {
     public func cancelPendingAwaits() {
         release([.string("cancelAwaits")])
         cancelPageCalls()
-        #if DEBUG || LOOM_DIAGNOSTICS
-        diagnostics?.actionDebugger?.reset()
-        #endif
     }
 
     @_spi(LoomTools) public func developerCall(function index: Int32, arguments: [Value]) -> Value? {
@@ -634,16 +631,6 @@ public final class LoomRustSession {
 
     public func perform(action: Int32, on element: Element?, arguments: [Value] = [], directInput: Bool = false) {
         guard !pageRefused, !isPreparingLazyRowResource, (0..<document.nodeFacts.actions).contains(Int(action)) else { return }
-        #if DEBUG || LOOM_DIAGNOSTICS
-        if let debugger = diagnostics?.actionDebugger {
-            guard debugger.pausedAction == nil else { return }
-            let hasElement = element != nil
-            if debugger.intercept(action, resume: { [weak self, weak element] in
-                guard !hasElement || element != nil else { return }
-                self?.dispatchAction(action, on: element, locals: element?.actionLocals(action, arguments) ?? arguments)
-            }) { return }
-        }
-        #endif
         let direct = directInput && directInputSuppressed == 0
         traceInput?("input", String(action), [.string(element?.style.id ?? "")] + arguments)
         if direct { countUserAction() }

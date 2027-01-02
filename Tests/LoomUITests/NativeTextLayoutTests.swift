@@ -368,12 +368,10 @@ final class NativeTextLayoutTests: LoomUITestCase {
         let first = backend.coreLayout(request(200), theme: .light)
         XCTAssertNotNil(first)
         XCTAssertTrue(first === backend.coreLayout(request(200), theme: .light))
-        XCTAssertEqual(backend.shapedCount, 1)
         XCTAssertFalse(first === backend.coreLayout(request(30), theme: .light))
         let night = backend.coreLayout(LoomTextRequest("Hello world", font: font, maxWidth: 200), theme: .dark)
         let day = backend.coreLayout(LoomTextRequest("Hello world", font: font, maxWidth: 200), theme: .light)
         XCTAssertFalse(night === day)
-        XCTAssertEqual(backend.shapedCount, 4)
     }
 
     func testCanonicalEquivalencePreservesUTF16Positions() throws {
@@ -406,22 +404,25 @@ final class NativeTextLayoutTests: LoomUITestCase {
 
     func testDisabledCacheRetainsNoLayouts() {
         let backend = LoomCoreTextBackend(layoutLimit: 0)
-        XCTAssertNotNil(backend.coreLayout(LoomTextRequest("Hello", font: font), theme: .light))
-        XCTAssertEqual(backend.cachedLayouts, 0)
+        let first = backend.coreLayout(LoomTextRequest("Hello", font: font), theme: .light)
+        XCTAssertNotNil(first)
+        XCTAssertFalse(first === backend.coreLayout(LoomTextRequest("Hello", font: font), theme: .light))
     }
 
     func testCacheStaysBounded() {
         let backend = LoomCoreTextBackend(layoutLimit: 4, costLimit: .max, widthLimit: 4)
-        for index in 0 ..< 40 {
-            XCTAssertNotNil(backend.coreLayout(LoomTextRequest("Row \(index)", font: font, maxWidth: 200), theme: .light))
+        let first = backend.coreLayout(LoomTextRequest("Row 0", font: font, maxWidth: 200), theme: .light)
+        var last: LoomCoreTextLayout?
+        for index in 1 ..< 40 {
+            last = backend.coreLayout(LoomTextRequest("Row \(index)", font: font, maxWidth: 200), theme: .light)
+            XCTAssertNotNil(last)
             _ = backend.width("Row \(index)", font: font, trailingWhitespace: true, palette: LoomTheme.light)
         }
-        XCTAssertLessThanOrEqual(backend.cachedLayouts, 8)
-        XCTAssertNotNil(backend.coreLayout(LoomTextRequest("Row 39", font: font, maxWidth: 200), theme: .light))
-        XCTAssertEqual(backend.shapedCount, 40)
+        XCTAssertTrue(last === backend.coreLayout(LoomTextRequest("Row 39", font: font, maxWidth: 200), theme: .light))
+        XCTAssertFalse(first === backend.coreLayout(LoomTextRequest("Row 0", font: font, maxWidth: 200), theme: .light))
         let small = LoomCoreTextBackend(layoutLimit: 1000, costLimit: 1, widthLimit: 4)
-        for index in 0 ..< 10 { _ = small.coreLayout(LoomTextRequest("Row \(index)", font: font, maxWidth: 200), theme: .light) }
-        XCTAssertLessThanOrEqual(small.cachedLayouts, 2)
+        let uncached = small.coreLayout(LoomTextRequest("Row 0", font: font, maxWidth: 200), theme: .light)
+        XCTAssertFalse(uncached === small.coreLayout(LoomTextRequest("Row 0", font: font, maxWidth: 200), theme: .light))
     }
 
     func testTruncationGeometryAndHitTesting() throws {

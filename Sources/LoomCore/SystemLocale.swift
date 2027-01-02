@@ -26,11 +26,8 @@ enum SystemLocale {
     }
 
     static func posix(_ category: Category, in environment: [String: String]) -> Locale? {
-        guard let name = ["LC_ALL", category.rawValue, "LANG"].lazy.compactMap({ environment[$0] }).first(where: { !$0.isEmpty }) else { return nil }
-        let parts = name.split(separator: "@", maxSplits: 1, omittingEmptySubsequences: false)
-        var fields = parts[0].prefix { $0 != "." }.split(separator: "_", omittingEmptySubsequences: false)
-        if parts.count > 1, let script = ["latin": "Latn", "iqtelif": "Latn", "cyrillic": "Cyrl", "devanagari": "Deva"][parts[1].lowercased()] { fields.insert(Substring(script), at: 1) }
-        return locale(fields)
+        let pairs: [Value] = environment.map { .list([.string($0.key), .string($0.value)]) }
+        return readLocale([.string("systemLocale"), .string("posix"), .string(category.rawValue), .list(pairs)])
     }
 
     #if os(Windows)
@@ -42,7 +39,7 @@ enum SystemLocale {
     #endif
 
     static func windows(_ name: String, time: String = "") -> Locale? {
-        guard let plain = locale(name.prefix { $0 != "_" }.split(separator: "-", omittingEmptySubsequences: false)) else { return nil }
+        guard let plain = readLocale([.string("systemLocale"), .string("windows"), .string(name)]) else { return nil }
         let wants24 = time.contains("H")
         guard !time.isEmpty, uses24Hours(plain) != wants24 else { return plain }
         let clocked = Locale(identifier: plain.identifier + "@hours=" + (wants24 ? "h23" : "h12"))
@@ -57,9 +54,10 @@ enum SystemLocale {
         return formatter.dateFormat.contains("H")
     }
 
-    private static func locale(_ fields: [Substring]) -> Locale? {
-        guard let language = fields.first, Locale.isoLanguageCodes.contains(language.lowercased()),
-              fields.allSatisfy({ !$0.isEmpty && $0.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber) } }) else { return nil }
-        return Locale(identifier: fields.joined(separator: "-"))
+    private static func readLocale(_ args: [Value]) -> Locale? {
+        guard var reader = loomPageAsk(args), reader.byte() == 1,
+              let language = reader.text(), let identifier = reader.text(),
+              Locale.isoLanguageCodes.contains(language) else { return nil }
+        return Locale(identifier: identifier)
     }
 }

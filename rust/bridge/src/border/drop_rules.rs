@@ -205,3 +205,22 @@ fn preedit_preserves_the_column_and_dragging_back_preserves_the_wrap_side() {
     hit.upstream = false;
     assert_eq!(pointer.drag(&hit, false, 0.), text_drop::Effect::Select { anchor: 3, head: 3, upstream: true });
 }
+
+#[test]
+fn external_deletion_without_marked_text_preserves_not_found() {
+    let none = Span::new(NOT_FOUND, 0);
+    let state = EditorPositions {
+        marked: none,
+        saved: none,
+        pose: Pose { anchor: 3, head: 3, ..Default::default() },
+        ..Default::default()
+    };
+    let next = loom_editor_follow(state, STORAGE, Span::new(1, 0), Span::default(), -2, 3, 5, true);
+    assert_eq!(next.marked, none);
+    assert_eq!(next.saved, none);
+    assert_eq!(next.replacement, Span::new(1, 0));
+    assert!(!next.discard);
+    let inserted = loom_editor_follow(next, INSERT, none, none, 1, 3, -1, false);
+    assert_eq!(inserted.input, input::TYPING);
+    assert_eq!(inserted.marked, none);
+}

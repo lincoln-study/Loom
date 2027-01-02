@@ -517,6 +517,26 @@ fn mouse_and_motor_joints_clamp_large_linear_impulse_in_f64() {
     assert!(motor_v.x > 0.0 && motor_v.y > 0.0 && motor_v.x.is_finite() && motor_v.y.is_finite(), "motor v={motor_v:?}");
 }
 
+#[test]
+fn joint_impulse_stays_finite_when_squared_linear_impulse_overflows_f32() {
+    let mut world = World::new(WorldDef { gravity: V2::ZERO, ..WorldDef::default() });
+    let anchor = world.create_body(&BodyDef::new(BodyType::Static, V2::ZERO));
+    let heavy = world.create_body(&BodyDef::new(BodyType::Dynamic, V2::ZERO));
+    let shape = ShapeDef { density: 1e10, ..ShapeDef::default() };
+    assert!(world.add_shape(heavy, &Geometry::rectangle(1e4, 1e4), &shape) >= 0);
+    world.set_linear_velocity(heavy, at(240.0, 320.0));
+    let joint = world.create_joint(&JointDef::new(JointType::Revolute, anchor, heavy));
+    assert!(joint >= 0);
+    world.step(DT, 1);
+    let linear = world.joints()[joint as usize].linear_impulse;
+    assert!(linear.x.is_finite() && linear.y.is_finite(), "linear={linear:?}");
+    let expected = (f64::from(linear.x) * f64::from(linear.x) + f64::from(linear.y) * f64::from(linear.y)).sqrt() as f32;
+    assert!(expected.is_finite() && expected > 1e20, "expected={expected:?}");
+    let got = world.joint_impulse(joint);
+    assert!(got.is_finite(), "got={got:?}, expected={expected:?}, linear={linear:?}");
+    assert_eq!(got, expected);
+}
+
 fn add_circle(world: &mut World, position: V2, radius: f32) -> i32 {
     let body = world.create_body(&BodyDef::new(BodyType::Static, position));
     assert!(world.add_shape(body, &Geometry::circle(radius), &ShapeDef::default()) >= 0);

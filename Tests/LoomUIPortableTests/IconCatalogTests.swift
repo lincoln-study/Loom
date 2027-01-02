@@ -96,17 +96,13 @@ final class IconCatalogTests: XCTestCase {
         XCTAssertNil(images.image(named: "absent"))
         XCTAssertTrue(factory.vectors.isEmpty)
         XCTAssertNil(images.image(named: "icon"))
-        XCTAssertEqual(images.cachedImages, 0)
         let image = try XCTUnwrap(images.image(named: "icon"))
         XCTAssertTrue(factory.vectors.last === table.vector(named: "icon"))
         XCTAssertEqual(image, images.image(named: "icon"))
-        XCTAssertEqual(images.cachedImages, 1)
         XCTAssertEqual(factory.vectors.count, 2)
         XCTAssertNotEqual(try XCTUnwrap(images.image(named: "alias")), image)
-        XCTAssertEqual(images.cachedImages, 2)
         XCTAssertEqual(factory.vectors.count, 3)
         let other = LoomIconSet(table: table)
-        XCTAssertEqual(other.cachedImages, 0)
         XCTAssertNotEqual(try XCTUnwrap(other.image(named: "icon")), image)
     }
 
@@ -118,6 +114,5 @@ final class IconCatalogTests: XCTestCase {
             XCTAssertNotNil(images.image(named: "icon"))
         }
         XCTAssertEqual(factory.vectors.count, 1)
-        XCTAssertEqual(images.cachedImages, 1)
     }
 }

@@ -225,8 +225,10 @@ impl Rows {
             let capacity = left.len() + (old.end - next);
             Waiting::of(known, left.into_iter().chain(next..old.end), capacity)
         } else {
-            let is_built = |&at: &usize| self.elements.get(at).is_some_and(|&row| row != NIL);
-            Waiting::of(known, old.filter(is_built), 0)
+            let has_height = |&at: &usize| {
+                self.elements.get(at).is_some_and(|&row| row != NIL) || self.heights.get(at).is_some_and(|&height| is_measured(height))
+            };
+            Waiting::of(known, old.filter(has_height), 0)
         };
         for (source, &key) in sources.iter_mut().zip(keys) {
             if *source == usize::MAX && let Some(index) = waiting.pop(key) {

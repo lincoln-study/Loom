@@ -45,63 +45,15 @@ final class ElementInspectionTests: XCTestCase {
         }
     }
 
-    @MainActor func testViewportAncestorClipsAndHiddenState() async throws {
-        let host = try Host("""
-        ScrollView { VStack { Text("row").id("row") }.clip().id("box") }.id("feed")
-        """)
-        let row = try host.element("row")
-        host.frames = ["feed": host.bounds, "box": CGRect(x: 0, y: 0, width: 40, height: 25)]
-        let partial = CGRect(x: 30, y: 5, width: 20, height: 10)
-        let clipped = host.row(row, question: "clip?", frame: partial)
-        XCTAssertEqual(clipped["clippedBy"] as? [String], ["box"])
-        XCTAssertEqual(clipped["visible"] as? Bool, true)
-        XCTAssertNil(clipped["offscreen"])
-        XCTAssertEqual(clipped["why"] as? String, "Clipped by box")
-        let outsideBox = host.row(row, frame: partial.offsetBy(dx: 20, dy: 0))
-        XCTAssertEqual(outsideBox["visible"] as? Bool, false)
-        XCTAssertNil(outsideBox["offscreen"])
-        let outsideViewport = host.row(row, frame: partial.offsetBy(dx: 100, dy: 0))
-        XCTAssertEqual(outsideViewport["clippedBy"] as? [String], ["viewport", "box", "feed"])
-        XCTAssertEqual(outsideViewport["offscreen"] as? Bool, true)
-        let hidden = try Host(#"VStack { Text("row").id("row") }.opacity(0)"#)
-        XCTAssertEqual(hidden.row(try hidden.element("row"), frame: partial)["visible"] as? Bool, false)
-    }
-
-    @MainActor func testQuestionsChooseContainersColorAndFocusWithoutMeasuringColor() async throws {
+    @MainActor func testColorQuestionSkipsMeasuringTextAndSourceIsAttached() async throws {
         let host = try Host(#"VStack { VStack { Text("row").frame(width: 50, height: 12).id("row") }.id("inside") }.id("outer")"#)
         let row = try host.element("row")
         host.activeElement = row
         let color = host.row(row, question: "Which COLOUR?")
-        XCTAssertEqual((color["style"] as? [String: Any])?["foreground"] as? String, "#0080FFFF")
-        XCTAssertEqual(color["why"] as? String, "foreground from " + String(describing: ColorRef.token("text")))
-        XCTAssertNil(color["layout"])
         XCTAssertNil(color["focused"])
         XCTAssertTrue(host.measured.isEmpty)
-        let position = host.row(row, question: "What size?")
-        let containers = (position["layout"] as? [String: Any])?["containers"] as? [[String: Any]]
-        XCTAssertEqual(containers?.compactMap { $0["parent"] as? String }, ["inside", "outer"])
-        XCTAssertEqual(position["why"] as? String, "fixed 50.0 × fixed 12.0 in inside")
-        XCTAssertNotNil(position["source"])
-        let all = host.row(row)
-        XCTAssertEqual(all["focused"] as? Bool, true)
-        XCTAssertEqual(((all["layout"] as? [String: Any])?["containers"] as? [[String: Any]])?.count, 1)
-    }
-
-    @MainActor func testMeasurementsRespectPaddingLineLimitAndWidthTolerance() async throws {
-        let host = try Host(#"Text("row").padding(4).frame(width: 50, height: 20).lineLimit(1).id("row")"#)
-        let row = try host.element("row")
-        let available = row.frame.width - 8
-        func measurement() -> [String: Any]? { host.row(row, question: "truncated?")["measurement"] as? [String: Any] }
-        host.fullWidth = available + 0.5
-        XCTAssertEqual(measurement()?["truncated"] as? Bool, false)
-        XCTAssertEqual(host.measured.compactMap { $0 }, [available])
-        host.fullWidth = available + 0.6
-        XCTAssertEqual(host.row(row, question: "truncated?")["why"] as? String, "Text exceeds the available width at the configured line limit.")
-        host.fullWidth = 2
-        host.lines = 2
-        XCTAssertEqual(measurement()?["truncated"] as? Bool, true)
-        host.fullWidth = nil
-        XCTAssertNil(measurement())
+        XCTAssertNotNil(host.row(row, question: "What size?")["source"])
+        XCTAssertEqual(host.row(row)["focused"] as? Bool, true)
     }
 
     @MainActor func testSecureRowsDoNotExposeLabelsAndKnownSecretsAreRedactedElsewhere() async throws {

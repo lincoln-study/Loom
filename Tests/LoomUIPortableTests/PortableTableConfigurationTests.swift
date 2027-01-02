@@ -70,7 +70,6 @@ final class PortableTableConfigurationTests: XCTestCase {
         XCTAssertEqual(view.lazyViewportPadding, 0.125)
         XCTAssertTrue(view.suppressesRowMotion)
         XCTAssertTrue(view.surface.session.hostRules.suppressesRowMotion)
-        XCTAssertTrue(view.prewarmsListText)
         XCTAssertTrue(view.hostedViewsFollowScroll)
         XCTAssertFalse(view.aboveNativesInScrolls)
         XCTAssertFalse(view.liftsContentOverMedia)

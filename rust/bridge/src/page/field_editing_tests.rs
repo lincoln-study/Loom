@@ -1,11 +1,12 @@
 use super::{MORE, Reader, SPOKEN};
 use crate::page::{
-    Output,
+    Output, PageHandle,
     interaction::{SYSTEM, dispatch},
     stage::packet,
     step, with_page_snapshot,
 };
 use loom_runtime::{
+    access::Unattended,
     controls::{
         input_keys::{System, digit},
         keyboard::{COMMAND, SHIFT},
@@ -270,4 +271,23 @@ fn keypad_digits_append_and_advance_past_seconds() {
     page.draw();
     page.seen_time(8, 2, Some(59));
     page.part(1);
+}
+
+#[test]
+fn a_spoken_time_keeps_the_focus_and_follows_the_typing() {
+    let page = picker(9, 30, None);
+    let said = || {
+        let handle = crate::find::<PageHandle>(page.id).unwrap();
+        let mut guard = handle.lock().unwrap();
+        let page = &mut guard.as_mut().unwrap().page;
+        let time = page.named_instance("t").unwrap();
+        let node = page.spoken_nodes(&Unattended).unwrap().into_iter().find(|node| node.instance == time).unwrap();
+        (node.value.unwrap(), node.focused)
+    };
+    assert_eq!(said(), ("09:30".into(), true));
+    page.time_key(48);
+    for (digit, time) in [("4", "09:04"), ("5", "09:45")] {
+        edit(&page, &[Int(12), Text(digit)]);
+        assert_eq!(said(), (time.into(), true));
+    }
 }

@@ -470,9 +470,19 @@ impl World {
 
     pub fn joint_impulse(&self, joint: i32) -> f32 {
         self.live_joint(joint).map_or(0.0, |j| {
+            let linear = length(j.linear_impulse);
+            let linear = if linear == f32::INFINITY
+                && j.linear_impulse.x.is_finite()
+                && j.linear_impulse.y.is_finite()
+            {
+                let (dx, dy) = (f64::from(j.linear_impulse.x), f64::from(j.linear_impulse.y));
+                (dx * dx + dy * dy).sqrt() as f32
+            } else {
+                linear
+            };
             [j.angular_impulse, j.motor_impulse, j.spring_impulse, j.lower_impulse, j.upper_impulse]
                 .into_iter()
-                .fold(length(j.linear_impulse), |most, impulse| max(most, impulse.abs()))
+                .fold(linear, |most, impulse| max(most, impulse.abs()))
         })
     }
 

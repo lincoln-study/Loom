@@ -198,8 +198,8 @@ impl PageLayout {
             let height = run.value(own.height, at).unwrap_or(own.height);
             Frame { x: own.x - own.width + shift.x + origin[0], y: own.y + shift.y + origin[1], width: own.width * 3., height }
         };
-        let Some([start, end]) = self.entrances.interval(e) else { return Some((frame(time), None)) };
-        let track = super::finite::Tracks::cut(start, end - start, |elapsed| {
+        let Some([start, end, duration]) = self.entrances.interval(e) else { return Some((frame(time), None)) };
+        let track = super::finite::Tracks::cut(start, duration, |elapsed| {
             let f = frame(start + elapsed);
             [f.x, f.y, f.width, f.height]
         });

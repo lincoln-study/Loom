@@ -191,11 +191,10 @@ final class LoomViewSharedTests: XCTestCase {
         view.setInteractionHidden(false, id: "tap")
 
         view.setGradientSpace("chat", offset: 0) { _ in LoomTheme.light.color(nil, default: "accent") }
-        view.setGradientSpaceOffset("chat", 24)
         view.removeGradientSpace("chat")
 
         var insideAppearance = false
-        LoomView.replaceAppearance { insideAppearance = LoomView.isReplacingAppearance }
+        LoomAppearance.change { insideAppearance = LoomView.isReplacingAppearance }
         XCTAssertTrue(insideAppearance)
         XCTAssertFalse(LoomView.isReplacingAppearance)
     }

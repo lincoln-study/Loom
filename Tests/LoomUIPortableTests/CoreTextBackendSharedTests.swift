@@ -19,11 +19,11 @@ final class CoreTextBackendSharedTests: XCTestCase {
         XCTAssertFalse(LoomCoreTextBackend.LabelLayout.reusing(first, label, lineLimit: 1, truncation: end, width: 120, alignment: .center) === first)
         XCTAssertFalse(LoomCoreTextBackend.LabelLayout.reusing(first, other, lineLimit: 1, truncation: end, width: 120, alignment: .leading) === first)
 
-        XCTAssertEqual(first.numberOfLines, 1)
+        XCTAssertEqual(first.lines.count, 1)
         XCTAssertGreaterThan(first.size.width, 0)
 
         let empty = LoomCoreTextBackend.LabelLayout(.empty, width: 100)
-        XCTAssertEqual(empty.numberOfLines, 0)
+        XCTAssertEqual(empty.lines.count, 0)
         XCTAssertEqual(empty.size, .zero)
         XCTAssertEqual(empty.lineHeight, 0)
     }
@@ -98,21 +98,14 @@ final class CoreTextBackendSharedTests: XCTestCase {
         let secondRequest = LoomTextRequest(text: LoomParsedSpans(plain: "second layout text"), font: FontSpec(size: 13), maxWidth: 160)
         let thirdRequest = LoomTextRequest(text: LoomParsedSpans(plain: "third layout text"), font: FontSpec(size: 13), maxWidth: 160)
 
-        XCTAssertEqual(backend.shapedCount, 0)
-        XCTAssertEqual(backend.cachedLayouts, 0)
-
         let first = try XCTUnwrap(backend.coreLayout(firstRequest, theme: .light))
         let hit = try XCTUnwrap(backend.coreLayout(firstRequest, theme: .light))
         XCTAssertTrue(first === hit)
-        XCTAssertEqual(backend.shapedCount, 1)
-        XCTAssertEqual(backend.cachedLayouts, 1)
 
         _ = try XCTUnwrap(backend.coreLayout(secondRequest, theme: .light))
         _ = try XCTUnwrap(backend.coreLayout(thirdRequest, theme: .light))
-        XCTAssertEqual(backend.shapedCount, 3)
         let promoted = try XCTUnwrap(backend.coreLayout(firstRequest, theme: .light))
         XCTAssertTrue(first === promoted)
-        XCTAssertEqual(backend.shapedCount, 3)
 
         XCTAssertEqual(backend.width("", font: FontSpec(size: 13), trailingWhitespace: false, palette: LoomTheme.light), 0)
         let tight = backend.width("hello   ", font: FontSpec(size: 13), trailingWhitespace: false, palette: LoomTheme.light)
@@ -124,12 +117,10 @@ final class CoreTextBackendSharedTests: XCTestCase {
         LoomTextMetrics.setHostFonts { size, weight in LoomFont.systemFont(ofSize: size + 2, weight: weight) }
         let afterFontChange = try XCTUnwrap(backend.coreLayout(firstRequest, theme: .light))
         XCTAssertFalse(promoted === afterFontChange)
-        XCTAssertEqual(backend.shapedCount, 4)
 
         LoomTextShapers.current = previousShaper
         let afterShaperChange = try XCTUnwrap(backend.coreLayout(firstRequest, theme: .light))
         XCTAssertFalse(afterFontChange === afterShaperChange)
-        XCTAssertEqual(backend.shapedCount, 5)
     }
 
     func testLabelFittingNeverOverflowsAndPreservesTailAttributes() throws {

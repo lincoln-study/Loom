@@ -36,7 +36,6 @@ public final class LoomImageCache<Key: Hashable> {
     private var previews = Order()
     private var ownedSets = 0
     var bytes: Int { ready.bytes + previews.bytes }
-    var previewBytes: Int { previews.bytes }
     var previewCount: Int { entries.count - ready.count }
     let byteLimit: Int
     let countLimit: Int

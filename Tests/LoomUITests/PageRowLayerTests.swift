@@ -331,18 +331,16 @@ final class PageRowLayerTests: VisibleWindowTestCase {
         let view = try shown(openPage(source, width: 100, height: 100, state: ["rows": .list((0..<200).map(Value.int))], trust: .app))
         view.window?.orderFrontRegardless()
         view.structuralAnimation = 0.4
-        view.updateNow()
+        view.fadesOffscreenListMoves = true
         XCTAssertTrue(view.runtime.applyListOps("rows", [.move(key: .int(40), to: 1)]))
-
         view.updateNow()
         XCTAssertEqual(view.pageRect(id: "row40", skipHidden: false, layoutOnly: true)?.minY, 20)
-        func enters(_ parent: CALayer) -> Bool {
-            guard !parent.isHidden, parent.opacity > 0 else { return false }
-            let fades = (parent.animationKeys() ?? []).compactMap { parent.animation(forKey: $0) as? CABasicAnimation }
-            if fades.contains(where: { $0.keyPath == "opacity" && $0.fromValue as? NSNumber == 0 && $0.duration == 0.4 }) { return true }
-            return (parent.sublayers ?? []).contains(where: enters)
-        }
-        XCTAssertTrue(enters(try XCTUnwrap(view.layer))); XCTAssertTrue(view.session.lazyForEaches.isEmpty)
+        let row = try XCTUnwrap(view.attachmentLayers(id: "row40").first)
+        XCTAssertTrue(sequence(first: row, next: \.superlayer).allSatisfy { !$0.isHidden && $0.opacity > 0 })
+        let fade = try LoomUITests.rows("opacity", row)
+        XCTAssertEqual(fade.path, "opacity")
+        XCTAssertEqual([fade.seconds, fade.at(0), fade.at(1)], [0.4, 0, 1])
+        XCTAssertTrue(view.session.lazyForEaches.isEmpty)
     }
 
     func testANewRowDoesNotStartWhereTheRowWhoseLayersItTookWas() throws {

@@ -58,12 +58,6 @@ public final class LoomThemeImages {
         }
     }
 
-    var landedCount: Int {
-        stateLock.lock()
-        defer { stateLock.unlock() }
-        return landed.count
-    }
-
     private func land(_ name: String) {
         visibleGate.lock()
         while visibleWaiters > 0 { visibleGate.wait() }

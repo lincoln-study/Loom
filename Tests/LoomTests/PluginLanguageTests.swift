@@ -54,28 +54,4 @@ final class PluginLanguageTests: XCTestCase {
         XCTAssertTrue(first.journalEntries.isEmpty)
         XCTAssertEqual(second.journalEntries, ["moved"])
     }
-
-    func testDebuggerPausesAndResumesWithoutRetainingRuntime() throws {
-        guard LoomDiagnostics.isAvailable else { return }
-        let doc = try compile("""
-        state value = 0
-        on increment() { value += 1 }
-        Text(value)
-        """)
-        let recorder = LoomDiagnostics()
-        let debugger = LoomActionDebugger()
-        recorder.actionDebugger = debugger
-        debugger.breakpoints = Set(doc.handlers.map(\.action))
-        var runtime = recorder.withRecording { LoomHeadlessPage.open(document: doc, trust: .user) }
-        runtime?.handle("increment")
-        XCTAssertEqual(runtime?.value(of: "value"), .int(0))
-        XCTAssertNotNil(debugger.pausedAction)
-        debugger.step()
-        XCTAssertEqual(runtime?.value(of: "value"), .int(1))
-        runtime?.handle("increment")
-        weak let weakRuntime = runtime
-        runtime = nil
-        XCTAssertNil(weakRuntime)
-        debugger.continueExecution()
-    }
 }

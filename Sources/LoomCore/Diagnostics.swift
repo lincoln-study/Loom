@@ -11,7 +11,6 @@ public final class LoomDiagnostics {
     }
 
     public var onEntry: ((Entry) -> Void)?
-    public var actionDebugger: LoomActionDebugger?
 
     public init() {}
 
@@ -38,50 +37,6 @@ public final class LoomDiagnostics {
     public func record(_ kind: String, _ name: String, arguments: [Value]? = nil, value: Value? = nil, previous: Value? = nil, started: UInt64? = nil) {
         onEntry?(Entry(kind: kind, name: name, arguments: arguments, value: value, previous: previous,
                        durationMs: started.map { Double(DispatchTime.now().uptimeNanoseconds - $0) / 1_000_000 }))
-    }
-}
-
-public final class LoomActionDebugger {
-    public var breakpoints: Set<Int32> = []
-    public var onPause: ((Int32?) -> Void)?
-    public private(set) var pausedAction: Int32?
-    private var pauseNext = false
-    private var resume: (() -> Void)?
-
-    public init() {}
-
-    public func step() {
-        pauseNext = true
-        resumePaused()
-    }
-
-    public func continueExecution() {
-        pauseNext = false
-        resumePaused()
-    }
-
-    public func reset() {
-        pauseNext = false
-        resume = nil
-        pausedAction = nil
-        onPause?(nil)
-    }
-
-    func intercept(_ action: Int32, resume: @escaping () -> Void) -> Bool {
-        guard pausedAction == nil, pauseNext || breakpoints.contains(action) else { return false }
-        pauseNext = false
-        pausedAction = action
-        self.resume = resume
-        onPause?(action)
-        return true
-    }
-
-    private func resumePaused() {
-        let continuation = resume
-        resume = nil
-        pausedAction = nil
-        onPause?(nil)
-        continuation?()
     }
 }
 

@@ -73,7 +73,7 @@ final class HostedTextMorphTests: DesktopStageTextTestCase {
         var words = 0, looks = 0
         view.setPointerCursor { point in
             looks += 1
-            return view.concealsSpoiler(at: point) || view.nativeParagraphLink(at: point) != nil ? "pointingHand" : nil
+            return view.link(at: point) != nil ? "pointingHand" : nil
         }
         LoomAccessibilityRole.crossing = { _, sent in if sent.contains("markText") { words += 1 } }
         defer { LoomAccessibilityRole.crossing = nil }
@@ -84,8 +84,9 @@ final class HostedTextMorphTests: DesktopStageTextTestCase {
         }
         XCTAssertGreaterThan(looks, 5)
         XCTAssertEqual(words, 0)
-        XCTAssertEqual(view.nativeParagraphWordRange(at: CGPoint(x: place.midX, y: place.midY)), NSRange(location: 6, length: 5))
-        XCTAssertEqual(words, 1)
+        screen.click(CGPoint(x: place.midX, y: place.midY), clicks: 2)
+        XCTAssertEqual(view.selectedText, "brave")
+        XCTAssertGreaterThan(words, 0)
     }
 
     func testASelectedHostTextAsksItsBoxesOnlyForAnotherSelectionOrLayout() throws {

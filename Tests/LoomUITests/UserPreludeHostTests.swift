@@ -78,11 +78,12 @@ final class UserPreludeHostTests: XCTestCase {
         try writeComponents("let pageInset = 40")
         let store = LoomUserPrelude()
         let resolver = install(store)
-        XCTAssertEqual(text(resolver.resolve(id: "settings.main", bundled: try bundled("settings.main")).0), "40")
-        XCTAssertEqual(store.retainedDocuments.count, 1)
+        let main = try bundled("settings.main")
+        XCTAssertEqual(text(resolver.resolve(id: "settings.main", bundled: main).0), "40")
+        let before = store.counters.decodes
         LoomCaches.purge()
-        XCTAssertEqual(store.retainedDocuments.count, 0)
-        XCTAssertEqual(store.retainedDocuments.cost, 0)
+        XCTAssertEqual(text(resolver.resolve(id: "settings.main", bundled: main).0), "40")
+        XCTAssertEqual(store.counters.decodes, before + 1)
     }
 
     func testOpenScreensFollowTheComponentsFileThroughTheWatcher() throws {
@@ -114,14 +115,12 @@ final class UserPreludeHostTests: XCTestCase {
         XCTAssertEqual(afterWrite.first, .userPreludeFallback(components, LoomUserPrelude.waitingReason), "the screen shows its served document until it is warm")
         XCTAssertEqual(afterWrite.last, .userPrelude(components), "then it reloads with the recompiled document")
         XCTAssertEqual(text(resolver.resolve(id: "settings.main", bundled: bundled).0), "40")
-        XCTAssertEqual(watcher.userPrelude.retainedScreens, 5, "three compiled screens and two ineligible ones")
 
         try FileManager.default.removeItem(at: components)
         try? FileManager.default.removeItem(at: LoomScreenResolver.signatureURL(components))
         let afterRemove = settle()
         XCTAssertEqual(afterRemove.last, .bundled, "removing the file brings the served screen back")
         XCTAssertFalse(watcher.userPrelude.isActive)
-        XCTAssertEqual(watcher.userPrelude.retainedScreens, 0, "removing the file drops the whole index")
         XCTAssertEqual(resolver.resolve(id: "settings.main", bundled: bundled).0, bundled)
         withExtendedLifetime(subscription) {}
     }

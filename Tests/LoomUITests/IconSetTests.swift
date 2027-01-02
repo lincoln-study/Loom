@@ -82,8 +82,6 @@ final class IconSetTests: XCTestCase {
         let image = try XCTUnwrap(first.image(named: "search"))
         XCTAssertTrue(first.image(named: "search") == image)
         XCTAssertNil(first.image(named: "gear"))
-        XCTAssertEqual(first.cachedImages, 1)
-        XCTAssertEqual(second.cachedImages, 0)
         XCTAssertEqual(image.size, NSSize(width: 20, height: 20))
         let shared = LoomIconRaster.shared.statistics
         XCTAssertNotNil(image.cgImage(scale: 2))

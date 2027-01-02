@@ -13,6 +13,7 @@ enum Act {
     Type(&'static str),
     Paste(&'static str),
     Key(&'static str, i64),
+    Keys(&'static [(&'static str, i64)]),
     Wheel(f64, f64),
     Set(&'static str, &'static str),
     Call(&'static str),
@@ -111,6 +112,7 @@ impl Page {
             Type(letters) => _ = self.edit(&[int(12), text(letters)]),
             Paste(letters) => _ = self.edit(&[int(13), text(letters)]),
             Key(name, flags) => self.press_key(name, flags),
+            Keys(keys) => keys.iter().for_each(|&(name, flags)| self.press_key(name, flags)),
             Wheel(y, dy) => self.act(lists::Act::Wheel { at: [150., y], by: [0., dy], precise: true }),
             Set(name, value) => self.set(name, text(value)),
             Call(name) => self.send(&[int(1), text(name), list(&[])]),
@@ -203,7 +205,7 @@ fn a_time_picker_takes_clicks_digits_tab_and_escape() {
     const ACTS: [(&str, Act); 29] = [
         ("beside the digits", Click(4., 45.)), ("nothing is chosen", Type("1")), ("minutes", Click(60., 45.)), ("3", Type("3")), ("38", Type("8")), ("letter", Type("x")),
         ("seconds", Type("4")), ("still", Click(4., 45.)), ("left", key("left")), ("right", key("right")), ("up", key("up")), ("tab out", key("tab")), ("kept", Type("2")),
-        ("kept again", Type("3")), ("tab", key("tab")), ("tab back", Key("tab", SHIFT)), ("into the time", Key("tab", SHIFT)), ("hours", Type("2")), ("23", Type("9")),
+        ("kept again", Type("3")), ("tab", key("tab")), ("tab back", Key("tab", SHIFT)), ("into the time", Keys(&[("tab", SHIFT), ("left", 0), ("left", 0)])), ("hours", Type("2")), ("23", Type("9")),
         ("field", Click(4., 15.)), ("field text", Type("ab")), ("beside again", Click(4., 45.)), ("still the field", Type("c")), ("hours again", Click(29., 45.)),
         ("off", Click(29., 105.)), ("after off", Type("7")), ("chosen", Click(91., 45.)), ("escape", key("escape")), ("gone", Type("5")),
     ];

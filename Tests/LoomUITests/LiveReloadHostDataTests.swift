@@ -65,7 +65,7 @@ final class LiveReloadHostDataTests: LoomUITestCase {
         view.scroll(try XCTUnwrap(view.scrollElement(id: "first")), by: 125)
         view.scroll(try XCTUnwrap(view.scrollElement(id: "second")), by: 80)
         let next = try screen("New")
-        LoomMacPageView.replaceAppearance { view.reload(context: LoomUIContext(theme: .dark, localize: { $0 }), document: next) }
+        LoomAppearance.change { view.reload(context: LoomUIContext(theme: .dark, localize: { $0 }), document: next) }
         XCTAssertEqual(view.scrollElement(id: "first")?.scrollOffset.y, 125)
         XCTAssertEqual(view.scrollElement(id: "second")?.scrollOffset.y, 80)
         let editor = try XCTUnwrap(window.firstResponder as? NSText)
@@ -91,7 +91,7 @@ final class LiveReloadHostDataTests: LoomUITestCase {
             view.scrollWheel(with: wheel(dx: -distance), at: CGPoint(x: frame.midX, y: frame.midY))
             XCTAssertEqual(view.element(id: "strip")?.scrollOffset.x, expected)
             let next = try screen("New")
-            LoomMacPageView.replaceAppearance { view.reload(context: LoomUIContext(theme: .dark, localize: { $0 }), document: next) }
+            LoomAppearance.change { view.reload(context: LoomUIContext(theme: .dark, localize: { $0 }), document: next) }
             XCTAssertEqual(view.element(id: "strip")?.scrollOffset.x, expected)
         }
     }

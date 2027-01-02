@@ -271,6 +271,7 @@ pub enum Event<'a> {
     Rows(InstanceId, Range<u32>),
     RowsWith(InstanceId, Range<u32>, &'a [u32]),
     Set(SlotId, Input<'a>),
+    FieldText(SlotId, &'a str),
     Edit {
         slot: SlotId,
         head: usize,
@@ -2558,7 +2559,7 @@ impl<'a> Session<'a> {
         positions
     }
 
-    fn set_scalar_tree(&mut self, slot: SlotId, input: Write<'_>) -> Result<bool> {
+    fn set_scalar_tree(&mut self, slot: SlotId, input: Write<'_>, field_text: bool) -> Result<bool> {
         let index = slot.0 as usize;
         let old = *self.frame.slots.get(index).ok_or(Error::InvalidReference)?;
         let revision = self
@@ -2594,7 +2595,7 @@ impl<'a> Session<'a> {
             };
             let outcome = (|| {
                 let value = input.value(&mut turn)?;
-                turn.assign(slot, value)?;
+                turn.assign_input(slot, value, field_text)?;
                 if turn.state.written.is_empty() {
                     unchanged = !matches!(input, Write::Handler { .. });
                     return Ok(None);
@@ -2867,6 +2868,7 @@ impl<'a> Session<'a> {
         let write = match events {
             _ if crate::journal::active() || crate::journal::watching() => None,
             [Event::Set(slot, value)] => Some((*slot, Write::Direct(*value))),
+            [Event::FieldText(slot, text)] => Some((*slot, Write::Direct(Input::Text(text)))),
             &[Event::Edit { slot, head, tail, items }] => Some((slot, Write::Edit { slot, head, tail, items })),
             [Event::Source { slot, value, .. }]
                 if !self
@@ -2883,7 +2885,7 @@ impl<'a> Session<'a> {
             _ => None,
         };
         if let Some((slot, input)) = write
-            && (self.trust == Trust::App || matches!(events, [Event::Set(..)]) && self.frame.watches.is_empty() && leaving.is_empty())
+            && (self.trust == Trust::App || matches!(events, [Event::Set(..) | Event::FieldText(..)]) && self.frame.watches.is_empty() && leaving.is_empty())
             && !self
                 .frame
                 .subscriptions
@@ -2892,7 +2894,7 @@ impl<'a> Session<'a> {
             && !self.frame.dependencies.rebuilds(slot)
             && !self.frame.is_watched(slot)
             && self.frame.arena.used_bytes() < self.compact_at
-            && match self.set_scalar_tree(slot, input) {
+            && match self.set_scalar_tree(slot, input, matches!(events, [Event::FieldText(..)])) {
                 Err(Error::Limit("value arena")) => false,
                 result => result?,
             }
@@ -2928,7 +2930,7 @@ impl<'a> Session<'a> {
             .revision
             .checked_add(1)
             .ok_or(Error::Limit("revision"))?;
-        let direct = matches!(events, [Event::Set(..) | Event::ListOps { generation: None, .. }]) && self.frame.watches.is_empty()
+        let direct = matches!(events, [Event::Set(..) | Event::FieldText(..) | Event::ListOps { generation: None, .. }]) && self.frame.watches.is_empty()
             && self.frame.subscriptions.is_empty() && leaving.is_empty();
         let mut reuse = (self.trust == Trust::App || direct)
             && self.frame.arena.used_bytes() < self.compact_at
@@ -2945,7 +2947,7 @@ impl<'a> Session<'a> {
             next.edit_positions = self.frame.edit_positions.as_ref().map(|_| Vec::new());
             next.records_handlers = self.frame.records_handlers;
             if !self.frame.watches.is_empty()
-                && (self.projects_changes && events.iter().any(|e| matches!(e, Event::Set(..)))
+                && (self.projects_changes && events.iter().any(|e| matches!(e, Event::Set(..) | Event::FieldText(..)))
                     || self.batches_activations && events.iter().any(|e| matches!(e, Event::UserActivation { .. })))
             {
                 next.deferred_changes = Some(Box::default());
@@ -3446,6 +3448,13 @@ impl<'a> Session<'a> {
                 Event::Edit { slot, head, tail, items } => {
                     let value = turn.edited(slot, head, tail, items)?;
                     turn.assign(slot, value)?;
+                }
+                Event::FieldText(slot, text) => {
+                    let mark = turn.state.arena.mark();
+                    let written = turn.state.written.len();
+                    let value = Input::Text(text).value(&self.document.constants, &mut turn.state.arena)?;
+                    turn.assign_input(slot, value, true)?;
+                    if turn.state.written.len() == written { turn.state.arena.rewind(mark); }
                 }
                 Event::Set(slot, input) => {
                     let mark = turn.state.arena.mark();

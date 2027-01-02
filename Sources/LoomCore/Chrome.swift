@@ -26,35 +26,14 @@ public struct LoomBarButtonSpec: Equatable {
     }
 
     public static func parse(_ value: Value?) -> [LoomBarButtonSpec] {
-        guard case let .list(items)? = value else { return [] }
-        var specs: [LoomBarButtonSpec] = []
-        var seen = Set<String>()
-        for (index, item) in items.enumerated() {
-            guard case let .record(record) = item else { continue }
-            let kind: Kind
-            if let title = record["title"]?.asString {
-                kind = .text(title)
-            } else if let image = record["image"]?.asString {
-                kind = .image(image)
-            } else {
-                continue
-            }
-            let id = record["id"]?.asString ?? "\(index)"
-            guard seen.insert(id).inserted else { continue }
-            specs.append(LoomBarButtonSpec(
-                id: id,
-                kind: kind,
-                label: record["label"]?.asString,
-                hidden: record["hidden"]?.isTruthy ?? false,
-                enabled: record["enabled"]?.isTruthy ?? true,
-                menu: record["menu"]?.isTruthy ?? false
-            ))
+        guard let value, var reader = loomPageAsk([.string("chrome"), .string("barButtons"), value]),
+              let count = reader.count() else { return [] }
+        return (0..<count).compactMap { _ in
+            guard let id = reader.text(), let bits = reader.byte(), let content = reader.text() else { return nil }
+            let label = bits & 16 != 0 ? reader.text() : nil
+            return LoomBarButtonSpec(id: id, kind: bits & 1 != 0 ? .text(content) : .image(content), label: label,
+                                     hidden: bits & 2 != 0, enabled: bits & 4 != 0, menu: bits & 8 != 0)
         }
-        return specs
-    }
-
-    public static func sameButtons(_ a: [LoomBarButtonSpec], _ b: [LoomBarButtonSpec]) -> Bool {
-        a.count == b.count && zip(a, b).allSatisfy { $0.id == $1.id && $0.kind.isText == $1.kind.isText && $0.menu == $1.menu }
     }
 }
 
@@ -72,26 +51,18 @@ public struct LoomSectionsSpec: Equatable {
     }
 
     public static func parse(_ value: Value?) -> LoomSectionsSpec? {
-        guard case let .record(record)? = value, case let .list(items)? = record["titles"] else { return nil }
-        let titles = items.compactMap { $0.asString }
-        guard !titles.isEmpty else { return nil }
-        return LoomSectionsSpec(
-            titles: titles,
-            selected: record["selected"]?.asInt ?? 0,
-            label: record["label"]?.asString,
-            ids: record["ids"]?.asList.map { $0.map { $0.text } }
-        )
+        guard let value, var reader = loomPageAsk([.string("chrome"), .string("sections"), value]),
+              reader.byte() == 1, let titles = reader.items({ $0.text() }),
+              let selected = reader.integer(8), let hasLabel = reader.byte() else { return nil }
+        let label = hasLabel == 1 ? reader.text() : nil
+        let ids = reader.byte() == 1 ? reader.items({ $0.text() }) : nil
+        return LoomSectionsSpec(titles: titles, selected: Int(selected), label: label, ids: ids)
     }
 
     public static func reselect(previous: [String], selected: Int, in ids: [String]) -> Int {
-        guard !ids.isEmpty else { return 0 }
-        guard previous.indices.contains(selected) else { return min(max(0, selected), ids.count - 1) }
-        for index in stride(from: selected, through: 0, by: -1) {
-            if let found = ids.firstIndex(of: previous[index]) {
-                return found
-            }
-        }
-        return ids.count - 1
+        guard var reader = loomPageAsk([.string("chrome"), .string("reselect"), .list(previous.map(Value.string)), .int(selected), .list(ids.map(Value.string))]),
+              let result = reader.integer(8) else { return 0 }
+        return Int(result)
     }
 
     public static func selecting(_ index: Int, in value: Value?) -> Value {

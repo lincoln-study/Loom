@@ -48,9 +48,7 @@ final class PortableListMembersTests: HeldMotionTestCase {
         XCTAssertEqual(view.lazyKeep, 4)
         XCTAssertEqual(view.renderMargins.create, 200)
         XCTAssertEqual(view.renderMargins.keep, 520)
-        XCTAssertTrue(view.prewarmsListText)
         XCTAssertTrue(view.shapesOffMain)
-        XCTAssertTrue(view.coalescesListScrollUpdates)
         XCTAssertFalse(view.rigidListRows)
         XCTAssertFalse(view.fadesOffscreenListMoves)
         XCTAssertNil(view.listMoveBackdrop)
@@ -68,16 +66,12 @@ final class PortableListMembersTests: HeldMotionTestCase {
         view.renderMargins = (0, 140)
         XCTAssertEqual(view.renderMargins.keep, 140)
         view.lazyKeep = 10
-        view.prewarmsListText = false
         view.shapesOffMain = false
-        view.coalescesListScrollUpdates = false
         view.rigidListRows = true
         view.fadesOffscreenListMoves = true
         view.listMoveBackdrop = "card"
         XCTAssertEqual(view.lazyKeep, 10)
-        XCTAssertFalse(view.prewarmsListText)
         XCTAssertFalse(view.shapesOffMain)
-        XCTAssertFalse(view.coalescesListScrollUpdates)
         XCTAssertTrue(view.rigidListRows)
         XCTAssertTrue(view.fadesOffscreenListMoves)
         XCTAssertEqual(view.listMoveBackdrop, "card")

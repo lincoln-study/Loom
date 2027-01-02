@@ -295,6 +295,15 @@ fn a_labelled_view_is_read_unless_it_holds_readable_views() {
 }
 
 #[test]
+fn a_time_picker_says_its_name_and_its_time() {
+    let time = r#"TimePicker(time: ["hours": 9, "minutes": 5])"#;
+    reads(time, Group, "Time", words("09:05"));
+    reads(r#"TimePicker(time: ["hours": 23, "minutes": 0, "seconds": 7])"#, Group, "Time", words("23:00:07"));
+    reads(&format!(r#"{time}.accessibilityLabel("Opening Time")"#), Group, "Opening Time", words("09:05"));
+    reads(&format!(r#"{time}.accessibility("From", value: "nine")"#), Group, "From", words("nine"));
+}
+
+#[test]
 fn the_value_of_a_text_follows_its_role() {
     reads(r#"Text(" Hello ")"#, StaticText, "Hello", words("Hello"));
     reads(r#"Text("5").accessibility("Five")"#, StaticText, "Five", words("Five"));

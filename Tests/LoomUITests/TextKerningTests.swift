@@ -1,4 +1,5 @@
 import AppKit
+import CLoomMacDisplay
 import XCTest
 @testable import LoomCompiler
 @testable import LoomCore
@@ -7,9 +8,11 @@ import XCTest
 final class TextKerningTests: XCTestCase {
     private func box(_ source: String, width: CGFloat = 600, theme: LoomTheme = .light, state: String = "") throws -> (TextBox, LoomMacPageView) {
         let view = try openPage("\(state)\nZStack(alignment: .topLeading) { \(source) }", width: width, height: 200, theme: theme, encoded: true)
-        var found: TextBox?
-        view.tree.forEachDescendant { if $0.style.id == "t" { found = $0.textLayout as? TextBox } }
-        return (try XCTUnwrap(found), view)
+        return (try drawn(view), view)
+    }
+
+    private func drawn(_ view: LoomMacPageView) throws -> TextBox {
+        try XCTUnwrap(view.attachmentLayers(id: "t").lazy.compactMap(LoomMacKeptPaint).compactMap { ($0 as? PaintedText)?.box ?? ($0 as? (LiveTextLayer, TextBox))?.1 }.first)
     }
 
     private func positions(_ line: CTLine) -> [CGFloat] {
@@ -26,7 +29,7 @@ final class TextKerningTests: XCTestCase {
     func testKerningMatchesAttributedStringKern() throws {
         for (text, kern) in [("0000 0000 0000", 0.9), ("UQAR EBVW 7c2G", 0.55), ("Sakura Foxes", -0.4)] {
             let (kerned, _) = try box("Text(\"\(text)\").font(size: 13).kerning(\(kern)).id(\"t\")")
-            let (plain, _) = try box("Text(\"\(text)\").font(size: 13).id(\"t\")")
+            let (plain, _) = try box("Text(\"\(text)\").font(size: 13).kerning(k).id(\"t\")", state: "state k = 0")
             let attributed = NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: 13), .kern: CGFloat(kern)])
             let host = try XCTUnwrap(TextSystem.shapeAttributedText(attributed, maxWidth: .greatestFiniteMagnitude, alignment: .leading))
             XCTAssertEqual(kerned.size.width, host.size.width, accuracy: 0.01, text)
@@ -69,11 +72,9 @@ final class TextKerningTests: XCTestCase {
         let (first, view) = try box("Text(\"abc def\").kerning(k).id(\"t\")", state: "state k = 0\non wider { k = 2 }")
         XCTAssertTrue(view.handle("wider"))
         view.updateNow()
-        var element: Element?
-        view.runtime.root.forEachDescendant { if $0.style.id == "t" { element = $0 } }
-        let wider = try XCTUnwrap(element?.textLayout as? TextBox)
+        let wider = try drawn(view)
         XCTAssertEqual(wider.size.width, first.size.width + 14, accuracy: 1)
-        XCTAssertEqual(Double(element?.frame.width ?? 0), Double(wider.size.width), accuracy: 0.5)
+        XCTAssertEqual(Double(try XCTUnwrap(view.element(id: "t")).frame.width), Double(wider.size.width), accuracy: 0.5)
     }
 
     func testKerningOnANativeMenloFontMatchesTheHostAddressGrid() throws {

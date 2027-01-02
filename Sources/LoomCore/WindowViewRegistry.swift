@@ -68,8 +68,6 @@ public final class LoomWindowViewRegistry<Window: AnyObject, View: AnyObject> {
         return result
     }
 
-    public var trackedWindowCount: Int { windows.count }
-
     private func live(_ entry: WindowViews, key: ObjectIdentifier) -> [View] {
         var result: [View] = []
         var dead: [ObjectIdentifier] = []

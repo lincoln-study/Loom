@@ -754,6 +754,48 @@ VStack(spacing: 4) {
     assert_eq!(by_id("echo").string("text"), Some("<redacted>"));
 }
 
+#[test]
+fn tree_applies_flags_per_element_instance_when_ids_repeat() {
+    let source = r#"meta width = 300
+meta height = 200
+state first = "one"
+state second = "two"
+VStack(spacing: 4) {
+    Button("Off") { first = "" }.disabled(true).id("dup")
+    Button("On") { second = "" }.id("dup")
+    TextField("First", text: $first).id("field")
+    TextField("Second", text: $second).id("field")
+    Text("Hidden").opacity(0).hidden(true).id("vis")
+    Text("Shown").id("vis")
+}
+"#;
+    let s = Session::start_with(source, true);
+    s.ok("click", "\"id\":\"field\"");
+    let reply = s.ok("tree", "");
+    let elements = reply.field("loom").as_list().unwrap()[0]
+        .field("elements")
+        .as_list()
+        .unwrap();
+    let all_by_id = |id: &str| {
+        elements
+            .iter()
+            .filter(|e| e.string("id") == Some(id))
+            .collect::<Vec<_>>()
+    };
+    let dups = all_by_id("dup");
+    assert_eq!(dups.len(), 2);
+    assert_eq!(dups[0].field("disabled"), &Value::Bool(true));
+    assert_eq!(dups[1].field("disabled"), &Value::Null);
+    let fields = all_by_id("field");
+    assert_eq!(fields.len(), 2);
+    assert_eq!(fields[0].field("focused"), &Value::Bool(true));
+    assert_eq!(fields[1].field("focused"), &Value::Null);
+    let vis = all_by_id("vis");
+    assert_eq!(vis.len(), 2);
+    assert_eq!(vis[0].field("offscreen"), &Value::Bool(true));
+    assert_eq!(vis[1].field("offscreen"), &Value::Null);
+}
+
 fn decode_base64(input: &str) -> Vec<u8> {
     loom_wire_bytes::decode_base64(input.as_bytes())
         .unwrap_or_else(|| panic!("invalid base64: {input}"))

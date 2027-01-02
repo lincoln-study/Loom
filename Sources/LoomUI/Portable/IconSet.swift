@@ -32,10 +32,4 @@ public final class LoomIconSet: LoomIconCatalog {
         images[name] = image
         return image
     }
-
-    public var cachedImages: Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return images.count
-    }
 }

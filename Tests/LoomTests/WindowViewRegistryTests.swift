@@ -18,7 +18,6 @@ final class WindowViewRegistryTests: XCTestCase {
         registry.attach(v1, to: w1)
         registry.attach(v2, to: w1)
         XCTAssertEqual(registry.attachedViewCount(in: w1), 2)
-        XCTAssertEqual(registry.trackedWindowCount, 1)
 
         v2.window = w2
         XCTAssertEqual(registry.attachedViewCount(in: w1), 1)
@@ -27,7 +26,6 @@ final class WindowViewRegistryTests: XCTestCase {
         XCTAssertTrue(liveW1[0] === v1)
 
         registry.detach(v1, from: w1)
-        XCTAssertEqual(registry.trackedWindowCount, 0)
         XCTAssertTrue(registry.views(of: w1).isEmpty)
     }
 
@@ -40,13 +38,11 @@ final class WindowViewRegistryTests: XCTestCase {
 
         v = nil
         XCTAssertTrue(registry.views(of: w!).isEmpty)
-        XCTAssertEqual(registry.trackedWindowCount, 0)
 
         var temporaryView: FakeView? = FakeView(w)
         registry.attach(temporaryView!, to: w!)
         temporaryView = nil
         w = nil
         XCTAssertTrue(registry.allViews().isEmpty)
-        XCTAssertEqual(registry.trackedWindowCount, 0)
     }
 }

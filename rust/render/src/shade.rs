@@ -1102,11 +1102,14 @@ impl BuiltinShade<'_> {
 
     fn shimmer(&self, content: &Content<'_>) -> Vec<u8> {
         const SLANT: f32 = 0.3;
+        const STEP: usize = 16;
+        const M: usize = 4096;
+        const M_F64: f64 = M as f64;
+        const INV_M: f64 = 1.0 / M_F64;
         let (light, width, period) = (premultiplied(self.arguments[0], WHITE), self.number(1, 0.35), self.number(2, 1.6));
         let span = (self.size[0] + self.size[1] * SLANT).max(1.);
         let turn = self.time / period;
         let band = (turn - turn.floor()) * (1. + 2. * width) - width;
-        const STEP: usize = 16;
         let bounded = width > 0. && light[..3].iter().all(|v| v.is_finite());
         let cols = content.columns;
         let rows_count = content.rows;
@@ -1114,10 +1117,111 @@ impl BuiltinShade<'_> {
         let oy = content.origin[1];
         let dx = content.density[0];
         let dy = content.density[1];
+        let non_neg_light = light[0] >= 0. && light[1] >= 0. && light[2] >= 0.;
+        let light_max = light[0].abs().max(light[1].abs()).max(light[2].abs());
+        let affine_ok = bounded
+            && width.is_finite()
+            && band.is_finite()
+            && span.is_finite()
+            && dx.is_finite()
+            && (1e-12..=1e12).contains(&dx)
+            && dy.is_finite()
+            && dy != 0.0
+            && light_max <= 16.0
+            && (dx * span * width).is_normal();
+        let dx_d = f64::from(dx);
+        let dy_d = f64::from(dy);
+        let ox_d = f64::from(ox);
+        let oy_d = f64::from(oy);
+        let span_d = f64::from(span);
+        let width_d = f64::from(width);
+        let band_d = f64::from(band);
+        let slope_d = 1.0 / (dx_d * span_d * width_d);
+        let slope_f = slope_d as f32;
+        let slope_m = (slope_d * M_F64) as f32;
+        let l_255_d = [
+            f64::from(light[0]) * 255.0 * 0.6,
+            f64::from(light[1]) * 255.0 * 0.6,
+            f64::from(light[2]) * 255.0 * 0.6,
+        ];
+        let max_x = cols as f64;
+        let y_sl_max = ((rows_count as f64 + 0.5 + oy_d.abs()) / dy_d.abs()) * f64::from(SLANT) * (1.0 + 1e-6);
+        let row_u_err = |y_sl_abs: f64, intercept_d: f64| -> f64 {
+            let e_x = (max_x + 0.5) * 1.192_092_9e-7;
+            let x_mag = max_x + 0.5 + ox_d.abs();
+            let e_sub = e_x + x_mag * 5.960_464_5e-8;
+            let xp_mag = x_mag / dx_d;
+            let e_xp = e_sub / dx_d + xp_mag * 5.960_464_5e-8;
+            let sum_mag = xp_mag + y_sl_abs;
+            let e_sum = e_xp + sum_mag * 5.960_464_5e-8;
+            let q_mag = sum_mag / span_d;
+            let e_q = e_sum / span_d + q_mag * 5.960_464_5e-8;
+            let off_mag = q_mag + band_d.abs();
+            let e_off = e_q + off_mag * 5.960_464_5e-8;
+            let e_u_orig = e_off / width_d + off_mag / width_d * 5.960_464_5e-8;
+            let s_f = f64::from(slope_f);
+            let i_mag = intercept_d.abs();
+            let e_u_aff = (s_f - slope_d).abs() * max_x
+                + i_mag * 5.960_464_5e-8
+                + f64::from(f32::MIN_POSITIVE)
+                + (s_f.abs() * max_x + i_mag) * 1.192_092_9e-7;
+            e_u_orig + e_u_aff
+        };
+        let intercept_mag_max = (((0.5 + ox_d.abs()) / dx_d + y_sl_max) / span_d + band_d.abs()) / width_d;
+        let t_margin = {
+            let e_orig = row_u_err(y_sl_max, intercept_mag_max);
+            let e_m_slope = (f64::from(slope_m) - slope_d * M_F64).abs() * max_x;
+            let u_m_mag = f64::from(slope_m).abs() * max_x + intercept_mag_max * M_F64;
+            let e_m_round = u_m_mag * 1.192_092_9e-7;
+            e_orig + (e_m_slope + e_m_round) * INV_M + 1e-6
+        };
+        let lut_ok = affine_ok
+            && non_neg_light
+            && content.pixels.len() >= 4096
+            && slope_f >= 1e-30
+            && slope_f.is_finite()
+            && slope_m >= 1e-30
+            && slope_m.is_finite()
+            && y_sl_max.is_finite()
+            && y_sl_max >= 0.0
+            && t_margin.is_finite()
+            && t_margin >= 0.0
+            && t_margin < 0.01;
+        let lut = lut_ok.then(|| {
+            let mut table = Box::new([[0u8; 4]; M + 1]);
+            let err_c = [
+                f64::from(light[0]) * 2.5e-4 + 0.002,
+                f64::from(light[1]) * 2.5e-4 + 0.002,
+                f64::from(light[2]) * 2.5e-4 + 0.002,
+            ];
+            let entry = |t_lo: f64, t_hi: f64| -> [u8; 4] {
+                let s_hi = 1.0 - t_lo * t_lo * (3.0 - 2.0 * t_lo);
+                let s_lo = 1.0 - t_hi * t_hi * (3.0 - 2.0 * t_hi);
+                let lo0 = (s_lo * l_255_d[0] + 0.5 - err_c[0]).clamp(0.5, 255.5) as u8;
+                let hi0 = (s_hi * l_255_d[0] + 0.5 + err_c[0]).clamp(0.5, 255.5) as u8;
+                let lo1 = (s_lo * l_255_d[1] + 0.5 - err_c[1]).clamp(0.5, 255.5) as u8;
+                let hi1 = (s_hi * l_255_d[1] + 0.5 + err_c[1]).clamp(0.5, 255.5) as u8;
+                let lo2 = (s_lo * l_255_d[2] + 0.5 - err_c[2]).clamp(0.5, 255.5) as u8;
+                let hi2 = (s_hi * l_255_d[2] + 0.5 + err_c[2]).clamp(0.5, 255.5) as u8;
+                if lo0 == hi0 && lo1 == hi1 && lo2 == hi2 {
+                    [lo0, lo1, lo2, 0]
+                } else {
+                    [lo0, lo1, lo2, 1]
+                }
+            };
+            for (k, slot) in table.iter_mut().take(M).enumerate() {
+                let t_lo = (k as f64 * INV_M - t_margin).clamp(0.0, 1.0);
+                let t_hi = ((k + 1) as f64 * INV_M + t_margin).clamp(0.0, 1.0);
+                *slot = entry(t_lo, t_hi);
+            }
+            table[M] = entry((1.0 - t_margin).clamp(0.0, 1.0), 1.0);
+            table
+        });
         let mut out = vec![0; content.pixels.len() * 4];
         let dst = out.as_chunks_mut::<4>().0;
         let n_workers = par_workers(content.pixels.len().saturating_mul(4), rows_count, 500_000, 260_000).min(4);
         let strip = strip_rows(rows_count, n_workers);
+        let lut_ref = lut.as_deref();
         par_strips(
             dst.chunks_mut(strip * cols).zip(content.pixels.chunks(strip * cols)).enumerate(),
             n_workers,
@@ -1129,36 +1233,192 @@ impl BuiltinShade<'_> {
                     .enumerate()
                 {
                     let y = ((y0 + ly) as f32 + 0.5 - oy) / dy;
+                    let y_sl = y * SLANT;
                     let offset = |x: usize| {
                         let x = (x as f32 + 0.5 - ox) / dx;
-                        (x + y * SLANT) / span - band
+                        (x + y_sl) / span - band
                     };
-                    let (mut start, mut end) = (0, cols);
-                    if bounded {
-                        while start + STEP <= end && offset(start + STEP - 1) <= -width {
-                            start += STEP;
-                        }
-                        while end >= start + STEP && offset(end - STEP) >= width {
-                            end -= STEP;
-                        }
-                    }
-                    for range in [0..start, end..cols] {
-                        for (pixel, &[r, g, b, a]) in row[range.clone()].iter_mut().zip(&source[range]) {
-                            *pixel = [r.min(a), g.min(a), b.min(a), a];
-                        }
-                    }
-                    for (x, (pixel, &[rb, gb, bb, ab])) in row[start..end].iter_mut().zip(&source[start..end]).enumerate() {
-                        let far = (offset(start + x).abs() / width).clamp(0., 1.);
-                        let r = f32::from(rb) / 255.;
-                        let g = f32::from(gb) / 255.;
-                        let b = f32::from(bb) / 255.;
-                        let a = f32::from(ab) / 255.;
+                    let exact = |x: usize, [rb, gb, bb, ab]: [u8; 4]| {
+                        let far = (offset(x).abs() / width).clamp(0., 1.);
+                        let r = U8_NORM[usize::from(rb)];
+                        let g = U8_NORM[usize::from(gb)];
+                        let b = U8_NORM[usize::from(bb)];
+                        let a = U8_NORM[usize::from(ab)];
                         let share = (1. - far * far * (3. - 2. * far)) * 0.6 * a;
                         let or = ((r + light[0] * share).max(0.).min(a) * 255. + 0.5) as u8;
                         let og = ((g + light[1] * share).max(0.).min(a) * 255. + 0.5) as u8;
                         let ob = ((b + light[2] * share).max(0.).min(a) * 255. + 0.5) as u8;
                         let oa = (a * 255. + 0.5) as u8;
-                        *pixel = [or.min(oa), og.min(oa), ob.min(oa), oa];
+                        [or.min(oa), og.min(oa), ob.min(oa), oa]
+                    };
+                    let intercept_d = (((0.5 - ox_d) / dx_d + f64::from(y_sl)) / span_d - band_d) / width_d;
+                    let intercept_f = intercept_d as f32;
+                    let use_affine = affine_ok && slope_f >= 1e-30 && slope_f.is_finite() && intercept_f.is_finite() && y_sl.is_finite();
+                    let (start, end, u_err) = if use_affine {
+                        let err = row_u_err(f64::from(y_sl).abs(), intercept_d);
+                        let s_est = ((-1.0 - err - intercept_d) / slope_d).floor();
+                        let e_est = ((1.0 + err - intercept_d) / slope_d).ceil() + 1.0;
+                        let mut st = if s_est.is_finite() { s_est.clamp(0., max_x) as usize } else { 0 };
+                        let mut en = if e_est.is_finite() { e_est.clamp(0., max_x) as usize } else { cols };
+                        while st > 0 && !(offset(st - 1) <= -width) {
+                            st -= 1;
+                        }
+                        while en < cols && !(offset(en) >= width) {
+                            en += 1;
+                        }
+                        if st > en {
+                            st = en;
+                        }
+                        (st, en, err)
+                    } else {
+                        let (mut st, mut en) = (0, cols);
+                        if bounded {
+                            while st + STEP <= en && offset(st + STEP - 1) <= -width {
+                                st += STEP;
+                            }
+                            while en >= st + STEP && offset(en - STEP) >= width {
+                                en -= STEP;
+                            }
+                        }
+                        (st, en, f64::INFINITY)
+                    };
+                    for range in [0..start, end..cols] {
+                        let (out_blocks, out_rest) = row[range.clone()].as_chunks_mut::<16>();
+                        let (src_blocks, src_rest) = source[range].as_chunks::<16>();
+                        for (ob, sb) in out_blocks.iter_mut().zip(src_blocks) {
+                            let a0 = sb[0][3];
+                            if a0 == 0 && sb.iter().all(|p| p[3] == 0) {
+                                continue;
+                            }
+                            if a0 == 255 && sb.iter().all(|p| p[3] == 255) {
+                                ob.copy_from_slice(sb);
+                            } else {
+                                for (pixel, &[r, g, b, a]) in ob.iter_mut().zip(sb) {
+                                    *pixel = [r.min(a), g.min(a), b.min(a), a];
+                                }
+                            }
+                        }
+                        for (pixel, &[r, g, b, a]) in out_rest.iter_mut().zip(src_rest) {
+                            *pixel = [r.min(a), g.min(a), b.min(a), a];
+                        }
+                    }
+                    if start == end {
+                        continue;
+                    }
+                    if !(use_affine && u_err >= 0.0 && u_err < 0.05) {
+                        for (x, (pixel, &src)) in row[start..end].iter_mut().zip(&source[start..end]).enumerate() {
+                            *pixel = exact(start + x, src);
+                        }
+                        continue;
+                    }
+                    let err_scale = (229.5 * u_err + 2.5e-4) as f32;
+                    let u0_m = (intercept_d * M_F64) as f32;
+                    let q22_ok = non_neg_light && light_max <= 2.0;
+                    const Q_SHIFT: u32 = 22;
+                    const Q_SCALE: f64 = (1u32 << Q_SHIFT) as f64;
+                    const Q_HALF: u32 = 1 << (Q_SHIFT - 1);
+                    const Q_MASK: u32 = (1 << Q_SHIFT) - 1;
+                    const Q_L: f64 = 8192.0;
+                    const Q_S: f64 = 512.0;
+                    const Q_S_F: f32 = Q_S as f32;
+                    let l_q = [
+                        (f64::from(light[0]) * 0.6 * Q_L).round() as u32,
+                        (f64::from(light[1]) * 0.6 * Q_L).round() as u32,
+                        (f64::from(light[2]) * 0.6 * Q_L).round() as u32,
+                    ];
+                    let q_guard = |c: usize| -> u32 {
+                        let lc = f64::from(light[c]);
+                        let e_l = (f64::from(l_q[c]) / Q_L - lc * 0.6).abs() * 255.0;
+                        let e_s = lc * 0.6 / Q_S;
+                        let e_u = lc * f64::from(err_scale);
+                        ((e_l + e_s + e_u + 0.002) * Q_SCALE).ceil() as u32
+                    };
+                    let gr = q_guard(0);
+                    let gg = q_guard(1);
+                    let gb = q_guard(2);
+                    let q_ok = q22_ok && gr < Q_HALF / 2 && gg < Q_HALF / 2 && gb < Q_HALF / 2;
+                    let (gr_lo, gr_span) = (Q_HALF - gr, gr * 2 + 1);
+                    let (gg_lo, gg_span) = (Q_HALF - gg, gg * 2 + 1);
+                    let (gb_lo, gb_span) = (Q_HALF - gb, gb * 2 + 1);
+                    let mixed_slice = |x_base: usize, ob: &mut [[u8; 4]], sb: &[[u8; 4]]| {
+                        if !q_ok {
+                            for (i, (pixel, &src)) in ob.iter_mut().zip(sb).enumerate() {
+                                *pixel = exact(x_base + i, src);
+                            }
+                            return;
+                        }
+                        let mut bad = 0u32;
+                        for (i, (pixel, &[rb, gb_p, bb, ab])) in ob.iter_mut().zip(sb).enumerate() {
+                            let u = (x_base + i) as f32 * slope_f + intercept_f;
+                            let far = u.abs().min(1.);
+                            let sa = ((1. - far * far * (3. - 2. * far)) * (f32::from(ab) * Q_S_F)) as u32;
+                            let vr = (u32::from(rb) << Q_SHIFT) + sa * l_q[0];
+                            let vg = (u32::from(gb_p) << Q_SHIFT) + sa * l_q[1];
+                            let vb = (u32::from(bb) << Q_SHIFT) + sa * l_q[2];
+                            let m_q = u32::from(ab) << Q_SHIFT;
+                            let bad_px = (((vr & Q_MASK).wrapping_sub(gr_lo) < gr_span) & (vr < m_q))
+                                | (((vg & Q_MASK).wrapping_sub(gg_lo) < gg_span) & (vg < m_q))
+                                | (((vb & Q_MASK).wrapping_sub(gb_lo) < gb_span) & (vb < m_q));
+                            bad |= u32::from(bad_px) << i;
+                            *pixel = [
+                                ((vr + Q_HALF) >> Q_SHIFT).min(u32::from(ab)) as u8,
+                                ((vg + Q_HALF) >> Q_SHIFT).min(u32::from(ab)) as u8,
+                                ((vb + Q_HALF) >> Q_SHIFT).min(u32::from(ab)) as u8,
+                                ab,
+                            ];
+                        }
+                        if bad != 0 {
+                            for (i, (pixel, &src)) in ob.iter_mut().zip(sb).enumerate() {
+                                if (bad & (1 << i)) != 0 {
+                                    *pixel = exact(x_base + i, src);
+                                }
+                            }
+                        }
+                    };
+                    let (out_blocks, out_rest) = row[start..end].as_chunks_mut::<16>();
+                    let (src_blocks, src_rest) = source[start..end].as_chunks::<16>();
+                    for (blk, (ob, sb)) in out_blocks.iter_mut().zip(src_blocks).enumerate() {
+                        let a0 = sb[0][3];
+                        if a0 == 0 && sb.iter().all(|p| p[3] == 0) {
+                            continue;
+                        }
+                        let x_base = start + blk * 16;
+                        if let Some(table) = lut_ref
+                            && a0 == 255
+                            && sb.iter().all(|p| p[3] == 255)
+                            && u0_m.is_finite()
+                        {
+                            let mut adds = [[0u8; 4]; 16];
+                            let mut bad_mask = 0u8;
+                            for (i, slot) in adds.iter_mut().enumerate() {
+                                let idx = ((x_base + i) as f32 * slope_m + u0_m).abs() as usize;
+                                let e = table[idx.min(M)];
+                                bad_mask |= e[3];
+                                *slot = e;
+                            }
+                            if bad_mask == 0 {
+                                for i in 0..16 {
+                                    let [rb, gb, bb, _] = sb[i];
+                                    let [ar, ag, ab, _] = adds[i];
+                                    ob[i] = [rb.saturating_add(ar), gb.saturating_add(ag), bb.saturating_add(ab), 255];
+                                }
+                            } else {
+                                for i in 0..16 {
+                                    let [ar, ag, ab, flag] = adds[i];
+                                    if flag == 0 {
+                                        let [rb, gb, bb, _] = sb[i];
+                                        ob[i] = [rb.saturating_add(ar), gb.saturating_add(ag), bb.saturating_add(ab), 255];
+                                    } else {
+                                        ob[i] = exact(x_base + i, sb[i]);
+                                    }
+                                }
+                            }
+                        } else {
+                            mixed_slice(x_base, ob, sb);
+                        }
+                    }
+                    if !src_rest.is_empty() {
+                        mixed_slice(start + out_blocks.len() * 16, out_rest, src_rest);
                     }
                 }
             },
@@ -2676,5 +2936,150 @@ mod tests {
             };
             assert_eq!(shade.draw_base(&boundary_content).unwrap(), baseline_grayscale(&shade, &boundary_content));
         }
+    }
+
+    #[test]
+    fn shimmer_fast_path_matches_reference_across_sizes_alphas_and_edges() {
+        let baseline_shimmer = |shade: &BuiltinShade<'_>, content: &Content<'_>| -> Vec<u8> {
+            const SLANT: f32 = 0.3;
+            let (light, width, period) = (premultiplied(shade.arguments[0], WHITE), shade.number(1, 0.35), shade.number(2, 1.6));
+            let span = (shade.size[0] + shade.size[1] * SLANT).max(1.);
+            let turn = shade.time / period;
+            let band = (turn - turn.floor()) * (1. + 2. * width) - width;
+            let mut out = vec![0u8; content.pixels.len() * 4];
+            for (y, (row, source)) in out
+                .as_chunks_mut::<4>()
+                .0
+                .chunks_exact_mut(content.columns)
+                .zip(content.pixels.chunks_exact(content.columns))
+                .enumerate()
+            {
+                let py = (y as f32 + 0.5 - content.origin[1]) / content.density[1];
+                for (x, (pixel, &[rb, gb, bb, ab])) in row.iter_mut().zip(source).enumerate() {
+                    let px = (x as f32 + 0.5 - content.origin[0]) / content.density[0];
+                    let far = ((((px + py * SLANT) / span - band).abs()) / width).clamp(0., 1.);
+                    let r = f32::from(rb) / 255.;
+                    let g = f32::from(gb) / 255.;
+                    let b = f32::from(bb) / 255.;
+                    let a = f32::from(ab) / 255.;
+                    let share = (1. - far * far * (3. - 2. * far)) * 0.6 * a;
+                    let or = ((r + light[0] * share).max(0.).min(a) * 255. + 0.5) as u8;
+                    let og = ((g + light[1] * share).max(0.).min(a) * 255. + 0.5) as u8;
+                    let ob = ((b + light[2] * share).max(0.).min(a) * 255. + 0.5) as u8;
+                    let oa = (a * 255. + 0.5) as u8;
+                    *pixel = [or.min(oa), og.min(oa), ob.min(oa), oa];
+                }
+            }
+            out
+        };
+        let lights: [Color; 9] = [
+            [0.0, 0.0, 0.0, 0.0],
+            [1.0, 1.0, 1.0, 0.6],
+            [1.0, 1.0, 1.0, 1.0],
+            [0.3, 0.7, 1.0, 0.85],
+            [0.0, 0.0, 0.0, 1.0],
+            [-0.5, 0.5, 1.5, 1.0],
+            [2.5, 1.0, 0.2, 1.0],
+            [f32::NAN, 0.5, 0.5, 1.0],
+            [f32::INFINITY, 0.5, 0.5, 1.0],
+        ];
+        let params = [
+            (0.35, 1.6, 0.7),
+            (0.8, 1.6, 0.7),
+            (0.02, 1.6, 0.5),
+            (3.0, 0.7, 0.35),
+            (-0.2, 1.0, 0.4),
+            (0.0, 0.0, 0.0),
+            (0.35, 1.6, -1.2),
+            (f32::NAN, 1.6, 0.7),
+            (0.35, f32::INFINITY, 0.7),
+            (0.35, 1.6, f32::NAN),
+        ];
+        for &(w, h) in &[(1usize, 1usize), (17, 3), (64, 65), (97, 53), (128, 64)] {
+            for mode in 0..4 {
+                let pixels: Vec<[u8; 4]> = (0..w * h)
+                    .map(|i| {
+                        let ab = match mode {
+                            0 => 255,
+                            1 => 0,
+                            2 => match (i / 16) % 4 {
+                                0 => 255,
+                                1 => 0,
+                                _ => 1 + ((i * 37) % 254) as u8,
+                            },
+                            _ => (i * 53 + 11) as u8,
+                        };
+                        let rb = ((i * 53 + 17) % 256) as u8;
+                        let gb = ((i * 97 + 41) % 256) as u8;
+                        let bb = ((i * 131 + 73) % 256) as u8;
+                        [rb, gb, bb, ab]
+                    })
+                    .collect();
+                for &(density, origin) in &[
+                    ([1.0, 1.0], [0.0, 0.0]),
+                    ([2.0, 2.0], [0.3, -1.7]),
+                    ([0.75, 1.25], [1e5, -1e5]),
+                ] {
+                    let content = Content { pixels: &pixels, columns: w, rows: h, origin, density };
+                    let size = [w as f32 / density[0], h as f32 / density[1]];
+                    for &light in &lights {
+                        for &(width, period, time) in &params {
+                            let shade = BuiltinShade {
+                                kind: Builtin::Shimmer,
+                                time,
+                                size,
+                                arguments: arguments(&[light, [width, 0., 0., 0.], [period, 0., 0., 0.]]),
+                                starts: &[],
+                                columns: 0,
+                                passes: &[],
+                            };
+                            assert_eq!(
+                                shade.draw_base(&content).unwrap(),
+                                baseline_shimmer(&shade, &content),
+                                "shimmer mismatch {w}x{h} mode={mode} density={density:?} origin={origin:?} light={light:?} width={width} period={period} time={time}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        let neg_dy_pixels = vec![[100u8, 100, 100, 255]; 64 * 64];
+        let neg_dy_cases = [
+            ([0.0, 100000.0], [1.0, -1.0], [64.0, 64.0], 0.35, 1.6, 0.7),
+            ([0.0, 100000.0], [1.0, -1.0], [64.0, 64.0], 0.35, 1.0, 0.42),
+            ([0.0, 0.0], [1e15, 1.0], [64.0, 64.0], 0.35, 1.6, 0.7),
+            ([0.0, 0.0], [1e-15, 1.0], [64.0, 64.0], 0.35, 1.6, 0.7),
+            ([0.0, 100000.0], [1e20, -2.0], [64.0, 64.0], 0.35, 1.6, 0.7),
+        ];
+        for &(origin, density, size, width, period, time) in &neg_dy_cases {
+            let content = Content { pixels: &neg_dy_pixels, columns: 64, rows: 64, origin, density };
+            let shade = BuiltinShade {
+                kind: Builtin::Shimmer,
+                time,
+                size,
+                arguments: arguments(&[[1.0, 1.0, 1.0, 1.0], [width, 0., 0., 0.], [period, 0., 0., 0.]]),
+                starts: &[],
+                columns: 0,
+                passes: &[],
+            };
+            assert_eq!(
+                shade.shimmer(&content),
+                baseline_shimmer(&shade, &content),
+                "shimmer direct edge mismatch origin={origin:?} density={density:?}"
+            );
+        }
+        let target_band = 360.865_75_f32;
+        let target_time = (target_band + 0.35) / 1.7;
+        let qa_content = Content { pixels: &neg_dy_pixels, columns: 64, rows: 64, origin: [0.0, 100000.0], density: [1.0, -1.0] };
+        let qa_shade = BuiltinShade {
+            kind: Builtin::Shimmer,
+            time: target_time,
+            size: [64.0, 64.0],
+            arguments: arguments(&[[1.0, 1.0, 1.0, 1.0], [0.35, 0., 0., 0.], [1.0, 0., 0., 0.]]),
+            starts: &[],
+            columns: 0,
+            passes: &[],
+        };
+        assert_eq!(qa_shade.shimmer(&qa_content), baseline_shimmer(&qa_shade, &qa_content));
     }
 }

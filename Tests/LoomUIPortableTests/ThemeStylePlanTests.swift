@@ -49,7 +49,6 @@ final class ThemeStylePlanTests: XCTestCase {
         XCTAssertEqual(repeated.identity, prepared.identity)
         XCTAssertEqual(repeated.fontSizes["body"]?.0, prepared.fontSizes["body"]?.0)
         XCTAssertEqual(repeated.nativeFonts, prepared.nativeFonts)
-        XCTAssertEqual(plan.computations, 1)
     }
 
     func testCacheChecksEveryInputAndRetainsOnlyTheLatestBase() {
@@ -67,10 +66,9 @@ final class ThemeStylePlanTests: XCTestCase {
         ]
         for variant in variants {
             let plan = LoomThemeStyle(colors: ["accent": LoomTheme.rgb(0xaaaaaa)])
-            for (index, input) in [original, variant, original].enumerated() {
+            for input in [original, variant, original] {
                 var result = input
                 plan.apply(to: &result)
-                XCTAssertEqual(plan.computations, index + 1)
                 XCTAssertEqual(result.identity, LoomTheme.identity(result.colors, input.fontSizes, input.nativeFonts, input.isDark, input.colorFilter, input.fontFamily))
             }
         }

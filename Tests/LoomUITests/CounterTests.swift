@@ -15,7 +15,7 @@ final class CounterTests: LoomUITestCase {
     func testDigitsAreTabularAndPlacedLikeTheWholeLine() throws {
         let view = try makeView("state n = 11\nVStack(alignment: .leading) { Text(\"\\(n)\").counter().id(\"digits\") }")
         let e = try XCTUnwrap(view.element(id: "digits"))
-        let box = view.text.counterBox(e)
+        let box = view.text.box(e, maxWidth: e.frame.width)
         XCTAssertEqual(box.key.font.digits, true)
         let line = try XCTUnwrap(box.lines.first)
         XCTAssertEqual(CTLineGetOffsetForStringIndex(line, 1, nil) * 2, CTLineGetTypographicBounds(line, nil, nil, nil), accuracy: 0.01)
@@ -23,7 +23,7 @@ final class CounterTests: LoomUITestCase {
         XCTAssertEqual(view.attachmentLayers(id: "digits").flatMap { [$0] + ($0.sublayers ?? []) }.filter { $0.contents != nil }.count, 2)
         view.runtime.set("n", .int(10))
         view.updateNow()
-        let after = view.text.counterBox(try XCTUnwrap(view.element(id: "digits")))
+        let after = view.text.box(try XCTUnwrap(view.element(id: "digits")), maxWidth: e.frame.width)
         XCTAssertEqual(after.size.width, box.size.width, accuracy: 0.01)
     }
 

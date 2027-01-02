@@ -39,10 +39,10 @@ final class PortableParagraphTests: XCTestCase {
         let first = Layout(label, lineLimit: 2, width: 100)
         let centered = Layout.reusing(first, label, lineLimit: 2, width: 100, alignment: .center)
         XCTAssertFalse(first === centered)
-        XCTAssertEqual(centered.numberOfLines, 2)
+        XCTAssertEqual(centered.lines.count, 2)
         XCTAssertEqual(centered.origins.first?.x, 15)
         XCTAssertEqual(centered.lines.first.map(LoomTypesetter.lineWidth), 10)
-        XCTAssertEqual(Layout.reusing(centered, label, width: 100, alignment: .center).numberOfLines, 1)
+        XCTAssertEqual(Layout.reusing(centered, label, width: 100, alignment: .center).lines.count, 1)
     }
 
     func testTheMarkTakesTheColorOfTheLetterAtTheCut() throws {

@@ -1,10 +1,10 @@
 use super::{
     frame::Writer,
-    input::{integer, list, number, text},
+    input::{integer, list, number, text, truth},
 };
 use loom_motion::MediaSource;
 use loom_runtime::session::Input;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 const DECIMAL_BASES: [u32; 77] = [
     0x0030, 0x0660, 0x06F0, 0x07C0, 0x0966, 0x09E6, 0x0A66, 0x0AE6, 0x0B66, 0x0BE6, 0x0C66, 0x0CE6,
@@ -437,6 +437,476 @@ fn element_reach(
     (visible, obstacle_kind, obstacle_detail, hidden_reason, tap_problem)
 }
 
+fn record_field<'a>(fields: &[(&'a str, Input<'a>)], key: &str) -> Option<Input<'a>> {
+    fields.iter().find(|&&(name, _)| name == key).map(|&(_, v)| v)
+}
+
+fn value_as_int(value: Input<'_>) -> Option<i64> {
+    match value {
+        Input::Int(i) => Some(i),
+        Input::Double(d) if d.is_finite() && d.abs() < 9.2e18 => Some(d as i64),
+        Input::Bool(b) => Some(i64::from(b)),
+        Input::Text(s) => s.parse::<i64>().ok(),
+        _ => None,
+    }
+}
+
+fn value_text(value: Input<'_>) -> String {
+    match value {
+        Input::Null => String::new(),
+        Input::Bool(b) => if b { "true" } else { "false" }.to_owned(),
+        Input::Int(i) => i.to_string(),
+        Input::Double(d) => format!("{d}"),
+        Input::Text(s) => s.to_owned(),
+        _ => String::new(),
+    }
+}
+
+fn parse_bar_buttons<'a>(value: Input<'a>) -> Vec<(String, bool, &'a str, Option<&'a str>, bool, bool, bool)> {
+    let Input::List(items) = value else { return Vec::new() };
+    let mut specs = Vec::new();
+    let mut seen = HashSet::new();
+    for (index, &item) in items.iter().enumerate() {
+        let Input::Record(fields) = item else { continue };
+        let (is_text, content) = if let Some(Input::Text(title)) = record_field(fields, "title") {
+            (true, title)
+        } else if let Some(Input::Text(image)) = record_field(fields, "image") {
+            (false, image)
+        } else {
+            continue;
+        };
+        let id = match record_field(fields, "id") {
+            Some(Input::Text(s)) => s.to_owned(),
+            _ => index.to_string(),
+        };
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        let label = record_field(fields, "label").and_then(text);
+        let hidden = record_field(fields, "hidden").is_some_and(truth);
+        let enabled = record_field(fields, "enabled").map_or(true, truth);
+        let menu = record_field(fields, "menu").is_some_and(truth);
+        specs.push((id, is_text, content, label, hidden, enabled, menu));
+    }
+    specs
+}
+
+fn parse_sections<'a>(value: Input<'a>) -> Option<(Vec<&'a str>, i64, Option<&'a str>, Option<Vec<String>>)> {
+    let Input::Record(fields) = value else { return None };
+    let Input::List(raw_titles) = record_field(fields, "titles")? else { return None };
+    let titles: Vec<&'a str> = raw_titles.iter().copied().filter_map(text).collect();
+    if titles.is_empty() {
+        return None;
+    }
+    let raw_selected = record_field(fields, "selected").and_then(value_as_int).unwrap_or(0);
+    let selected = raw_selected.clamp(0, (titles.len() as i64) - 1);
+    let label = record_field(fields, "label").and_then(text);
+    let ids = match record_field(fields, "ids") {
+        Some(Input::List(items)) if items.len() == titles.len() => Some(items.iter().copied().map(value_text).collect()),
+        _ => None,
+    };
+    Some((titles, selected, label, ids))
+}
+
+fn reselect_section(previous: &[&str], selected: i64, ids: &[&str]) -> i64 {
+    if ids.is_empty() {
+        return 0;
+    }
+    if selected < 0 || (selected as usize) >= previous.len() {
+        return selected.max(0).min((ids.len() as i64) - 1);
+    }
+    for index in (0..=selected as usize).rev() {
+        if let Some(found) = ids.iter().position(|&id| id == previous[index]) {
+            return found as i64;
+        }
+    }
+    (ids.len() as i64) - 1
+}
+
+fn validate_locale_fields(fields: &[&str]) -> Option<(String, String)> {
+    let first = *fields.first()?;
+    if fields.iter().all(|f| !f.is_empty() && f.bytes().all(|b| b.is_ascii_alphanumeric())) {
+        Some((first.to_ascii_lowercase(), fields.join("-")))
+    } else {
+        None
+    }
+}
+
+fn parse_posix_locale(category: &str, env: &[(&str, &str)]) -> Option<(String, String)> {
+    let name = ["LC_ALL", category, "LANG"]
+        .iter()
+        .find_map(|&key| env.iter().find(|&&(k, v)| k == key && !v.is_empty()).map(|&(_, v)| v))?;
+    let (head, modifier) = match name.split_once('@') {
+        Some((h, m)) => (h, Some(m)),
+        None => (name, None),
+    };
+    let base = head.split('.').next().unwrap_or("");
+    let mut fields: Vec<&str> = base.split('_').collect();
+    if let Some(m) = modifier {
+        let script = match m.to_ascii_lowercase().as_str() {
+            "latin" | "iqtelif" => Some("Latn"),
+            "cyrillic" => Some("Cyrl"),
+            "devanagari" => Some("Deva"),
+            _ => None,
+        };
+        if let Some(script) = script
+            && !fields.is_empty()
+        {
+            fields.insert(1, script);
+        }
+    }
+    validate_locale_fields(&fields)
+}
+
+fn parse_windows_locale(name: &str) -> Option<(String, String)> {
+    let head = name.split('_').next().unwrap_or("");
+    let fields: Vec<&str> = head.split('-').collect();
+    validate_locale_fields(&fields)
+}
+
+fn push_json_str(out: &mut String, s: &str) {
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                use std::fmt::Write;
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+fn format_swift_cgfloat(v: f64) -> String {
+    if v.fract() == 0.0 && v.abs() < 1e15 {
+        format!("{v:.1}")
+    } else {
+        format!("{v}")
+    }
+}
+
+fn inspect_axis(fixed: Option<f64>, maximum: Option<f64>) -> String {
+    if let Some(v) = fixed {
+        return if v.is_finite() { format!("fixed {}", format_swift_cgfloat(v)) } else { "fill".to_owned() };
+    }
+    if let Some(v) = maximum {
+        return if v.is_finite() { format!("max {}", format_swift_cgfloat(v)) } else { "fill".to_owned() };
+    }
+    "content".to_owned()
+}
+
+fn inspect_hex(rgb: &[f64]) -> String {
+    use std::fmt::Write;
+    let mut s = String::with_capacity(1 + rgb.len() * 2);
+    s.push('#');
+    for &c in rgb {
+        let byte = (c.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let _ = write!(s, "{byte:02X}");
+    }
+    s
+}
+
+fn push_json_num(out: &mut String, v: f64) {
+    use std::fmt::Write;
+    if v.is_finite() {
+        let _ = write!(out, "{v}");
+    } else {
+        out.push('0');
+    }
+}
+
+fn push_json_nums(out: &mut String, nums: &[f64]) {
+    out.push('[');
+    for (i, &n) in nums.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        push_json_num(out, n);
+    }
+    out.push(']');
+}
+
+fn inspect_element_json(args: &[Input<'_>]) -> Option<String> {
+    let [
+        question_in,
+        Input::List(bounds_in),
+        Input::List(frame_in),
+        Input::Bool(own_hidden),
+        Input::List(own_layout_in),
+        Input::List(own_style_in),
+        Input::List(text_in),
+        Input::List(ancestors_in),
+    ] = *args
+    else {
+        return None;
+    };
+    let question = optional_text(question_in)?;
+    let q = question.unwrap_or("").to_lowercase();
+    let color_q = q.contains("color") || q.contains("colour");
+    let text_q = q.contains("truncat") || q.contains("clip");
+    let position_q = q.contains("here") || q.contains("position") || q.contains("size");
+    let all = !color_q && !text_q && !position_q;
+
+    let read_rect = |items: &[Input<'_>]| -> Option<[f64; 4]> {
+        let &[a, b, c, d] = items else { return None };
+        Some([number(a)?, number(b)?, number(c)?, number(d)?])
+    };
+    let bounds = read_rect(bounds_in)?;
+    let frame = read_rect(frame_in)?;
+
+    let mut visible = rect_intersection(frame, bounds);
+    let mut clipped: Vec<&str> = Vec::new();
+    if !rect_contains(bounds, frame) {
+        clipped.push("viewport");
+    }
+    let mut hidden = own_hidden;
+    let mut containers: Vec<String> = Vec::new();
+    let mut first_parent: Option<&str> = None;
+    let max_containers = if position_q || text_q { 8 } else { 1 };
+
+    for &entry in ancestors_in {
+        let &[
+            Input::Text(name),
+            Input::Text(kind),
+            Input::Bool(is_transparent),
+            Input::Bool(anc_hidden),
+            Input::Bool(clips),
+            cx, cy, cw, ch,
+            sw, sh,
+            spacing,
+            align,
+            pt, pl, pb, pr,
+            w, max_w, h, max_h,
+        ] = list(entry)?
+        else {
+            return None;
+        };
+        hidden = hidden || anc_hidden;
+        if clips {
+            let clip = [number(cx)?, number(cy)?, number(cw)?, number(ch)?];
+            if !rect_contains(clip, frame) {
+                clipped.push(name);
+            }
+            visible = visible.and_then(|v| rect_intersection(v, clip));
+        }
+        if !is_transparent && containers.len() < max_containers {
+            if first_parent.is_none() {
+                first_parent = Some(name);
+            }
+            let mut c = String::from("{\"parent\":");
+            push_json_str(&mut c, name);
+            c.push_str(",\"kind\":");
+            push_json_str(&mut c, kind);
+            c.push_str(",\"size\":");
+            push_json_nums(&mut c, &[number(sw)?, number(sh)?]);
+            if let Some(gap) = optional_number(spacing)? {
+                c.push_str(",\"spacing\":");
+                push_json_num(&mut c, gap);
+            }
+            if let Some(al) = optional_text(align)? {
+                c.push_str(",\"align\":");
+                push_json_str(&mut c, al);
+            }
+            let pad = [number(pt)?, number(pl)?, number(pb)?, number(pr)?];
+            if pad != [0.0; 4] {
+                c.push_str(",\"padding\":");
+                push_json_nums(&mut c, &pad);
+            }
+            let (wf, wm, hf, hm) = (optional_number(w)?, optional_number(max_w)?, optional_number(h)?, optional_number(max_h)?);
+            if wf.is_some() || hf.is_some() {
+                c.push_str(",\"frame\":[");
+                push_json_str(&mut c, &inspect_axis(wf, wm));
+                c.push(',');
+                push_json_str(&mut c, &inspect_axis(hf, hm));
+                c.push(']');
+            }
+            c.push('}');
+            containers.push(c);
+        }
+    }
+
+    let &[ow, omax_w, oh, omax_h, ogrow, opt, opl, opb, opr, ospacing, oalign, oalign_self] = own_layout_in else {
+        return None;
+    };
+    let (ow, omax_w, oh, omax_h) = (optional_number(ow)?, optional_number(omax_w)?, optional_number(oh)?, optional_number(omax_h)?);
+    let own_w_axis = inspect_axis(ow, omax_w);
+    let own_h_axis = inspect_axis(oh, omax_h);
+
+    let mut out = String::from("{");
+    let mut first = true;
+    let mut comma = |buf: &mut String| {
+        if !first {
+            buf.push(',');
+        }
+        first = false;
+    };
+    if !rect_intersects(bounds, frame) {
+        comma(&mut out);
+        out.push_str("\"offscreen\":true");
+    }
+    comma(&mut out);
+    out.push_str("\"visible\":");
+    out.push_str(if !hidden && visible.is_some_and(|v| !rect_is_empty(v)) { "true" } else { "false" });
+    if !clipped.is_empty() {
+        comma(&mut out);
+        out.push_str("\"clippedBy\":[");
+        for (i, name) in clipped.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            push_json_str(&mut out, name);
+        }
+        out.push(']');
+    }
+    if !color_q {
+        comma(&mut out);
+        out.push_str("\"layout\":{\"width\":");
+        push_json_str(&mut out, &own_w_axis);
+        out.push_str(",\"height\":");
+        push_json_str(&mut out, &own_h_axis);
+        let grow = number(ogrow)?;
+        if grow > 0.0 {
+            out.push_str(",\"grow\":");
+            push_json_num(&mut out, grow);
+        }
+        let pad = [number(opt)?, number(opl)?, number(opb)?, number(opr)?];
+        if pad != [0.0; 4] {
+            out.push_str(",\"padding\":");
+            push_json_nums(&mut out, &pad);
+        }
+        if let Some(gap) = optional_number(ospacing)? {
+            out.push_str(",\"spacing\":");
+            push_json_num(&mut out, gap);
+        }
+        if let Some(al) = optional_text(oalign)? {
+            out.push_str(",\"align\":");
+            push_json_str(&mut out, al);
+        }
+        if let Some(als) = optional_text(oalign_self)? {
+            out.push_str(",\"alignSelf\":");
+            push_json_str(&mut out, als);
+        }
+        if !containers.is_empty() {
+            out.push_str(",\"containers\":[");
+            out.push_str(&containers.join(","));
+            out.push(']');
+        }
+        out.push('}');
+    }
+
+    let &[Input::List(inks), bw, op, cr] = own_style_in else { return None };
+    let mut style_entries: Vec<String> = Vec::new();
+    let mut color_froms: Vec<(&str, &str)> = Vec::new();
+    if all || color_q {
+        for &ink_entry in inks {
+            let &[Input::Text(key), Input::List(rgb_in), Input::Text(from_desc)] = list(ink_entry)? else {
+                return None;
+            };
+            let rgb: Option<Vec<f64>> = rgb_in.iter().copied().map(number).collect();
+            let hex = inspect_hex(&rgb?);
+            let mut kv = String::new();
+            push_json_str(&mut kv, key);
+            kv.push(':');
+            push_json_str(&mut kv, &hex);
+            style_entries.push(kv);
+            let mut fk = String::new();
+            push_json_str(&mut fk, &format!("{key}From"));
+            fk.push(':');
+            push_json_str(&mut fk, from_desc);
+            style_entries.push(fk);
+            color_froms.push((key, from_desc));
+        }
+        let border_w = number(bw)?;
+        if border_w != 0.0 {
+            let mut s = String::from("\"borderWidth\":");
+            push_json_num(&mut s, border_w);
+            style_entries.push(s);
+        }
+        let opacity = number(op)?;
+        if opacity != 1.0 {
+            let mut s = String::from("\"opacity\":");
+            push_json_num(&mut s, opacity);
+            style_entries.push(s);
+        }
+        let corner_r = number(cr)?;
+        if corner_r != 0.0 {
+            let mut s = String::from("\"cornerRadius\":");
+            push_json_num(&mut s, corner_r);
+            style_entries.push(s);
+        }
+    }
+
+    let mut truncated = false;
+    if !color_q && !text_in.is_empty() {
+        let &[Input::Text(font), Input::Text(font_from), avail, line_lim, full_w, lines] = text_in else {
+            return None;
+        };
+        let mut fe = String::from("\"font\":");
+        push_json_str(&mut fe, font);
+        style_entries.push(fe);
+        let mut ffe = String::from("\"fontFrom\":");
+        push_json_str(&mut ffe, font_from);
+        style_entries.push(ffe);
+        if let Some(full) = optional_number(full_w)? {
+            let available = number(avail)?;
+            let limit: i64 = integer(line_lim)?;
+            let measured_lines: i64 = integer(lines)?;
+            truncated = limit > 0 && (measured_lines > limit || (limit == 1 && full > available + 0.5));
+            comma(&mut out);
+            out.push_str("\"measurement\":{\"fullWidth\":");
+            push_json_num(&mut out, full);
+            out.push_str(",\"availableWidth\":");
+            push_json_num(&mut out, available);
+            out.push_str(&format!(",\"lines\":{limit},\"truncated\":{}}}", if truncated { "true" } else { "false" }));
+        }
+    }
+
+    if let Some(q_raw) = question
+        && !q_raw.is_empty()
+    {
+        let why = if text_q && truncated {
+            Some("Text exceeds the available width at the configured line limit.".to_owned())
+        } else if text_q {
+            Some(if clipped.is_empty() {
+                "No clipping or truncation detected.".to_owned()
+            } else {
+                format!("Clipped by {}", clipped.join(", "))
+            })
+        } else if color_q {
+            let joined = ["foreground", "background", "tint", "borderColor"]
+                .iter()
+                .filter_map(|&k| color_froms.iter().find(|&&(ck, _)| ck == k).map(|&(_, f)| format!("{k} from {f}")))
+                .collect::<Vec<_>>()
+                .join(", ");
+            Some(joined)
+        } else if position_q {
+            Some(format!("{own_w_axis} × {own_h_axis} in {}", first_parent.unwrap_or("viewport")))
+        } else {
+            None
+        };
+        if let Some(why) = why {
+            comma(&mut out);
+            out.push_str("\"why\":");
+            push_json_str(&mut out, &why);
+        }
+    }
+
+    if !style_entries.is_empty() {
+        comma(&mut out);
+        out.push_str("\"style\":{");
+        out.push_str(&style_entries.join(","));
+        out.push('}');
+    }
+    out.push('}');
+    Some(out)
+}
+
 fn tree_hides(area: [f64; 4], node: Input<'_>) -> Option<bool> {
     if area[2] <= 0.0 || area[3] <= 0.0 {
         return Some(false);
@@ -817,6 +1287,86 @@ pub(super) fn dispatch(args: &[Input<'_>]) -> Option<Vec<u8>> {
                 styles.push((ok, name));
             }
             w.string(&theme_font_face_name(family, &styles, italic))?;
+        }
+        [Input::Text("chrome"), Input::Text("barButtons"), value] => {
+            let specs = parse_bar_buttons(value);
+            w.count(specs.len())?;
+            for (id, is_text, content, label, hidden, enabled, menu) in specs {
+                w.string(&id)?;
+                let bits = u8::from(is_text)
+                    | (u8::from(hidden) << 1)
+                    | (u8::from(enabled) << 2)
+                    | (u8::from(menu) << 3)
+                    | (u8::from(label.is_some()) << 4);
+                w.byte(bits)?;
+                w.string(content)?;
+                if let Some(label) = label {
+                    w.string(label)?;
+                }
+            }
+        }
+        [Input::Text("chrome"), Input::Text("sections"), value] => {
+            match parse_sections(value) {
+                None => w.byte(0)?,
+                Some((titles, selected, label, ids)) => {
+                    w.byte(1)?;
+                    w.count(titles.len())?;
+                    for title in titles {
+                        w.string(title)?;
+                    }
+                    w.u64(selected as u64)?;
+                    match label {
+                        Some(label) => {
+                            w.byte(1)?;
+                            w.string(label)?;
+                        }
+                        None => w.byte(0)?,
+                    }
+                    match ids {
+                        Some(ids) => {
+                            w.byte(1)?;
+                            w.count(ids.len())?;
+                            for id in ids {
+                                w.string(&id)?;
+                            }
+                        }
+                        None => w.byte(0)?,
+                    }
+                }
+            }
+        }
+        [Input::Text("chrome"), Input::Text("reselect"), Input::List(prev), sel, Input::List(ids)] => {
+            let prev_s: Option<Vec<&str>> = prev.iter().copied().map(text).collect();
+            let ids_s: Option<Vec<&str>> = ids.iter().copied().map(text).collect();
+            w.u64(reselect_section(&prev_s?, integer(sel)?, &ids_s?) as u64)?;
+        }
+        [Input::Text("systemLocale"), Input::Text("posix"), Input::Text(category), Input::List(pairs)] => {
+            let mut env = Vec::with_capacity(pairs.len());
+            for &entry in pairs {
+                let &[Input::Text(k), Input::Text(v)] = list(entry)? else { return None };
+                env.push((k, v));
+            }
+            match parse_posix_locale(category, &env) {
+                Some((lang, id)) => {
+                    w.byte(1)?;
+                    w.string(&lang)?;
+                    w.string(&id)?;
+                }
+                None => w.byte(0)?,
+            }
+        }
+        [Input::Text("systemLocale"), Input::Text("windows"), Input::Text(name)] => {
+            match parse_windows_locale(name) {
+                Some((lang, id)) => {
+                    w.byte(1)?;
+                    w.string(&lang)?;
+                    w.string(&id)?;
+                }
+                None => w.byte(0)?,
+            }
+        }
+        [Input::Text("inspectElement"), ref rest @ ..] => {
+            w.string(&inspect_element_json(rest)?)?;
         }
         _ => return None,
     }
@@ -1208,5 +1758,151 @@ mod tests {
         assert_eq!(theme_font_face_name("Courier", &[(true, ""), (true, "Bold")], true), "Courier-BoldItalic");
         assert_eq!(theme_font_face_name("Avenir", &[(false, "Bold")], false), "Avenir-Regular");
         assert_eq!(theme_font_face_name("Avenir", &[(false, "Bold")], true), "Avenir-Italic");
+    }
+
+    #[test]
+    fn chrome_bar_buttons_parse_states_defaults_and_skip_duplicates() {
+        let a = [("id", Input::Text("search")), ("image", Input::Text("icon.chatSearch")), ("label", Input::Text("VoiceOver.Common.Search"))];
+        let b = [("id", Input::Text("edit")), ("title", Input::Text("Navigation.Edit")), ("enabled", Input::Bool(false))];
+        let c = [("id", Input::Text("more")), ("image", Input::Text("icon.chatActions")), ("hidden", Input::Bool(true)), ("menu", Input::Bool(true))];
+        let items = [Input::Record(&a), Input::Record(&b), Input::Record(&c)];
+        assert_eq!(
+            parse_bar_buttons(Input::List(&items)),
+            vec![
+                ("search".into(), false, "icon.chatSearch", Some("VoiceOver.Common.Search"), false, true, false),
+                ("edit".into(), true, "Navigation.Edit", None, false, false, false),
+                ("more".into(), false, "icon.chatActions", None, true, true, true),
+            ]
+        );
+        let d0 = [("image", Input::Text("icon.a"))];
+        let d2 = [("id", Input::Text("x"))];
+        let d3 = [("id", Input::Text("0")), ("title", Input::Text("dup"))];
+        let d4 = [("title", Input::Text("Navigation.Done"))];
+        let messy = [Input::Record(&d0), Input::Text("junk"), Input::Record(&d2), Input::Record(&d3), Input::Record(&d4)];
+        let ids: Vec<String> = parse_bar_buttons(Input::List(&messy)).into_iter().map(|x| x.0).collect();
+        assert_eq!(ids, vec!["0".to_owned(), "4".to_owned()]);
+        assert!(parse_bar_buttons(Input::Null).is_empty());
+        assert!(parse_bar_buttons(Input::Record(&d0)).is_empty());
+    }
+
+    #[test]
+    fn chrome_sections_parse_clamp_ids_and_reselect() {
+        let t2 = [Input::Text("Stats.Statistics"), Input::Text("Stats.Boosts")];
+        let rec = [("titles", Input::List(&t2)), ("selected", Input::Int(1)), ("label", Input::Text("VoiceOver.Stats.Sections"))];
+        assert_eq!(parse_sections(Input::Record(&rec)), Some((vec!["Stats.Statistics", "Stats.Boosts"], 1, Some("VoiceOver.Stats.Sections"), None)));
+        let t1 = [Input::Text("A")];
+        let hi = [("titles", Input::List(&t1)), ("selected", Input::Int(5))];
+        assert_eq!(parse_sections(Input::Record(&hi)).unwrap().1, 0);
+        let tab = [Input::Text("A"), Input::Text("B")];
+        let dbl = [("titles", Input::List(&tab)), ("selected", Input::Double(1.0))];
+        assert_eq!(parse_sections(Input::Record(&dbl)).unwrap().1, 1);
+        let neg = [("titles", Input::List(&tab)), ("selected", Input::Int(-3))];
+        assert_eq!(parse_sections(Input::Record(&neg)).unwrap().1, 0);
+        let empty_rec = [("titles", Input::List(&[]))];
+        assert_eq!(parse_sections(Input::Record(&empty_rec)), None);
+        assert_eq!(parse_sections(Input::List(&t1)), None);
+        let id2 = [Input::Text("media"), Input::Text("files")];
+        let with_ids = [("titles", Input::List(&tab)), ("ids", Input::List(&id2)), ("selected", Input::Int(1))];
+        assert_eq!(parse_sections(Input::Record(&with_ids)).unwrap().3, Some(vec!["media".into(), "files".into()]));
+        let id1 = [Input::Text("media")];
+        let short_ids = [("titles", Input::List(&tab)), ("ids", Input::List(&id1))];
+        assert_eq!(parse_sections(Input::Record(&short_ids)).unwrap().3, None);
+        let no_ids = [("titles", Input::List(&t1))];
+        assert_eq!(parse_sections(Input::Record(&no_ids)).unwrap().3, None);
+        let old = ["members", "media", "files", "links", "voice"];
+        assert_eq!(reselect_section(&old, 2, &["stories", "members", "media", "files", "links", "voice"]), 3);
+        assert_eq!(reselect_section(&old, 2, &["members", "media", "links", "voice"]), 1);
+        assert_eq!(reselect_section(&old, 2, &["links", "voice"]), 1);
+        assert_eq!(reselect_section(&old, 0, &["links", "voice"]), 1);
+        assert_eq!(reselect_section(&old, 4, &["voice"]), 0);
+        assert_eq!(reselect_section(&old, 9, &["a", "b"]), 1);
+        assert_eq!(reselect_section(&old, 1, &[]), 0);
+    }
+
+    #[test]
+    fn system_locale_parses_posix_and_windows_identifiers() {
+        assert_eq!(parse_posix_locale("LC_TIME", &[("LANG", "ru_RU.UTF-8")]).unwrap().1, "ru-RU");
+        assert_eq!(parse_posix_locale("LC_NUMERIC", &[("LANG", "ru_RU.UTF-8")]).unwrap().1, "ru-RU");
+        let mixed = [("LANG", "en_US.UTF-8"), ("LC_TIME", "de_DE.UTF-8"), ("LC_NUMERIC", "fr_FR.UTF-8"), ("LC_MESSAGES", "it_IT"), ("LANGUAGE", "pl")];
+        assert_eq!(parse_posix_locale("LC_TIME", &mixed).unwrap().1, "de-DE");
+        assert_eq!(parse_posix_locale("LC_NUMERIC", &mixed).unwrap().1, "fr-FR");
+        let all = [("LANG", "en_US.UTF-8"), ("LC_TIME", "de_DE.UTF-8"), ("LC_NUMERIC", "fr_FR.UTF-8"), ("LC_ALL", "ja_JP.UTF-8")];
+        assert_eq!(parse_posix_locale("LC_TIME", &all).unwrap().1, "ja-JP");
+        assert_eq!(parse_posix_locale("LC_NUMERIC", &all).unwrap().1, "ja-JP");
+        assert_eq!(parse_posix_locale("LC_TIME", &[("LC_ALL", ""), ("LC_TIME", ""), ("LANG", "tr_TR")]).unwrap().1, "tr-TR");
+        assert_eq!(parse_posix_locale("LC_TIME", &[]), None);
+        assert_eq!(parse_posix_locale("LC_TIME", &[("LANGUAGE", "de"), ("LC_MESSAGES", "de_DE")]), None);
+        for (name, expected) in [
+            ("de_DE.UTF-8@euro", "de-DE"), ("de_DE@euro", "de-DE"), ("sr_RS@latin", "sr-Latn-RS"), ("sr_RS.UTF-8@latin", "sr-Latn-RS"),
+            ("uz_UZ@cyrillic", "uz-Cyrl-UZ"), ("tt_RU@iqtelif", "tt-Latn-RU"), ("ks_IN.UTF-8@devanagari", "ks-Deva-IN"),
+            ("ca_ES@valencia", "ca-ES"), ("de", "de"), ("es_419", "es-419"), ("nds_DE", "nds-DE"), ("en_DK.utf8", "en-DK"),
+        ] {
+            assert_eq!(parse_posix_locale("LC_TIME", &[("LANG", name)]).unwrap().1, expected, "{name}");
+        }
+        for bad in ["../../etc", "d e", "_DE", "de_", "de__DE", "/usr/lib/locale/de", ".UTF-8", "@latin", "дe_DE", "de_ДЕ", "de_D/E"] {
+            assert_eq!(parse_posix_locale("LC_TIME", &[("LC_ALL", bad), ("LANG", "ru_RU.UTF-8")]), None, "{bad}");
+        }
+        for (name, expected) in [
+            ("ru-RU", "ru-RU"), ("sr-Latn-RS", "sr-Latn-RS"), ("es-ES_tradnl", "es-ES"),
+            ("de-DE_phoneb", "de-DE"), ("en", "en"), ("en-US-u-hc-h23", "en-US-u-hc-h23"),
+        ] {
+            assert_eq!(parse_windows_locale(name).unwrap().1, expected, "{name}");
+        }
+        for bad in ["", "ru--RU"] {
+            assert_eq!(parse_windows_locale(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn element_inspection_builds_clips_containers_colors_measurements_and_why() {
+        let bounds = [Input::Double(0.0), Input::Double(0.0), Input::Double(100.0), Input::Double(80.0)];
+        let layout = [Input::Double(50.0), Input::Null, Input::Double(12.0), Input::Null, Input::Double(0.0), Input::Double(0.0), Input::Double(0.0), Input::Double(0.0), Input::Double(0.0), Input::Null, Input::Null, Input::Null];
+        let empty_style = [Input::List(&[]), Input::Double(0.0), Input::Double(1.0), Input::Double(0.0)];
+        let anc_box = [
+            Input::Text("box"), Input::Text("vstack"), Input::Bool(false), Input::Bool(false), Input::Bool(true),
+            Input::Double(0.0), Input::Double(0.0), Input::Double(40.0), Input::Double(25.0),
+            Input::Double(40.0), Input::Double(25.0), Input::Null, Input::Null,
+            Input::Double(0.0), Input::Double(0.0), Input::Double(0.0), Input::Double(0.0),
+            Input::Null, Input::Null, Input::Null, Input::Null,
+        ];
+        let anc_feed = [
+            Input::Text("feed"), Input::Text("scrollView"), Input::Bool(false), Input::Bool(false), Input::Bool(true),
+            Input::Double(0.0), Input::Double(0.0), Input::Double(100.0), Input::Double(80.0),
+            Input::Double(100.0), Input::Double(80.0), Input::Null, Input::Null,
+            Input::Double(0.0), Input::Double(0.0), Input::Double(0.0), Input::Double(0.0),
+            Input::Null, Input::Null, Input::Null, Input::Null,
+        ];
+        let ancs = [Input::List(&anc_box), Input::List(&anc_feed)];
+        let partial = [Input::Double(30.0), Input::Double(5.0), Input::Double(20.0), Input::Double(10.0)];
+        let clip_json = inspect_element_json(&[Input::Text("clip?"), Input::List(&bounds), Input::List(&partial), Input::Bool(false), Input::List(&layout), Input::List(&empty_style), Input::List(&[]), Input::List(&ancs)]).unwrap();
+        assert!(clip_json.contains(r#""clippedBy":["box"]"#));
+        assert!(clip_json.contains(r#""visible":true"#));
+        assert!(!clip_json.contains(r#""offscreen""#));
+        assert!(clip_json.contains(r#""why":"Clipped by box""#));
+        let out_box = [Input::Double(50.0), Input::Double(5.0), Input::Double(20.0), Input::Double(10.0)];
+        let out_box_json = inspect_element_json(&[Input::Null, Input::List(&bounds), Input::List(&out_box), Input::Bool(false), Input::List(&layout), Input::List(&empty_style), Input::List(&[]), Input::List(&ancs)]).unwrap();
+        assert!(out_box_json.contains(r#""visible":false"#) && !out_box_json.contains(r#""offscreen""#));
+        let out_vp = [Input::Double(130.0), Input::Double(5.0), Input::Double(20.0), Input::Double(10.0)];
+        let out_vp_json = inspect_element_json(&[Input::Null, Input::List(&bounds), Input::List(&out_vp), Input::Bool(false), Input::List(&layout), Input::List(&empty_style), Input::List(&[]), Input::List(&ancs)]).unwrap();
+        assert!(out_vp_json.contains(r#""clippedBy":["viewport","box","feed"]"#) && out_vp_json.contains(r#""offscreen":true"#));
+        let rgb = [Input::Double(0.0), Input::Double(0.5), Input::Double(1.0), Input::Double(1.0)];
+        let fg = [Input::Text("foreground"), Input::List(&rgb), Input::Text("token(\"text\")")];
+        let inks = [Input::List(&fg)];
+        let color_style = [Input::List(&inks), Input::Double(0.0), Input::Double(1.0), Input::Double(0.0)];
+        let color_json = inspect_element_json(&[Input::Text("Which COLOUR?"), Input::List(&bounds), Input::List(&partial), Input::Bool(false), Input::List(&layout), Input::List(&color_style), Input::List(&[]), Input::List(&ancs)]).unwrap();
+        assert!(color_json.contains(r##""foreground":"#0080FFFF""##));
+        assert!(color_json.contains(r#""why":"foreground from token(\"text\")""#));
+        assert!(!color_json.contains(r#""layout""#));
+        let size_json = inspect_element_json(&[Input::Text("What size?"), Input::List(&bounds), Input::List(&partial), Input::Bool(false), Input::List(&layout), Input::List(&empty_style), Input::List(&[]), Input::List(&ancs)]).unwrap();
+        assert!(size_json.contains(r#""why":"fixed 50.0 × fixed 12.0 in box""#));
+        let text_ok = [Input::Text("Test 12.0"), Input::Text("default"), Input::Double(42.0), Input::Int(1), Input::Double(42.5), Input::Int(1)];
+        let ok_json = inspect_element_json(&[Input::Text("truncated?"), Input::List(&bounds), Input::List(&partial), Input::Bool(false), Input::List(&layout), Input::List(&empty_style), Input::List(&text_ok), Input::List(&[])]).unwrap();
+        assert!(ok_json.contains(r#""truncated":false"#));
+        let text_over = [Input::Text("Test 12.0"), Input::Text("default"), Input::Double(42.0), Input::Int(1), Input::Double(42.6), Input::Int(1)];
+        let over_json = inspect_element_json(&[Input::Text("truncated?"), Input::List(&bounds), Input::List(&partial), Input::Bool(false), Input::List(&layout), Input::List(&empty_style), Input::List(&text_over), Input::List(&[])]).unwrap();
+        assert!(over_json.contains(r#""why":"Text exceeds the available width at the configured line limit.""#));
+        let text_lines = [Input::Text("Test 12.0"), Input::Text("default"), Input::Double(42.0), Input::Int(1), Input::Double(2.0), Input::Int(2)];
+        let lines_json = inspect_element_json(&[Input::Text("truncated?"), Input::List(&bounds), Input::List(&partial), Input::Bool(false), Input::List(&layout), Input::List(&empty_style), Input::List(&text_lines), Input::List(&[])]).unwrap();
+        assert!(lines_json.contains(r#""truncated":true"#));
     }
 }

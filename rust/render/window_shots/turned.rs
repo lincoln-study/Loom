@@ -180,7 +180,7 @@ fn a_wide_view_keeps_its_depth() {
 #[test]
 fn a_text_is_blurred_recolored_and_casts_its_own_shadow() {
     let shots = [".blur(3)", ".colorEffect(\"tint\", \"#0000FF\")", ".shadow(color: \"black\", radius: 3, opacity: 0.8, path: false)", ""]
-        .map(|look| shot(&format!("Text(\"Hi 👋\").font(24).color(\"white\"){look}")));
+        .map(|look| shot(&format!("Text(\"Hi 👋\").font(24).color(\"red\"){look}")));
     assert_eq!(distinct(&shots), 4);
 }
 
@@ -230,7 +230,7 @@ fn a_stretched_child_with_a_blend_is_stretched_on_its_own() {
 
 #[test]
 fn the_color_of_a_tilt_does_not_show_through_faded_text() {
-    let page = "ZStack { Rect().fill(\"#ffffff\") Text(\"\u{2588}\u{2588}\u{2588}\").font(40).color(\"#000000\").pointerTransform(yaw: 6.5, perspective: 800, colors: [\"#ff0000\", \"#ff0000\"]).opacity(0.5) }";
+    let page = "ZStack { Rect().fill(\"#ffffff\") Text(\"I\").font(72).bold().color(\"#000000\").pointerTransform(yaw: 6.5, perspective: 800, colors: [\"#ff0000\", \"#ff0000\"]).opacity(0.5) }";
     let [r, g, _] = color(page, 80., 60.);
     assert!(r.abs_diff(g) < 4 && r.abs_diff(128) < 4, "{r} {g}");
 }

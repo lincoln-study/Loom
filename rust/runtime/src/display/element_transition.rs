@@ -258,19 +258,21 @@ impl Entrances {
         self.fade_in(e)?.first_frame_delay()
     }
 
-    pub(super) fn interval(&self, e: u32) -> Option<[f64; 2]> {
+    pub(super) fn interval(&self, e: u32) -> Option<[f64; 3]> {
         if !self.hosted { return None; }
         let slide = self.slides.get(&e);
         let active = self.active.get(&e);
-        match (active, slide) {
+        let [start, end] = match (active, slide) {
             (Some(moving), Some(slide)) => {
                 let (a, b) = (moving.interval()?, slide.interval()?);
-                Some([a[0].min(b[0]), a[1].max(b[1])])
+                [a[0].min(b[0]), a[1].max(b[1])]
             }
-            (Some(moving), None) => moving.interval(),
-            (None, Some(slide)) => slide.interval(),
-            _ => None,
-        }
+            (Some(moving), None) => moving.interval()?,
+            (None, Some(slide)) => slide.interval()?,
+            _ => return None,
+        };
+        let fade = active.filter(|_| slide.is_none()).and_then(Moving::opacity_duration);
+        Some([start, end, fade.unwrap_or(end - start)])
     }
 
     pub(super) fn invalidate_loop(&mut self, e: u32) {

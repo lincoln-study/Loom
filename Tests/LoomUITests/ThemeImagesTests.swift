@@ -129,10 +129,11 @@ final class ThemeImagesTests: XCTestCase {
         store.prefetch(names)
         for name in names { XCTAssertNotNil(store.image(name)) }
         XCTAssertEqual(provider.calls.count, before)
-        XCTAssertEqual(store.landedCount, 3)
         store.prefetch(["icon.other"])
         XCTAssertNotNil(store.image("icon.other"))
-        XCTAssertEqual(store.landedCount, 1, "a new batch drops the previous screen's results")
+        let afterOther = provider.calls.count
+        XCTAssertNotNil(store.image(names[0]))
+        XCTAssertEqual(provider.calls.count, afterOther + 1, "a new batch drops the previous screen's results")
     }
 
     func testMainThreadLookupsWhileTheQueueWorkStaySerial() throws {

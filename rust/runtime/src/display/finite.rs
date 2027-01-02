@@ -46,10 +46,10 @@ impl Tracks {
         self.rows[at][2] = (self.rows.len() - at - 1) as f64;
     }
 
-    pub fn pose<const N: usize>(&mut self, [start, end]: [f64; 2], size: f64, sample: impl Fn(f64) -> [f64; N]) {
+    pub fn pose<const N: usize>(&mut self, [start, _, duration]: [f64; 3], size: f64, sample: impl Fn(f64) -> [f64; N]) {
         for (i, (path, scale)) in [(0, 255.), (1, size.max(1.)), (5, 1.), (6, 1.)].into_iter().take(N).enumerate() {
             let first = self.rows.len();
-            self.scalar(path, start, end - start, scale, |t| sample(start + t)[i]);
+            self.scalar(path, start, duration, scale, |t| sample(start + t)[i]);
             if self.rows[first + 1..].iter().all(|row| row[2] == self.rows[first + 1][2]) {
                 self.rows.truncate(first);
             }

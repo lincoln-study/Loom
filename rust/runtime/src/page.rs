@@ -6180,7 +6180,7 @@ impl<'doc> Page<'doc> {
             match binding {
                 Some(slot) => {
                     outcome.stored = Some((Keeper::Slot(slot.0), typed.to_string()));
-                    events.push(Event::Set(slot, Input::Text(typed)));
+                    events.push(Event::FieldText(slot, typed));
                 }
                 None => {
                     if let Some(name) = self.layout.keep_draft(&self.session, instance, kept.unwrap_or(typed))? {

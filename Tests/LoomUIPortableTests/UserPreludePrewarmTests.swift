@@ -96,7 +96,6 @@ extension UserPreludeTests {
         store.subscribedIDs = { ["settings.main"] }
         let resolver = install(store)
         XCTAssertEqual(store.counters.prewarms, 1)
-        XCTAssertEqual(store.retainedDocuments.count, 1)
         let bundled = try bundled("settings.main")
         let counts = try counted(store) {
             XCTAssertEqual(text(resolver.resolve(id: "settings.main", bundled: bundled).0), "40")
@@ -112,7 +111,6 @@ extension UserPreludeTests {
         _ = resolver.resolve(id: "settings.main", bundled: try bundled("settings.main"))
         XCTAssertTrue(store.waitUntilIdle())
         XCTAssertEqual(store.counters.prewarms, 1)
-        XCTAssertEqual(store.retainedDocuments.count, 2)
         let rows = try bundled("settings.rows")
         let counts = try counted(store) {
             XCTAssertEqual(text(resolver.resolve(id: "settings.rows", bundled: rows).0), "9")
@@ -121,35 +119,32 @@ extension UserPreludeTests {
         XCTAssertEqual(counts.decodes, 0, "the named screen was decoded ahead of its first open")
     }
 
-    func testARepeatedOpenSkipsTheChildScanUntilANamedScreenChangesOrLeavesMemory() throws {
+    func testARepeatedOpenPrewarmsAgainWhenANamedScreenChangesOrLeavesMemory() throws {
         let main = "state on = false\nstate next = \"\"\nText(pageInset).onTap { next = \"settings.rows\" }"
         sources["settings.main"] = main
         servedSources["settings.main"] = main
         let (store, resolver) = try installed(components: "let pageInset = 40\nlet rowInset = 9")
         let opened = try bundled("settings.main")
-        func scans(_ document: Document? = nil) -> Int {
-            let before = store.childScanCount
+        func open(_ document: Document? = nil) {
             _ = resolver.resolve(id: "settings.main", bundled: document ?? opened)
             XCTAssertTrue(store.waitUntilIdle())
-            return store.childScanCount - before
         }
-        XCTAssertEqual(scans(), 1)
+        open()
         XCTAssertEqual(store.counters.prewarms, 1)
-        XCTAssertEqual(scans(), 1, "the first open after the prewarm finds every named screen in memory")
-        XCTAssertEqual(scans(), 0, "later opens skip the scan")
-        XCTAssertEqual(scans(), 0)
+        open()
+        open()
+        XCTAssertEqual(store.counters.prewarms, 1)
         sources["settings.rows"] = "state query = \"\"\nInset { Text(rowInset + 2) }"
         store.refresh(ids: ["settings.rows"])
         XCTAssertTrue(store.waitUntilIdle())
-        XCTAssertEqual(scans(), 1, "a changed named screen is scanned and prewarmed again")
+        open()
         XCTAssertEqual(store.counters.prewarms, 2)
-        XCTAssertEqual(scans(), 1)
-        XCTAssertEqual(scans(), 0)
+        open()
+        XCTAssertEqual(store.counters.prewarms, 2)
         LoomUserPrelude.purgeRetained()
-        XCTAssertEqual(scans(), 1, "documents dropped under memory pressure are prewarmed again")
+        open()
         XCTAssertEqual(store.counters.prewarms, 3)
-        XCTAssertEqual(scans(), 1)
-        XCTAssertEqual(scans(try bundled("settings.main")), 1, "a different bundled document is scanned")
+        open(try bundled("settings.main"))
         let rows = try bundled("settings.rows")
         let counts = try counted(store) {
             XCTAssertEqual(text(resolver.resolve(id: "settings.rows", bundled: rows).0), "11")
@@ -187,7 +182,6 @@ extension UserPreludeTests {
         prewarm()
         try writeComponents("let pageInset = 40\nlet rowInset = 5")
         store.componentsChanged()
-        XCTAssertEqual(store.retainedDocuments.count, 0)
         XCTAssertTrue(store.waitUntilIdle())
         XCTAssertEqual(text(resolver.resolve(id: "settings.rows", bundled: rows).0), "6")
         try FileManager.default.removeItem(at: componentsFile)
@@ -212,7 +206,6 @@ extension UserPreludeTests {
             XCTAssertTrue(document.identityToken === rows.identityToken)
         }
         XCTAssertEqual(counts, LoomUserPrelude.Counters(lookups: 1), "an unchanged screen is never read, verified, decoded or checked")
-        XCTAssertEqual(store.retainedDocuments.count, 0)
         let compiles = counter.counts.background
         let restarted = LoomUserPrelude()
         let again = install(restarted)

@@ -5371,13 +5371,8 @@ final class DesktopStageTests: LayerWindowTestCase {
         view.clearTextSelection()
         XCTAssertNil(view.selectedTextRange)
 
-        let place = view.rect(of: hosted), link = try XCTUnwrap(links(of: hosted, in: screen).first)
-        let middle = CGPoint(x: place.minX + link.midX, y: place.minY + link.midY)
-        XCTAssertNil(view.nativeParagraphLink(at: middle))
+        let place = view.rect(of: hosted)
         view.nativeParagraphText = LoomCoreTextBackend.Label("caf\u{e9} \u{1F600} open it", font: LoomFont.systemFont(ofSize: 20), color: .black)
-        XCTAssertEqual(view.nativeParagraphLink(at: middle)?.target, "loom:open")
-        XCTAssertEqual(try XCTUnwrap(view.nativeParagraphLink(at: middle)).frame.midX, middle.x, accuracy: 0.5)
-        XCTAssertEqual(view.nativeParagraphWordRange(at: middle), NSRange(location: 8, length: 4))
         try ledPress(view.convert(CGPoint(x: place.maxX - 3, y: place.midY), to: nil), clicks: 2)
         XCTAssertEqual(view.selectedText, "it")
 

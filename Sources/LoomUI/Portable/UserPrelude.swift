@@ -150,12 +150,6 @@ public final class LoomUserPrelude: LoomPreludeLookup {
     public var counters: Counters { lock.withLock { counts } }
     public var isActive: Bool { lock.withLock { components != nil } }
     public var isPrimed: Bool { stats["primed"] as? Bool == true }
-    var retainedScreens: Int { stats["screens"] as? Int ?? 0 }
-    var retainedDocuments: (count: Int, cost: Int) {
-        let values = stats
-        return (values["count"] as? Int ?? 0, values["cost"] as? Int ?? 0)
-    }
-    var childScanCount: Int { stats["scans"] as? Int ?? 0 }
 
     public func install(resolver: LoomScreenResolver, abi: @escaping @autoclosure () -> String, cacheDirectory: @escaping @autoclosure () -> URL?, servedKey: @escaping (String) -> String, screens: @escaping (@escaping ([Screen]?) -> Void) -> Void, warm: Bool = true, bundled: (folder: URL, build: String)? = nil) {
         var resolver = resolver

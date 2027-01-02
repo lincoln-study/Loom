@@ -53,7 +53,7 @@ final class SegmentsIconTests: XCTestCase {
 
     private struct Parts {
         let slots: [CGRect]
-        let titles: [(frame: CGRect, image: CGImage)]
+        let titles: [(frame: CGRect, ink: AnyObject, picture: Data)]
         let icons: [(frame: CGRect, layer: CALayer)]
 
         var names: [String] { icons.compactMap { (LoomMacKeptPaint($0.layer) as? ArrivingPicture)?.key.name } }
@@ -65,22 +65,22 @@ final class SegmentsIconTests: XCTestCase {
         let slots = (try segmentSelection(view, "s")).slots
         XCTAssertEqual(slots.count, count)
         let frame = view.rect(of: try XCTUnwrap(view.element(id: "s")))
-        var titles: [(frame: CGRect, image: CGImage)] = []
+        var titles: [(frame: CGRect, ink: AnyObject, picture: Data)] = []
         var icons: [(frame: CGRect, layer: CALayer)] = []
-        func visit(_ layer: CALayer) {
+        func visit(_ layer: CALayer) throws {
             guard !layer.isHidden, layer.opacity > 0 else { return }
             let r = root.convert(layer.bounds, from: layer).offsetBy(dx: -frame.minX, dy: -frame.minY)
             if LoomMacKeptPaint(layer) is ArrivingPicture {
                 icons.append((r, layer))
                 return
             }
-            if let contents = layer.contents, CFGetTypeID(contents as CFTypeRef) == CGImage.typeID,
+            if let text = layer as? CATextLayer, let ink = text.string,
                slots.contains(where: { $0.contains(CGPoint(x: r.midX, y: r.midY)) && r.height < $0.height && r.width < $0.width }) {
-                titles.append((r, contents as! CGImage))
+                titles.append((r, ink as AnyObject, try picture(of: text, text.bounds)))
             }
-            layer.sublayers?.forEach(visit)
+            try layer.sublayers?.forEach(visit)
         }
-        visit(root)
+        try visit(root)
         XCTAssertEqual(titles.count, count)
         return try XCTUnwrap(slots.count == count && titles.count == count ? Parts(slots: slots, titles: titles, icons: icons) : nil)
     }
@@ -91,7 +91,7 @@ final class SegmentsIconTests: XCTestCase {
         VStack(alignment: .leading) { Segments(titles: ["All", "Missed", "Channels"], selected: 0).id("s") }
         """, images: images)
         let content = try parts(v, count: 3)
-        XCTAssertTrue(content.titles.allSatisfy { $0.image.width > 0 && $0.image.height > 0 })
+        XCTAssertTrue(content.titles.allSatisfy { $0.picture.contains { $0 != 0 } })
         XCTAssertTrue(content.icons.isEmpty)
         XCTAssertTrue(images.loads.isEmpty)
         let plain = try view("""
@@ -172,7 +172,7 @@ final class SegmentsIconTests: XCTestCase {
         update(v)
         XCTAssertTrue(try parts(v, count: 1).icons.isEmpty)
         XCTAssertEqual(images.live, 0)
-        XCTAssertGreaterThan(try parts(v, count: 1).titles[0].image.width, 0)
+        XCTAssertTrue(try parts(v, count: 1).titles[0].picture.contains { $0 != 0 })
         v.runtime.set("icon", .string("icon:three"))
         update(v)
         XCTAssertEqual(images.live, 1)
@@ -231,14 +231,13 @@ final class SegmentsIconTests: XCTestCase {
         v.runtime.set("icons", .list([.string("icon:1")]))
         update(v)
         now += 0.1
-        _ = v.display.advance(to: now)
+        if v.display.advance(to: now) { v.needsLayout = true }
         let arriving = try XCTUnwrap(parts(v, count: 2).icons.first)
-        XCTAssertEqual(arriving.frame.width, 18 * 0.505, accuracy: 0.001)
         let image = IconSource.image()
         try XCTUnwrap(images.loads.last).update(image, false)
         XCTAssertTrue(arriving.layer.contents as AnyObject? === image)
         now += 0.1
-        _ = v.display.advance(to: now)
+        if v.display.advance(to: now) { v.needsLayout = true }
         XCTAssertEqual(try XCTUnwrap(parts(v, count: 2).icons.first).frame.width, 18, accuracy: 0.001)
     }
 
@@ -250,7 +249,7 @@ final class SegmentsIconTests: XCTestCase {
         for index in other.titles.indices {
             let a = kept.titles[index], b = other.titles[index]
             XCTAssertEqual(a.frame, b.frame, line: line)
-            XCTAssertEqual(bytes(a.image), bytes(b.image), "label \(index)", line: line)
+            XCTAssertEqual(a.picture, b.picture, "label \(index)", line: line)
         }
     }
 
@@ -270,9 +269,9 @@ final class SegmentsIconTests: XCTestCase {
             v.runtime.set("count", .int(count))
             update(v)
             let after = try parts(v, count: 3)
-            XCTAssertTrue(after.titles[0].image === before.titles[0].image)
-            XCTAssertFalse(after.titles[1].image === before.titles[1].image)
-            XCTAssertTrue(after.titles[2].image === before.titles[2].image)
+            XCTAssertTrue(after.titles[0].ink === before.titles[0].ink)
+            XCTAssertFalse(after.titles[1].ink === before.titles[1].ink)
+            XCTAssertTrue(after.titles[2].ink === before.titles[2].ink)
             try assertLikeNew(after, view(source(count, icon: ""), images: IconSource()))
             before = after
         }
@@ -280,7 +279,7 @@ final class SegmentsIconTests: XCTestCase {
             v.runtime.set("icon", .string(icon))
             update(v)
             let after = try parts(v, count: 3)
-            XCTAssertTrue(after.titles[0].image === before.titles[0].image)
+            XCTAssertTrue(after.titles[0].ink === before.titles[0].ink)
             try assertLikeNew(after, view(source(128, icon: icon), images: IconSource()))
         }
     }

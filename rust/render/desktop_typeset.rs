@@ -307,13 +307,13 @@ mod tests {
         };
         assert_eq!(ends(c"a😀e\u{301}\r\n\n漢\n"), [(0, 9), (10, 10), (11, 14), (15, 15)]);
         assert_eq!(ends(c"a\n\nbcd\r"), [(0, 1), (2, 2), (3, 7), (7, 7)]);
-        let cut = lay(c"😀😀😀😀😀😀😀😀", 1, 1, 60.);
+        let cut = lay(c"😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀", 1, 1, 60.);
         let line = &cut[0];
         assert!(
             line.row.cut
                 && 0 < line.row.head
                 && line.row.head < line.row.tail
-                && line.row.tail < 32
+                && line.row.tail < 64
         );
         assert!(
             [line.row.start, line.row.head, line.row.tail, line.row.end]

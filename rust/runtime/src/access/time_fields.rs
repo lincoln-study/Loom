@@ -32,6 +32,10 @@ pub fn time(session: &Session<'_>, instance: u32) -> Result<TimeValue> {
     TimeValue::read(session.values(), markers.map_or(Value::Null, |p| p.value))
 }
 
+pub(super) fn text(session: &Session<'_>, instance: u32) -> Result<String> {
+    Ok(time(session, instance)?.digits().collect::<Vec<_>>().join(":"))
+}
+
 pub fn time_fields(session: &Session<'_>, page: &PageLayout, node: &AccessNode) -> Result<TimeFields> {
     if node.role != Role::TimePicker {
         return Ok(TimeFields::default());

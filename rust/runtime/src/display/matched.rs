@@ -92,9 +92,9 @@ impl Matches {
 
     pub(super) fn playback(&self, e: u32) -> Option<super::Loop> {
         let travel = self.native(e)?;
-        let interval = travel.center.interval()?;
+        let [start, end] = travel.center.interval()?;
         let mut tracks = super::finite::Tracks { entrance: true, ..Default::default() };
-        tracks.pose(interval, 1., |time| {
+        tracks.pose([start, end, end - start], 1., |time| {
             let [x, y] = travel.displacement(time);
             [1., 1., x, y]
         });

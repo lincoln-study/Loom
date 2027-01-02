@@ -24,7 +24,6 @@ use loom_compiler::{
 };
 use loom_mockups::{MockupFolder, Presentation};
 use std::{
-    collections::HashMap,
     io::Read,
     path::{Path, PathBuf},
     sync::{
@@ -906,22 +905,9 @@ impl<'a> Host<'a> {
             detailed: true,
         };
         let rows = super::inspected_rows(screen, &query).map_err(failed)?;
-        let mut first_by_id = HashMap::<String, usize>::new();
-        let mut matched = 0usize;
-        let max_scan = limit.max(1).saturating_mul(4);
-        for idx in 0..screen.runtime.instances().len() {
-            let id = string(screen, idx, PropKey::Id);
-            if id.is_empty() {
-                continue;
-            }
-            first_by_id.entry(id).or_insert(idx);
-            matched += 1;
-            if matched >= max_scan {
-                break;
-            }
-        }
         let mut elements = Vec::with_capacity(rows.len());
         for row in rows {
+            let idx = row.index();
             let Value::Record(mut fields) = row.fields else {
                 continue;
             };
@@ -936,9 +922,10 @@ impl<'a> Host<'a> {
             {
                 fields.set("frame", frame(x, y, w, h));
             }
-            if let Some(id) = fields.get("id").and_then(Value::as_str)
-                && !id.is_empty()
-                && let Some(&idx) = first_by_id.get(id)
+            if fields
+                .get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| !id.is_empty())
             {
                 if screen.flag(idx, PropKey::Disabled) {
                     fields.set("disabled", Value::Bool(true));
