@@ -1126,12 +1126,46 @@ pub(crate) mod system {
 
     type Raw = *const c_void;
     const FLOAT64: isize = 6;
+    const NONLITERAL: usize = 16;
+    const SYSTEM_FONT: u32 = 2;
+    const FIXED_WIDTH: u32 = 1 << 10;
+    const GLYPH_PATHS: usize = 1 << 3;
 
     #[repr(C)]
     #[derive(Clone, Copy)]
     struct Span {
         location: isize,
         length: isize,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct Pair {
+        x: f64,
+        y: f64,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Bounds {
+        origin: Pair,
+        size: Pair,
+    }
+
+    impl Bounds {
+        fn ink(self) -> Option<[f64; 4]> {
+            let Self { origin, size } = self;
+            let sides = [origin.x, -(origin.y + size.y), size.x, size.y];
+            let is_drawn = size.x > 0. && size.y > 0. && sides.iter().all(|side| side.is_finite());
+            is_drawn.then_some(sides)
+        }
+    }
+
+    #[repr(C)]
+    struct Place {
+        across: Pair,
+        down: Pair,
+        origin: Pair,
     }
 
     #[repr(C)]
@@ -1143,17 +1177,49 @@ pub(crate) mod system {
         equal: Raw,
     }
 
+    #[repr(C)]
+    struct FieldCallbacks {
+        version: isize,
+    }
+
     #[link(name = "CoreFoundation", kind = "framework")]
     unsafe extern "C" {
         static kCFTypeArrayCallBacks: ArrayCallbacks;
+        static kCFTypeDictionaryKeyCallBacks: FieldCallbacks;
+        static kCFTypeDictionaryValueCallBacks: FieldCallbacks;
         fn CFRetain(object: Raw) -> Raw;
         fn CFRelease(object: Raw);
+        fn CFAttributedStringCreate(allocator: Raw, string: Raw, attributes: Raw) -> Raw;
+        fn CFAttributedStringCreateMutable(allocator: Raw, longest: isize) -> Raw;
+        fn CFAttributedStringReplaceAttributedString(text: Raw, span: Span, replacement: Raw);
         fn CFAttributedStringGetLength(text: Raw) -> isize;
         fn CFAttributedStringGetString(text: Raw) -> Raw;
         fn CFAttributedStringCreateWithSubstring(allocator: Raw, text: Raw, span: Span) -> Raw;
         fn CFAttributedStringCreateMutableCopy(allocator: Raw, longest: isize, text: Raw) -> Raw;
         fn CFAttributedStringReplaceString(text: Raw, span: Span, replacement: Raw);
         fn CFAttributedStringSetAttribute(text: Raw, span: Span, key: Raw, value: Raw);
+        fn CFDictionaryCreate(
+            allocator: Raw,
+            keys: *const Raw,
+            values: *const Raw,
+            count: isize,
+            key_callbacks: *const FieldCallbacks,
+            value_callbacks: *const FieldCallbacks,
+        ) -> Raw;
+        fn CFDictionaryGetValue(fields: Raw, key: Raw) -> Raw;
+        fn CFDictionaryGetTypeID() -> usize;
+        fn CFGetTypeID(object: Raw) -> usize;
+        fn CFDataCreate(allocator: Raw, bytes: *const u8, length: isize) -> Raw;
+        fn CFPropertyListCreateWithData(
+            allocator: Raw,
+            data: Raw,
+            options: usize,
+            format: *mut isize,
+            error: *mut Raw,
+        ) -> Raw;
+        fn CFStringCreateWithCharacters(allocator: Raw, units: *const u16, length: isize) -> Raw;
+        fn CFStringFind(string: Raw, sought: Raw, options: usize) -> Span;
+        fn CFStringGetLength(string: Raw) -> isize;
         fn CFStringGetCharacters(string: Raw, span: Span, into: *mut u16);
         fn CFStringGetLineBounds(
             string: Raw,
@@ -1174,14 +1240,39 @@ pub(crate) mod system {
         fn CFArrayGetValueAtIndex(array: Raw, at: isize) -> Raw;
     }
 
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGPathCreateMutable() -> Raw;
+        fn CGPathAddPath(path: Raw, place: *const Place, added: Raw);
+        fn CGPathGetPathBoundingBox(path: Raw) -> Bounds;
+    }
+
     #[link(name = "CoreText", kind = "framework")]
     unsafe extern "C" {
+        static kCTFontAttributeName: Raw;
         static kCTKernAttributeName: Raw;
+        fn CTFontDescriptorCreateWithAttributes(fields: Raw) -> Raw;
+        fn CTFontCreateWithFontDescriptor(look: Raw, size: f64, matrix: Raw) -> Raw;
+        fn CTFontCreateUIFontForLanguage(kind: u32, size: f64, language: Raw) -> Raw;
+        fn CTFontCopyPostScriptName(font: Raw) -> Raw;
+        fn CTFontGetSymbolicTraits(font: Raw) -> u32;
+        fn CTFontGetSize(font: Raw) -> f64;
+        fn CTFontGetAscent(font: Raw) -> f64;
+        fn CTFontGetDescent(font: Raw) -> f64;
+        fn CTFontGetLeading(font: Raw) -> f64;
+        fn CTFontGetCapHeight(font: Raw) -> f64;
+        fn CTFontGetXHeight(font: Raw) -> f64;
+        fn CTFontCreatePathForGlyph(font: Raw, glyph: u16, place: *const Place) -> Raw;
         fn CTTypesetterCreateWithAttributedString(text: Raw) -> Raw;
         fn CTTypesetterSuggestLineBreak(typesetter: Raw, start: isize, width: f64) -> isize;
         fn CTTypesetterSuggestClusterBreak(typesetter: Raw, start: isize, width: f64) -> isize;
         fn CTTypesetterCreateLineWithOffset(typesetter: Raw, span: Span, offset: f64) -> Raw;
+        fn CTLineCreateWithAttributedString(text: Raw) -> Raw;
         fn CTLineCreateTruncatedLine(line: Raw, width: f64, kind: u32, token: Raw) -> Raw;
+        fn CTLineGetStringRange(line: Raw) -> Span;
+        fn CTLineGetOffsetForStringIndex(line: Raw, at: isize, secondary: *mut f64) -> f64;
+        fn CTLineGetImageBounds(line: Raw, context: Raw) -> Bounds;
+        fn CTLineGetBoundsWithOptions(line: Raw, options: usize) -> Bounds;
         fn CTLineGetTypographicBounds(
             line: Raw,
             ascent: *mut f64,
@@ -1191,6 +1282,13 @@ pub(crate) mod system {
         fn CTLineGetTrailingWhitespaceWidth(line: Raw) -> f64;
         fn CTLineGetGlyphRuns(line: Raw) -> Raw;
         fn CTRunGetStatus(run: Raw) -> u32;
+        fn CTRunGetAttributes(run: Raw) -> Raw;
+        fn CTRunGetStringRange(run: Raw) -> Span;
+        fn CTRunGetGlyphCount(run: Raw) -> isize;
+        fn CTRunGetGlyphs(run: Raw, span: Span, into: *mut u16);
+        fn CTRunGetStringIndices(run: Raw, span: Span, into: *mut isize);
+        fn CTRunGetPositions(run: Raw, span: Span, into: *mut Pair);
+        fn CTRunGetAdvances(run: Raw, span: Span, into: *mut Pair);
     }
 
     pub enum Text {}
@@ -1199,6 +1297,11 @@ pub(crate) mod system {
     pub enum List {}
     pub enum Typesetter {}
     pub enum Line {}
+    pub enum Run {}
+    pub enum Font {}
+    enum Fields {}
+    enum Look {}
+    enum Path {}
 
     #[repr(transparent)]
     pub struct Object<K>(ptr::NonNull<c_void>, PhantomData<K>);
@@ -1259,10 +1362,13 @@ pub(crate) mod system {
             true
         }
 
-        pub fn composed_length(&self, at: isize) -> Option<isize> {
-            (0..self.len()).contains(&at).then(|| unsafe {
-                let string = CFAttributedStringGetString(self.raw());
-                CFStringGetRangeOfComposedCharactersAtIndex(string, at).length
+        pub fn composed(&self, at: isize) -> Option<(isize, isize)> {
+            (0..self.len()).contains(&at).then(|| {
+                let found = unsafe {
+                    let string = CFAttributedStringGetString(self.raw());
+                    CFStringGetRangeOfComposedCharactersAtIndex(string, at)
+                };
+                (found.location, found.length)
             })
         }
 
@@ -1294,14 +1400,144 @@ pub(crate) mod system {
             let copy = Self::created(unsafe {
                 CFAttributedStringCreateMutableCopy(ptr::null(), 0, kept.raw())
             })?;
-            let number = Object::<Value>::created(unsafe {
-                CFNumberCreate(ptr::null(), FLOAT64, (&raw const kern).cast())
-            })?;
+            let number = Object::<Value>::number(kern)?;
             let line_break = Span { location: at, length: 1 };
             unsafe { CFAttributedStringReplaceString(copy.raw(), line_break, filler.raw()) };
             let tail = Span { location: at, length: copy.len() - at };
             unsafe { CFAttributedStringSetAttribute(copy.raw(), tail, kCTKernAttributeName, number.raw()) };
             Some(copy)
+        }
+    }
+
+    pub struct Written<'a> {
+        pub units: &'a [u16],
+        pub font: &'a Object<Font>,
+        pub kern: f64,
+        pub is_mark: bool,
+    }
+
+    impl Written<'_> {
+        fn text(&self) -> Option<Object<Text>> {
+            let string = Object::<Chars>::of(self.units)?;
+            let kern = Object::<Value>::number(self.kern).filter(|_| self.kern != 0.);
+            let mark = Object::<Chars>::mark().filter(|_| self.is_mark);
+            let (mut keys, mut values) = (vec![unsafe { kCTFontAttributeName }], vec![self.font.raw()]);
+            if let Some(kern) = &kern {
+                keys.push(unsafe { kCTKernAttributeName });
+                values.push(kern.raw());
+            }
+            if let Some(mark) = &mark {
+                keys.push(mark.raw());
+                values.push(mark.raw());
+            }
+            let fields = Object::<Fields>::created(unsafe {
+                CFDictionaryCreate(
+                    ptr::null(),
+                    keys.as_ptr(),
+                    values.as_ptr(),
+                    keys.len() as isize,
+                    &raw const kCFTypeDictionaryKeyCallBacks,
+                    &raw const kCFTypeDictionaryValueCallBacks,
+                )
+            })?;
+            Object::created(unsafe { CFAttributedStringCreate(ptr::null(), string.raw(), fields.raw()) })
+        }
+    }
+
+    impl Object<Value> {
+        fn number(number: f64) -> Option<Self> {
+            Self::created(unsafe { CFNumberCreate(ptr::null(), FLOAT64, (&raw const number).cast()) })
+        }
+    }
+
+    impl Object<Text> {
+        pub fn written(runs: &[Written<'_>]) -> Option<Self> {
+            if let [run] = runs {
+                return run.text();
+            }
+            let text = Self::created(unsafe { CFAttributedStringCreateMutable(ptr::null(), 0) })?;
+            for run in runs {
+                let (part, end) = (run.text()?, Span { location: text.len(), length: 0 });
+                unsafe { CFAttributedStringReplaceAttributedString(text.raw(), end, part.raw()) };
+            }
+            Some(text)
+        }
+    }
+
+    impl Object<Chars> {
+        pub fn of(units: &[u16]) -> Option<Self> {
+            Self::created(unsafe {
+                CFStringCreateWithCharacters(ptr::null(), units.as_ptr(), units.len() as isize)
+            })
+        }
+
+        pub fn starts_with(&self, sought: &Self) -> bool {
+            unsafe { CFStringFind(self.raw(), sought.raw(), NONLITERAL) }.location == 0
+        }
+
+        fn mark() -> Option<Self> {
+            Self::of(&[0x4c, 0x2026])
+        }
+
+        fn read(&self) -> String {
+            let whole = Span { location: 0, length: unsafe { CFStringGetLength(self.raw()) } };
+            let mut units = vec![0; whole.length as usize];
+            unsafe { CFStringGetCharacters(self.raw(), whole, units.as_mut_ptr()) };
+            String::from_utf16_lossy(&units)
+        }
+    }
+
+    unsafe impl Send for Object<Font> {}
+
+    impl Object<Font> {
+        pub fn described(bytes: &[u8]) -> Option<Self> {
+            let length = isize::try_from(bytes.len()).ok()?;
+            let data = Object::<Value>::created(unsafe { CFDataCreate(ptr::null(), bytes.as_ptr(), length) })?;
+            let fields = Object::<Fields>::created(unsafe {
+                CFPropertyListCreateWithData(ptr::null(), data.raw(), 0, ptr::null_mut(), ptr::null_mut())
+            })?;
+            if unsafe { CFGetTypeID(fields.raw()) != CFDictionaryGetTypeID() } {
+                return None;
+            }
+            let look = Object::<Look>::created(unsafe { CTFontDescriptorCreateWithAttributes(fields.raw()) })?;
+            Self::created(unsafe { CTFontCreateWithFontDescriptor(look.raw(), 0., ptr::null()) })
+        }
+
+        pub fn system(size: f64) -> Option<Self> {
+            Self::created(unsafe { CTFontCreateUIFontForLanguage(SYSTEM_FONT, size, ptr::null()) })
+        }
+
+        pub fn name(&self) -> String {
+            let name = Object::<Chars>::created(unsafe { CTFontCopyPostScriptName(self.raw()) });
+            name.map(|name| name.read()).unwrap_or_default()
+        }
+
+        pub fn size(&self) -> f64 {
+            unsafe { CTFontGetSize(self.raw()) }
+        }
+
+        pub fn is_monospaced(&self) -> bool {
+            unsafe { CTFontGetSymbolicTraits(self.raw()) & FIXED_WIDTH != 0 }
+        }
+
+        pub fn ascent(&self) -> f64 {
+            unsafe { CTFontGetAscent(self.raw()) }
+        }
+
+        pub fn descent(&self) -> f64 {
+            unsafe { CTFontGetDescent(self.raw()) }
+        }
+
+        pub fn leading(&self) -> f64 {
+            unsafe { CTFontGetLeading(self.raw()) }
+        }
+
+        pub fn cap_height(&self) -> f64 {
+            unsafe { CTFontGetCapHeight(self.raw()) }
+        }
+
+        pub fn x_height(&self) -> f64 {
+            unsafe { CTFontGetXHeight(self.raw()) }
         }
     }
 
@@ -1366,7 +1602,109 @@ pub(crate) mod system {
         }
     }
 
+    pub struct Glyph {
+        pub index: isize,
+        pub x: f64,
+        pub advance: f64,
+        y: f64,
+        id: u16,
+    }
+
+    impl Object<Run> {
+        pub fn glyphs(&self) -> Vec<Glyph> {
+            let count = unsafe { CTRunGetGlyphCount(self.raw()) }.max(0) as usize;
+            let (mut indices, mut positions) = (vec![0; count], vec![Pair::default(); count]);
+            let (mut advances, mut ids) = (positions.clone(), vec![0; count]);
+            if count > 0 {
+                let all = Span { location: 0, length: 0 };
+                unsafe {
+                    CTRunGetStringIndices(self.raw(), all, indices.as_mut_ptr());
+                    CTRunGetPositions(self.raw(), all, positions.as_mut_ptr());
+                    CTRunGetAdvances(self.raw(), all, advances.as_mut_ptr());
+                    CTRunGetGlyphs(self.raw(), all, ids.as_mut_ptr());
+                }
+            }
+            let places = positions.iter().zip(&advances).zip(ids);
+            let glyph = |(index, ((at, step), id)): (isize, ((&Pair, &Pair), u16))| {
+                Glyph { index, x: at.x, advance: step.x, y: at.y, id }
+            };
+            indices.into_iter().zip(places).map(glyph).collect()
+        }
+
+        pub fn end(&self) -> isize {
+            let span = unsafe { CTRunGetStringRange(self.raw()) };
+            span.location + span.length
+        }
+
+        pub fn font(&self) -> Option<Object<Font>> {
+            unsafe { Object::retained(self.field(kCTFontAttributeName)) }
+        }
+
+        pub fn is_mark(&self) -> bool {
+            Object::<Chars>::mark().is_some_and(|mark| !self.field(mark.raw()).is_null())
+        }
+
+        pub fn reads_rtl(&self) -> bool {
+            unsafe { CTRunGetStatus(self.raw()) & 1 != 0 }
+        }
+
+        fn field(&self, key: Raw) -> Raw {
+            let fields = unsafe { CTRunGetAttributes(self.raw()) };
+            if fields.is_null() { fields } else { unsafe { CFDictionaryGetValue(fields, key) } }
+        }
+    }
+
     impl Object<Line> {
+        pub fn of(text: &Object<Text>) -> Option<Self> {
+            Self::created(unsafe { CTLineCreateWithAttributedString(text.raw()) })
+        }
+
+        pub fn range(&self) -> (isize, isize) {
+            let span = unsafe { CTLineGetStringRange(self.raw()) };
+            (span.location, span.length)
+        }
+
+        pub fn heights(&self) -> (f64, f64) {
+            let (mut ascent, mut descent) = (0., 0.);
+            unsafe { CTLineGetTypographicBounds(self.raw(), &mut ascent, &mut descent, ptr::null_mut()) };
+            (ascent, descent)
+        }
+
+        pub fn caret(&self, at: isize) -> f64 {
+            unsafe { CTLineGetOffsetForStringIndex(self.raw(), at, ptr::null_mut()) }
+        }
+
+        pub fn drawn(&self) -> Option<[f64; 4]> {
+            unsafe { CTLineGetImageBounds(self.raw(), ptr::null()) }.ink()
+        }
+
+        pub fn outlined(&self) -> Option<[f64; 4]> {
+            unsafe { CTLineGetBoundsWithOptions(self.raw(), GLYPH_PATHS) }.ink()
+        }
+
+        pub fn mask(&self) -> Option<[f64; 4]> {
+            let (mask, width) = (Object::<Path>::created(unsafe { CGPathCreateMutable() })?, self.width());
+            for run in self.runs() {
+                let Some(font) = run.font() else { continue };
+                for glyph in run.glyphs() {
+                    let path = unsafe { CTFontCreatePathForGlyph(font.raw(), glyph.id, ptr::null()) };
+                    let Some(path) = Object::<Path>::created(path) else { continue };
+                    let origin = Pair { x: glyph.x - width / 2., y: -glyph.y };
+                    let place = Place { across: Pair { x: 1., y: 0. }, down: Pair { x: 0., y: -1. }, origin };
+                    unsafe { CGPathAddPath(mask.raw(), &place, path.raw()) };
+                }
+            }
+            let Bounds { origin, size } = unsafe { CGPathGetPathBoundingBox(mask.raw()) };
+            let sides = [origin.x, origin.y, size.x, size.y];
+            sides.iter().all(|side| side.is_finite()).then_some(sides)
+        }
+
+        pub fn runs(&self) -> impl Iterator<Item = Object<Run>> {
+            let runs = unsafe { CTLineGetGlyphRuns(self.raw()) };
+            let count = if runs.is_null() { 0 } else { unsafe { CFArrayGetCount(runs) } };
+            (0..count).filter_map(move |at| unsafe { Object::retained(CFArrayGetValueAtIndex(runs, at)) })
+        }
+
         pub fn truncated(&self, width: f64, kind: u32, mark: &Self) -> Option<Self> {
             Self::created(unsafe { CTLineCreateTruncatedLine(self.raw(), width, kind, mark.raw()) })
         }
