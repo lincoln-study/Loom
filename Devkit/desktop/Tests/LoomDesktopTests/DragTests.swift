@@ -64,6 +64,17 @@ final class DragTests: ScreenTestCase {
         XCTAssertFalse(screen.showsMenu)
     }
 
+    func testALedWindowHoversARowOnceWhenAScrollBringsItUnderThePointer() throws {
+        let screen = try open("""
+        ScrollView { VStack(spacing: 0) { for i in [0, 1, 2, 3, 4, 5] key i { Rect().frame(width: 200, height: 60).onHover { emit("over", i, hovering) } } } }.frame(width: 200, height: 200)
+        """)
+        try lead(screen) { step in
+            if step == 1 { loom_host_send_mouse(0, 100, 30, false, 0) }
+            if step == 4 { loom_host_send_scroll(100, 30, 0, -60) }
+        }
+        XCTAssertEqual(events, ["over 0 true", "over 0 false", "over 1 true"])
+    }
+
     private func lead(_ screen: Screen, step: @escaping (Int) -> Void) throws {
         Desktop.screen = screen
         addTeardownBlock { Desktop.screen = nil }
