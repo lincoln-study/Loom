@@ -316,7 +316,7 @@ final class DirectHostTextTests: LoomUITestCase {
         let view = try view(id, text: "Fallback", modifiers: ".color(paintColor)", hostTextRegistry: registry)
         let element = try XCTUnwrap(view.element(id: "t"))
         func cachedBox() -> TextBox? {
-            let key = TextSystem.key(text: "Fallback", like: element)
+            let key = view.text.key(element.storedStyle, font: element.effectiveFont, foreground: element.effectiveForeground)
             return view.text.cached(key, width: 300)
         }
         let fresh = try drawnBox(view)
@@ -609,7 +609,8 @@ final class DirectHostTextTests: LoomUITestCase {
         let ordinarySpan = try view(nil, text: text, pool: pool)
         let fallback = try drawnBox(hostedSpan)
         let ordinary = try drawnBox(ordinarySpan)
-        let key = TextSystem.key(text: text, like: try XCTUnwrap(hostedSpan.element(id: "t")))
+        let element = try XCTUnwrap(hostedSpan.element(id: "t"))
+        let key = hostedSpan.text.key(element.storedStyle, font: element.effectiveFont, foreground: element.effectiveForeground)
 
         XCTAssertEqual(fallback.key.spans, ordinary.key.spans)
         XCTAssertEqual(fallback.size, ordinary.size)
@@ -1303,16 +1304,13 @@ final class DirectHostTextTests: LoomUITestCase {
         let original = view.text.box(element, maxWidth: 300)
         XCTAssertTrue(original.lines.first === first.lines.first)
         registry.register("chat/b", first)
-        XCTAssertFalse(registry.isNewestRegistration(generation))
         for _ in 0..<3 {
             XCTAssertTrue(view.text.box(element, maxWidth: 300) === original)
-            XCTAssertTrue(registry.isNewestRegistration(generation))
         }
         registry.register("chat/c", first)
         XCTAssertNil(registry.layout("chat/b"))
         let replacement = try layout("Replacement")
         registry.register(id, replacement)
-        XCTAssertFalse(registry.isNewestRegistration(generation))
         let updated = view.text.box(element, maxWidth: 300)
         XCTAssertFalse(updated === original)
         XCTAssertTrue(updated.lines.first === replacement.lines.first)

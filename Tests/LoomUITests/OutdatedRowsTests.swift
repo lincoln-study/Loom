@@ -14,7 +14,7 @@ final class OutdatedRowsTests: XCTestCase {
         ScrollView {
             List(spacing: 0) {
                 for n in range(\(count)) key n {
-                    HStack { Text("\(text)"); \(extra) }.frame(height: 30 + n % 3 * 7).fillWidth()\(modifier).id("row\\(n)")
+                    HStack { Text("\(text)").id("text\\(n)"); \(extra) }.frame(height: 30 + n % 3 * 7).fillWidth()\(modifier).id("row\\(n)")
                 }
             }.padding(top: 12)
         }
@@ -61,7 +61,9 @@ final class OutdatedRowsTests: XCTestCase {
         view.scroll(scroll, by: list.rowOffsets[index] - scroll.scrollOffset.y)
         let text = try XCTUnwrap(rows(list)[index]?.layoutChildren.first?.children.first)
         XCTAssertEqual(text.style.text, "b \(index)")
-        XCTAssertEqual((text.textLayout as? TextBox)?.string as String?, "b \(index)")
+        view.updateNow()
+        let drawn = view.attachmentLayers(id: "text\(index)").lazy.compactMap(LoomMacKeptPaint).compactMap { ($0 as? PaintedText)?.box ?? ($0 as? (LiveTextLayer, TextBox))?.1 }.first
+        XCTAssertEqual(drawn?.string as String?, "b \(index)")
     }
 
     func testRowsWithUnchangedTextStay() throws {

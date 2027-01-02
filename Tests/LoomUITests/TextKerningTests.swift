@@ -8,7 +8,7 @@ final class TextKerningTests: XCTestCase {
     private func box(_ source: String, width: CGFloat = 600, theme: LoomTheme = .light, state: String = "") throws -> (TextBox, LoomMacPageView) {
         let view = try openPage("\(state)\nZStack(alignment: .topLeading) { \(source) }", width: width, height: 200, theme: theme, encoded: true)
         var found: TextBox?
-        view.tree.forEachDescendant { if $0.style.id == "t" { found = $0.textLayout as? TextBox } }
+        view.tree.forEachDescendant { if $0.style.id == "t" { found = view.text.box($0, maxWidth: $0.frame.width) } }
         return (try XCTUnwrap(found), view)
     }
 
@@ -71,7 +71,7 @@ final class TextKerningTests: XCTestCase {
         view.updateNow()
         var element: Element?
         view.runtime.root.forEachDescendant { if $0.style.id == "t" { element = $0 } }
-        let wider = try XCTUnwrap(element?.textLayout as? TextBox)
+        let wider = try XCTUnwrap(element.map { view.text.box($0, maxWidth: $0.frame.width) })
         XCTAssertEqual(wider.size.width, first.size.width + 14, accuracy: 1)
         XCTAssertEqual(Double(element?.frame.width ?? 0), Double(wider.size.width), accuracy: 0.5)
     }

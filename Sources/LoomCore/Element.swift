@@ -309,7 +309,6 @@ public final class Element {
             if isKnownUniquelyReferenced(&child) { child.releaseStorage(into: &spare) }
         }
         textLayout = nil
-        textStamp = .max
         frame = .zero
         storedBits = Element.layoutBit | Element.subtreeBit
         hitFlags = 0
@@ -450,7 +449,6 @@ public final class Element {
         return nil
     }
 
-    public var textStamp: UInt32 = .max
     @usableFromInline let traits: UInt16
     var needsLayout: Bool { get { bit(Element.layoutBit) } set { setBit(Element.layoutBit, newValue) } }
     var subtreeNeedsLayout: Bool { get { bit(Element.subtreeBit) } set { setBit(Element.subtreeBit, newValue) } }
