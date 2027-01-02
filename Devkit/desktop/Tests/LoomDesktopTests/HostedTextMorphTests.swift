@@ -84,7 +84,7 @@ final class HostedTextMorphTests: DesktopStageTextTestCase {
         }
         XCTAssertGreaterThan(looks, 5)
         XCTAssertEqual(words, 0)
-        screen.click(CGPoint(x: place.midX, y: place.midY), clicks: 2)
+        press(CGPoint(x: place.midX, y: place.midY), clicks: 2)
         XCTAssertEqual(view.selectedText, "brave")
         XCTAssertGreaterThan(words, 0)
     }
