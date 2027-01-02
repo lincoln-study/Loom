@@ -7,6 +7,20 @@ package enum BreakMemory {
     package static var asked = [Int](repeating: 0, count: 16), gave = [Int](repeating: 0, count: 16)
     package static var spent = [UInt64](repeating: 0, count: 8)
     package static var lines = (all: 0, above: 0, known: 0), same = 0
+    package static var counting = false, moved = 0, draws = 0
+    private static var breaks: [TextKey: [NSRange]] = [:], last: [NSRange] = []
+
+    static func noteLines(_ key: TextKey, _ box: TextBox) {
+        guard counting, box.wrapped else { return }
+        let ranges = box.lines.map(\.characterRange)
+        if let was = breaks[key] {
+            if was != ranges { moved += 1 }
+        } else if last.count != ranges.count || zip(last.dropLast(), ranges).contains(where: { $0 != $1 }) {
+            moved += 1
+        }
+        breaks[key] = ranges
+        last = ranges
+    }
 
     @inline(__always) static func note(_ part: Int, _ found: Bool) { asked[part] += 1; if found { gave[part] += 1 } }
     @inline(__always) static func timed<T>(_ part: Int, _ work: () -> T) -> T {
@@ -14,9 +28,11 @@ package enum BreakMemory {
         defer { spent[part] += DispatchTime.now().uptimeNanoseconds - start }
         return work()
     }
-    package static func clear() {
+    package static func clear(keepingBreaks: Bool = false) {
         (asked, gave, spent) = ([Int](repeating: 0, count: 16), [Int](repeating: 0, count: 16), [UInt64](repeating: 0, count: 8))
         (lines, same) = ((0, 0, 0), 0)
+        (moved, draws) = (0, 0)
+        if !keepingBreaks { (breaks, last) = ([:], []) }
     }
 }
 
@@ -1055,6 +1071,7 @@ public final class TextSystem: TextMeasurer {
         var borrowed: TypesetterCache.Entry?
         let box = shapePrepared(prepared, width: width, natural: natural, borrowed: &borrowed, revision: revision, before: earlier.box)
         if prepared.sharesTypesetter, let borrowed { lock.withLock { typesetters.put(borrowed) } }
+        BreakMemory.noteLines(k, box)
         return box
     }
 
