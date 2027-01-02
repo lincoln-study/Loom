@@ -15,6 +15,7 @@ const PLACE: u8 = 6;
 const INDEX: u8 = 7;
 pub(super) const SCROLLED: u8 = 9;
 const LET_GO: u8 = 10;
+const SAID: u8 = 11;
 
 const POINTER: u8 = 0;
 const WHEEL: u8 = 1;
@@ -40,6 +41,7 @@ const HAS_VIEWS: u8 = 1;
 const IS_SHIELDED: u8 = 2;
 const WAITS: u8 = 4;
 const OPENED: u8 = 8;
+const HOLDS_SECRETS: u8 = 16;
 
 const TAKEN: u8 = 1;
 const KEEPS: u8 = 2;
@@ -207,7 +209,7 @@ impl Page {
     }
 
     pub(super) fn is_stirred(&self) -> bool {
-        let holds = || self.0.has_views.get() || !self.0.inner.borrow().is_empty();
+        let holds = || self.0.has_views.get() || self.0.holds_secrets.get() || !self.0.inner.borrow().is_empty();
         self.0.is_guest && (loom_bridge::stirs(self.0.id) != self.0.stirs.get() || holds() && self.0.gathered.get() != Some(self.stirred()))
     }
 
@@ -224,7 +226,7 @@ impl Page {
             self.follow_host_editor();
             return;
         }
-        if was_stirred || self.0.gathered.get().is_none() || self.0.has_views.get() || !self.0.inner.borrow().is_empty() || !loom_bridge::inner_slots(self.0.id).is_empty() {
+        if was_stirred || self.0.gathered.get().is_none() || self.0.has_views.get() || self.0.holds_secrets.get() || !self.0.inner.borrow().is_empty() || !loom_bridge::inner_slots(self.0.id).is_empty() {
             let drawn = self.revision();
             let view = self.0.view.get();
             let told = [view.size[0], view.size[1], view.scale, view.now].map(f64::to_le_bytes).concat();
@@ -253,6 +255,12 @@ impl Page {
 
     pub(super) fn act_on_view(&self, id: u64, part: u32, action: u32, value: f64, text: &str) {
         loom_bridge::ask_children(self.0.id, [&[ACT][..], &id.to_le_bytes(), &part.to_le_bytes(), &action.to_le_bytes(), &value.to_le_bytes(), text.as_bytes()].concat());
+    }
+
+    pub(super) fn describe_said(&self) {
+        if self.0.is_guest {
+            loom_bridge::ask_children(self.0.id, vec![SAID]);
+        }
     }
 
     pub(super) fn notice(&self) -> String {
@@ -557,10 +565,11 @@ impl Page {
             Some((slot, id, kind))
         };
         let children = (0..count).map(|_| child(&mut answer)).collect::<Option<Vec<_>>>()?;
-        let [flags @ 0..=11] = answer.take()? else { return None };
+        let [flags @ (0..=11 | 16..=27)] = answer.take()? else { return None };
         let count = answer.count()?;
         let list = (0..count).map(|_| Some((answer.text()?, Plane::read(&mut answer)?))).collect::<Option<Vec<_>>>()?;
         self.0.has_views.set(flags & HAS_VIEWS != 0);
+        self.0.holds_secrets.set(flags & HOLDS_SECRETS != 0);
         if !self.0.is_inner {
             self.0.host.waiting.follow(flags & WAITS != 0, flags & OPENED != 0, self.0.view.get().now);
         }

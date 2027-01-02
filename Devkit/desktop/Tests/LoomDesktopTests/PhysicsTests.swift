@@ -1,6 +1,7 @@
 @testable import LoomDesktop
 @testable import LoomRenderer
 @testable import LoomUI
+import CLoomHost
 import LoomCompiler
 @testable import LoomCore
 import LoomNavigation
@@ -75,5 +76,29 @@ final class PhysicsTests: SteppedScreenTestCase {
         window.screen = screen
         run(screen, 0.2)
         XCTAssertTrue(try stats(screen).running)
+    }
+
+    func testALedWindowHoldsAPhysicsPageAndItsChildToTheirBudgets() throws {
+        DesktopStage.install()
+        defer { (LoomView.makeSurface, LoomHostMotion.onNeedsFrame, Desktop.screen) = (nil, nil, nil) }
+        var short = LoomEffectBudget.plugin
+        short.runSeconds = 0.2
+        let ball = "Physics(gravity: [0, 40]) { Circle().frame(width: 20, height: 20).body(.dynamic) }.frame(width: 320, height: 240)"
+        let views = try ["VStack(spacing: 0) { \(ball); Media(\"screen:child\").frame(width: 320, height: 240) }", ball].map {
+            LoomView(document: try LoomCompiler.compile($0), context: LoomUIContext(theme: .light, localize: { $0 }), frame: CGRect(origin: .zero, size: size), trust: .user, rendersInitially: false)
+        }
+        (views[0].effectBudget, views[1].effectBudget) = (.plugin, short)
+        let screens = try views.map { try XCTUnwrap($0.surface as? Screen) }
+        screens[0].embedded = { $0 == "screen:child" ? screens[1] : nil }
+        for screen in screens { (screen.painter.isActive, screen.painter.keyWindow) = ({ true }, { true }) }
+        Desktop.screen = screens[0]
+        loom_host_open_window(0, "Loom", Float(size.width), Float(size.height), false, false, try XCTUnwrap(screens[0].leadPage()))
+        var early = false
+        _ = try captureData(size, wait: 0.1, frame: { _ in }, step: {
+            if $0 == 1 { (early, views[0].effectBudget) = ((try? self.stats(screens[0]).running) == true, short) }
+            return $0 < 12
+        })
+        XCTAssertTrue(early)
+        XCTAssertEqual(try screens.map { try stats($0).running }, [false, false])
     }
 }

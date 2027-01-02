@@ -7596,6 +7596,218 @@ final class DesktopStageTests: LayerWindowTestCase {
         }
     }
 
+    private func lateSecret(_ source: String, bound: Bool = true) throws -> (outer: Screen, page: LoomView, seat: Screen, secret: LoomSecretField) {
+        let view = try document("VStack { Media(\"slot\").frame(width: 200, height: 40).id(\"slot\") }", height: 80)
+        try show(view)
+        sendLed { }
+        let page = LoomView(document: try LoomCompiler.compile(source), context: context(.standard), frame: CGRect(x: 0, y: 0, width: 200, height: 40), trust: .app), secret = LoomSecretField()
+        if bound { page.bindSecretField("password", secret) }
+        return (try XCTUnwrap(view.surface as? Screen), page, try XCTUnwrap(page.surface as? Screen), secret)
+    }
+
+    private func typeLed(_ text: String) { for letter in text { loom_host_send_text(0, String(letter), .max, .max) } }
+
+    func testTheHostReadsASecretOfAPageOpenedAfterTheWindowIsLed() throws {
+        let (outer, page, seat, secret) = try lateSecret("state length = 0\nTextField(\"Password\").secure().secretField(\"password\").onChange { length = newValue.length }.frame(width: 200, height: 30)")
+        var submitted: [String] = [], focused = false
+        secret.onSubmit = { submitted.append($0) }
+        outer.embedded = { $0 == "slot" ? seat : nil }
+        ledSteps([
+            { focused = secret.focus() },
+            { self.typeLed("abc") },
+            {
+                XCTAssertEqual(page.runtime.value(of: "length"), .int(3))
+                XCTAssertEqual(secret.text.count, 3)
+                secret.submit()
+                secret.clear()
+            },
+            { XCTAssertEqual(secret.text.count, 0) },
+        ])
+        XCTAssertTrue(focused)
+        XCTAssertTrue(submitted == ["abc"])
+    }
+
+    func testAHiddenSecretOfALedWindowIsGoneWithinOneFrame() throws {
+        let field = "TextField(\"Password\").secure().secretField(\"password\").onChange { if newValue.length > 3 { away = true } }.frame(width: 200, height: 30)"
+        hold(GlassHost.capturing, false) { GlassHost.capturing = $0 }
+        for source in ["\(field).hidden(away)", "VStack { if !away { \(field) } }"] {
+            for (way, covered) in [("app", false), ("handler", false), ("letter", false), ("app", true), ("handler", true)] {
+                let name = "\(source) \(way) \(covered)"
+                let (outer, page, seat, secret) = try lateSecret("state away = false\non leave() { away = true }\n\(source)")
+                outer.embedded = { $0 == "slot" ? seat : nil }
+                func kept() -> Int? { seat.hostedPage?.secretText("password")?.count }
+                ledSteps([
+                    { XCTAssertTrue(secret.focus(), name) },
+                    { self.typeLed("abc") },
+                    {
+                        XCTAssertEqual(kept(), 3, name)
+                        GlassHost.capturing = covered
+                        switch way {
+                        case "app": page.runtime.set("away", .bool(true))
+                        case "handler": _ = page.runtime.handle("leave", [])
+                        default: self.typeLed("d")
+                        }
+                    },
+                    {
+                        GlassHost.capturing = false
+                        XCTAssertEqual(page.runtime.value(of: "away"), .bool(true), name)
+                        XCTAssertFalse(secret.isAttached, name)
+                        XCTAssertEqual(secret.text.count, 0, name)
+                        XCTAssertEqual(seat.painter.texts[.secret("password")].count, 0, name)
+                        page.runtime.set("away", .bool(false))
+                        seat.layoutChanges()
+                        XCTAssertEqual(kept(), 0, name)
+                    },
+                    { XCTAssertTrue(secret.isAttached && secret.text.isEmpty, name) },
+                ])
+            }
+        }
+    }
+
+    func testASecretFieldShownByItsPageIsReadyInTheSameFrame() throws {
+        let source = """
+        state step = 1
+        state length = 0
+        on go() { step = 2 }
+        VStack {
+            if step == 1 { TextField("Name").id("name").onChange { if newValue == "go" { step = 2 } }.frame(width: 200, height: 30) }
+            else { TextField("Password").secretField("password").id("secret").onChange { length = newValue.length; emit("typed") }.frame(width: 200, height: 30) }
+        }
+        """
+        let shown = Desktop.screen
+        defer { Desktop.screen = shown }
+        for isRoot in [false, true] {
+            for isBound in [true, false] {
+                let name = "root \(isRoot) bound \(isBound)"
+                let (outer, page, seat, secret) = try lateSecret(source, bound: isBound)
+                var read: [Int] = []
+                page.onEmit = { [weak page] _, _ in read.append(page?.secretField("password").text.count ?? -1) }
+                if isRoot {
+                    Desktop.screen = seat
+                    loom_host_open_window(0, "Loom", 200, 80, false, false, try XCTUnwrap(seat.leadPage()))
+                    _ = try captureData(CGSize(width: 200, height: 80), step: { index in
+                        if index == 0 { _ = page.runtime.handle("go", []) } else { XCTAssertEqual(secret.isAttached, isBound, name) }
+                        return index == 0
+                    })
+                    Desktop.screen = shown
+                } else {
+                    outer.embedded = { $0 == "slot" ? seat : nil }
+                    ledSteps([
+                        { XCTAssertTrue(seat.focus(on: "name"), name) },
+                        { self.typeLed("go") },
+                        {
+                            XCTAssertEqual(page.runtime.value(of: "step"), .int(2), name)
+                            XCTAssertEqual(secret.isAttached, isBound, name)
+                            XCTAssertTrue(seat.focus(on: "secret"), name)
+                        },
+                        { self.typeLed("abc") },
+                        {
+                            XCTAssertEqual(page.runtime.value(of: "length"), .int(3), name)
+                            XCTAssertEqual(read, [1, 2, 3], name)
+                        },
+                    ])
+                }
+            }
+        }
+    }
+
+    func testAPressedButtonOfALedWindowReadsTwoSecretFields() throws {
+        for isBound in [true, false] {
+            try openWindow("Loom", with: LoomHostView(frame: CGRect(x: 0, y: 200, width: 20, height: 20)))
+            sendLed { }
+            let page = LoomView(document: try LoomCompiler.compile("""
+            VStack(alignment: .leading, spacing: 0) {
+                TextField("New").secure().secretField("password").id("new").frame(width: 200, height: 10)
+                TextField("Again").secure().secretField("again").id("again").frame(width: 200, height: 10)
+                Button("Done") { emit("done") }.frame(width: 200, height: 20)
+            }
+            """), context: context(.standard), frame: CGRect(x: 0, y: 0, width: 200, height: 40), trust: .app)
+            let fields = ["password", "again"]
+            if isBound { for name in fields { page.bindSecretField(name, LoomSecretField()) } }
+            window.root.addSubview(page)
+            let seat = try XCTUnwrap(page.surface as? Screen)
+            var read: [[String]] = []
+            page.onEmit = { [weak page] _, _ in read.append(fields.map { page?.secretField($0).text ?? "" }) }
+            ledSteps([
+                { XCTAssertTrue(seat.focus(on: "new")) },
+                { self.typeLed("abc") },
+                { XCTAssertTrue(seat.focus(on: "again")) },
+                { self.typeLed("abcd") },
+                { for kind: UInt32 in 0...2 { loom_host_send_mouse(kind, 100, 30, false, 1) } },
+                { XCTAssertTrue(fields.allSatisfy { page.secretField($0).isAttached }) },
+            ])
+            XCTAssertTrue(read == [["abc", "abcd"]], "bound \(isBound) \(read.map { $0.map(\.count) })")
+        }
+    }
+
+    func testASecretOfAClosedPageOfALedWindowIsGone() throws {
+        let secret = LoomSecretField()
+        weak var closed: Screen?
+        weak var texts: FieldTexts?
+        try openWindow("Loom", with: LoomHostView(frame: CGRect(x: 0, y: 200, width: 20, height: 20)))
+        sendLed { }
+        func visit() throws {
+            let page = LoomView(document: try LoomCompiler.compile("TextField(\"Password\").secure().secretField(\"password\").frame(width: 200, height: 30)"), context: context(.standard), frame: CGRect(x: 0, y: 0, width: 200, height: 40), trust: .app)
+            page.bindSecretField("password", secret)
+            window.root.addSubview(page)
+            ledSteps([
+                { XCTAssertTrue(secret.focus()) },
+                { self.typeLed("abc") },
+                { XCTAssertEqual(secret.text.count, 3) },
+            ])
+            let seat = try XCTUnwrap(page.surface as? Screen)
+            (closed, texts) = (seat, seat.painter.texts)
+            page.removeFromSuperview()
+        }
+        try visit()
+        sendLed { }
+        XCTAssertNil(closed)
+        XCTAssertNil(texts)
+        XCTAssertFalse(secret.isAttached)
+        XCTAssertEqual(secret.text.count, 0)
+    }
+
+    func testTextsGivenBeforeTheFieldsOfALedWindowExistReachThem() throws {
+        let (outer, page, seat, secret) = try lateSecret("state away = true\nVStack { if !away { TextField(\"Password\").secretField(\"password\").frame(width: 200, height: 15); TextField(\"Name\").id(\"name\").frame(width: 200, height: 15) } }")
+        seat.setText("password", "abc")
+        seat.setText("name", "Ann")
+        outer.embedded = { $0 == "slot" ? seat : nil }
+        ledSteps([
+            {
+                XCTAssertFalse(secret.isAttached)
+                page.runtime.set("away", .bool(false))
+            },
+            {
+                XCTAssertTrue(secret.isAttached)
+                XCTAssertEqual(secret.text.count, 3)
+                XCTAssertEqual(seat.painter.texts[.secret("password")].count, 0)
+            },
+            {
+                XCTAssertEqual(seat.accessNodes().map(\.value), ["", "Ann"])
+                secret.clear()
+                page.bindSecretField("password", LoomSecretField())
+                XCTAssertEqual(page.secretField("password").text.count, 0)
+            },
+        ])
+    }
+
+    func testAScreenReaderPressesAButtonOfAPageOpenedAfterTheWindowIsLed() throws {
+        readSpokenRows()
+        let outer = try document("VStack { Media(\"slot\").frame(width: 80, height: 40) }", height: 80)
+        try show(outer)
+        XCTAssertNotNil(Desktop.main.lead())
+        settle()
+        let page = try document("VStack { Rect().frame(width: 80, height: 20).onTap { emit(\"tap\") }.accessibilityLabel(\"drawn\").accessibility(role: \"button\") }")
+        var heard: [String] = []
+        page.onEmit = { name, _ in heard.append(name) }
+        try XCTUnwrap(outer.surface as? Screen).embedded = { $0 == "slot" ? page.surface as? Screen : nil }
+        settle()
+        XCTAssertFalse(gather().isEmpty)
+        XCTAssertTrue(told().contains("drawn"))
+        try press(told: "drawn")
+        XCTAssertEqual(heard, ["tap"])
+    }
+
     func testTheHostReadsAndClearsWhatWasTypedIntoASecretFieldOfALedWindow() throws {
         let view = try shownView("state length = 0\nstate away = false\nTextField(\"Password\").secure().secretField(\"password\").hidden(away).onChange { length = newValue.length }.frame(width: 200, height: 30).id(\"password\")")
         let secret = LoomSecretField()
@@ -8001,6 +8213,7 @@ final class DesktopStageTests: LayerWindowTestCase {
         let document = try LoomCompiler.compile("import ui\nstate query = \"\"\non appear() { ui.focus(\"query\") }\nSearchField(\"Find\", text: $query).id(\"query\")", libraries: libraries)
         let child = LoomView(document: document, context: context(libraries), frame: CGRect(x: 0, y: 0, width: 200, height: 40), trust: .app)
         try show(child)
+        XCTAssertTrue(child.handle("appear"))
         XCTAssertNotNil(Desktop.main.lead())
         settle()
         sendLed { for letter in ["l", "a", "b"] { loom_host_send_text(0, letter, .max, .max) } }
@@ -8009,12 +8222,87 @@ final class DesktopStageTests: LayerWindowTestCase {
         let second = LoomView(document: document, context: context(libraries), frame: CGRect(x: 0, y: 0, width: 200, height: 40), trust: .app)
         let outer = try self.document("VStack { Media(\"slot\").frame(width: 200, height: 40).id(\"slot\") }", height: 80)
         try XCTUnwrap(outer.surface as? Screen).embedded = { $0 == "slot" ? second.surface as? Screen : nil }
+        outer.addSubview(second)
         try show(outer)
+        XCTAssertTrue(second.handle("appear"))
         XCTAssertNotNil(Desktop.main.lead())
         settle()
         sendLed { for letter in ["l", "a", "b"] { loom_host_send_text(0, letter, .max, .max) } }
         settle()
         XCTAssertEqual(second.runtime.value(of: "query"), .string("lab"), "as a child")
+    }
+
+    func testASecretFieldAPageFocusesAsItAppearsTakesTheLettersOfTheWindow() throws {
+        let libraries = LoomLibraries.standard.merged(with: LoomLibraries())
+        libraries.declare(LoomLibrary(name: "ui", summary: "", functions: [LoomFunction("focus", ["id"], kind: .action, access: .app, summary: "")]))
+        libraries.implementAction("ui.focus") { args, call in
+            _ = (call.origin as? LoomView)?.focusField(id: args.first?.asString ?? "")
+        }
+        let document = try LoomCompiler.compile("import ui\non appear() { ui.focus(\"password\") }\nTextField(\"Password\").secure().secretField(\"password\").frame(width: 200, height: 30).id(\"password\")", libraries: libraries)
+        let child = LoomView(document: document, context: context(libraries), frame: CGRect(x: 0, y: 0, width: 200, height: 40), trust: .app)
+        let alone = LoomSecretField()
+        child.bindSecretField("password", alone)
+        try show(child)
+        XCTAssertTrue(child.handle("appear"))
+        XCTAssertNotNil(Desktop.main.lead())
+        settle()
+        sendLed { for letter in ["l", "a", "b"] { loom_host_send_text(0, letter, .max, .max) } }
+        settle()
+        XCTAssertTrue(alone.text == "lab", "alone")
+        let second = LoomView(document: document, context: context(libraries), frame: CGRect(x: 0, y: 0, width: 200, height: 40), trust: .app)
+        let held = LoomSecretField()
+        second.bindSecretField("password", held)
+        let outer = try self.document("VStack { Media(\"slot\").frame(width: 200, height: 40).id(\"slot\") }", height: 80)
+        try XCTUnwrap(outer.surface as? Screen).embedded = { $0 == "slot" ? second.surface as? Screen : nil }
+        outer.addSubview(second)
+        try show(outer)
+        XCTAssertTrue(second.handle("appear"))
+        XCTAssertNotNil(Desktop.main.lead())
+        settle()
+        sendLed { for letter in ["l", "a", "b"] { loom_host_send_text(0, letter, .max, .max) } }
+        settle()
+        XCTAssertTrue(held.text == "lab", "as a child")
+    }
+
+    func testAFieldAnotherPageFocusesTakesTheKeysFromAFocusedField() throws {
+        let libraries = LoomLibraries.standard.merged(with: LoomLibraries())
+        libraries.declare(LoomLibrary(name: "ui", summary: "", functions: [LoomFunction("focus", ["id"], kind: .action, access: .app, summary: "")]))
+        libraries.implementAction("ui.focus") { args, call in
+            _ = (call.origin as? LoomView)?.focusField(id: args.first?.asString ?? "")
+        }
+        func page(_ body: String, height: CGFloat) throws -> LoomView {
+            let document = try LoomCompiler.compile("import ui\nstate query = \"\"\non appear() { ui.focus(\"query\") }\n\(body)", libraries: libraries)
+            return LoomView(document: document, context: context(libraries), frame: CGRect(x: 0, y: 0, width: 200, height: height), trust: .app)
+        }
+        func type() {
+            sendLed { for letter in ["l", "a", "b"] { loom_host_send_text(0, letter, .max, .max) } }
+            settle()
+        }
+        for (sibling, secret, pressed) in [(false, false, false), (true, false, false), (false, false, true), (false, true, false), (false, true, true)] {
+            let field = secret ? "TextField(\"Password\").secure().secretField(\"password\")" : "TextField(text: $query)"
+            let composer = try page("VStack { Media(\"slot\").frame(width: 200, height: 40).id(\"slot\") \(field).frame(width: 200, height: 30).id(\"query\") }", height: 80)
+            let password = LoomSecretField()
+            composer.bindSecretField("password", password)
+            func keeps(_ message: String) {
+                if secret { XCTAssertTrue(password.text == "lab", message) } else { XCTAssertEqual(composer.runtime.value(of: "query"), .string("lab"), message) }
+            }
+            let search = try page("SearchField(\"Find\", text: $query).id(\"query\")", height: 40)
+            try XCTUnwrap(composer.surface as? Screen).embedded = { $0 == "slot" && !sibling ? search.surface as? Screen : nil }
+            try show(composer)
+            if !pressed { XCTAssertTrue(composer.handle("appear")) }
+            XCTAssertNotNil(Desktop.main.lead())
+            settle()
+            if pressed { try ledClick("query", in: composer) }
+            type()
+            let name = "sibling \(sibling), secret \(secret), pressed \(pressed)"
+            keeps("composer, \(name)")
+            if sibling { window.root.addSubview(search) } else { composer.addSubview(search) }
+            XCTAssertTrue(search.handle("appear"))
+            settle()
+            type()
+            XCTAssertEqual(search.runtime.value(of: "query"), .string("lab"), "search, \(name)")
+            keeps("composer after, \(name)")
+        }
     }
 
     func testAShownChildThatBecomesProtectedNoLongerStandsForARustPage() throws {

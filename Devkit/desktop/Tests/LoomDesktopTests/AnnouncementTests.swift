@@ -1,7 +1,8 @@
 @testable import LoomDesktop
 @testable import LoomRenderer
+@testable import LoomUI
 import LoomCompiler
-import LoomCore
+@testable import LoomCore
 import XCTest
 
 final class AnnouncementTests: ScreenTestCase {
@@ -71,5 +72,13 @@ final class AnnouncementTests: ScreenTestCase {
         Screen.isWindowActive = { false }
         Desktop.announce("Sent")
         XCTAssertEqual(Desktop.main.announcements.nodes(at: 0, on: screen).nodes.map(\.label), ["Sent"])
+    }
+
+    func testALedWindowTellsItsReaderTheAnnouncements() throws {
+        let screen = try screen(), host = TestRenderWindow()
+        host.perform {
+            host.announcements.add("Ann")
+            XCTAssertEqual(screen.runtime.answersWindow?([11]), [1])
+        }
     }
 }

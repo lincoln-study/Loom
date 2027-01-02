@@ -113,6 +113,7 @@ impl Page {
         for (part, said) in &speech.lines {
             send(VOICE, *part, TEXT_ROLE, access::LIVE, Frame::default(), [0.; 4], [said, "", ""]);
         }
+        self.describe_said();
         speech.next.unwrap_or(f64::INFINITY)
     }
 
