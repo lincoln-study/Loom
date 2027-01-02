@@ -274,6 +274,29 @@ fn a_right_press_on_either_half_of_a_selected_letter_keeps_the_selection() {
 }
 
 #[test]
+fn a_right_press_on_the_near_half_of_the_letter_after_a_selection_drops_it() {
+    let source = r#"
+        state text = "mmmmmm"
+        ZStack(alignment: .topLeading) { TextField("Name", text: $text).frame(width: 300, height: 40) }.frame(width: 300, height: 300, alignment: .topLeading)
+    "#;
+    let mut kept = Vec::new();
+    film(source, [300., 300.], |index, page| {
+        match index {
+            0 => press(page, "tab"),
+            1 => ["home", "right", "shift-right", "shift-right"].into_iter().for_each(|name| press(page, name)),
+            2 => {
+                let [x, y, width, height] = input::Reader(&page.editor(&[Input::Int(3), Input::Int(4)]).unwrap()).frame().unwrap();
+                right(page, [(x + width * 0.25) as f32, (y + height / 2.) as f32]);
+            }
+            3 => kept.push(selection(page)),
+            _ => return false,
+        }
+        true
+    });
+    assert_eq!(kept[0].clone().map(|selection| selection.is_empty()), Some(true), "{kept:?}");
+}
+
+#[test]
 fn an_own_menu_of_selectable_text_wins_over_copy() {
     let source = r#"
         ZStack(alignment: .topLeading) {
