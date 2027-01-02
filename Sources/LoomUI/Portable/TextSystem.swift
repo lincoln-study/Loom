@@ -136,8 +136,7 @@ public final class TextSystem: TextMeasurer {
         }
     }
 
-    private var longWraps = RecentWraps()
-    private var shortWraps = RecentWraps()
+    private var wraps = RecentWraps()
     private var boxCache = BoxCache()
     private let lock = NSLock()
     private var fonts: [FontSpec: (LoomFont, LoomCoreTextBackend.Style, CGFloat, CGFloat)] = [:]
@@ -198,8 +197,7 @@ public final class TextSystem: TextMeasurer {
         defer { lock.unlock() }
         fonts.removeAll()
         plainEllipses.removeAll()
-        longWraps = RecentWraps()
-        shortWraps = RecentWraps()
+        wraps = RecentWraps()
         typesetters = TypesetterCache()
         var fresh = BoxCache()
         swap(&fresh, &boxCache)
@@ -596,40 +594,13 @@ public final class TextSystem: TextMeasurer {
             }
         }
 
-        private final class Prepared {
-            let label: PreparedLabel
-            let scale: CGFloat
-
-            init(_ label: PreparedLabel, scale: CGFloat) {
-                self.label = label
-                self.scale = scale
-            }
-        }
-
         static let longest = 32_768
-        private static let short = 1_024
+        static let short = 1_024
         private var recent: [LoomCoreTextBackend.Label: Entry] = [:]
         private var older: [LoomCoreTextBackend.Label: Entry] = [:]
         private var recentUnits = 0
         private var long: Entry?
-        var streamed: (key: TextKey, rich: LoomRichText, label: LoomCoreTextBackend.Label, theme: Int, scale: CGFloat)?
-        private var prepared: [TextKey: Prepared] = [:]
-        private var preparedUnits = 0
         private(set) var misses = 0
-
-        func label(_ key: TextKey, theme: Int, scale: CGFloat) -> PreparedLabel? {
-            guard let known = prepared[key], known.label.theme.identity == theme, known.scale == scale, known.label.key.hasSameUnits(as: key) else { return nil }
-            return known.label
-        }
-
-        mutating func keep(_ label: PreparedLabel, scale: CGFloat) {
-            guard !label.key.secret, !label.hasImages, label.string.length >= 24, label.string.length <= Self.longest else { return }
-            if prepared.count >= 256 || preparedUnits + label.string.length > 32_768 {
-                prepared.removeAll(keepingCapacity: true)
-                preparedUnits = 0
-            }
-            if prepared.updateValue(Prepared(label, scale: scale), forKey: label.key) == nil { preparedUnits += label.string.length }
-        }
 
         mutating func take(_ label: LoomCoreTextBackend.Label, from start: Int) -> Entry? {
             if label.length > Self.short {
@@ -639,8 +610,8 @@ public final class TextSystem: TextMeasurer {
                 }
             } else if let entry = recent.removeValue(forKey: label) {
                 recentUnits -= entry.label.length
-                if entry.start <= start { return entry }
-            } else if let entry = older.removeValue(forKey: label), entry.start <= start {
+                return entry
+            } else if let entry = older.removeValue(forKey: label) {
                 return entry
             }
             misses += 1
@@ -686,7 +657,6 @@ public final class TextSystem: TextMeasurer {
         let usedInks: [Int]?
         let grid: LoomLineGrid
         let limit: Int
-        let hasImages: Bool
 
         var sharesTypesetter: Bool { !key.secret && string.length <= TypesetterCache.longest }
     }
@@ -744,32 +714,6 @@ public final class TextSystem: TextMeasurer {
         return box
     }
 
-    private func preparedLabel(_ k: TextKey, theme: LoomTheme,
-                               base: (LoomFont, LoomCoreTextBackend.Style, CGFloat, CGFloat),
-                               attrs: LoomCoreTextBackend.Style, usesNativeFont: Bool,
-                               nativeTruncationInk: ColorRef?, keeps: Bool, revision: Int) -> PreparedLabel {
-        guard keeps else { return prepareLabel(k, theme: theme, base: base, attrs: attrs, usesNativeFont: usesNativeFont, nativeTruncationInk: nativeTruncationInk) }
-        let known = lock.withLock { revision == generation ? typesetters.label(k, theme: theme.identity, scale: scale) : nil }
-        if let known { return known }
-        let label = prepareLabel(k, theme: theme, base: base, attrs: attrs, usesNativeFont: usesNativeFont, nativeTruncationInk: nativeTruncationInk)
-        lock.withLock { if revision == generation { typesetters.keep(label, scale: scale) } }
-        return label
-    }
-
-    private func wrappedBefore(_ k: TextKey, palette: Int) -> (known: Bool, box: TextBox?) {
-        cachedBoxes(k) { boxes in
-            (boxes.contains { $0.wrapped }, boxes.last { $0.wrapped && $0.paletteIdentity == palette && $0.inkColors == nil && $0.quotes.isEmpty && $0.images.isEmpty })
-        }
-    }
-
-    private func grownLabel(_ k: TextKey, theme: LoomTheme) -> LoomCoreTextBackend.GrownLabel? {
-        let old = lock.withLock { typesetters.streamed }
-        guard let old, old.theme == theme.identity, old.scale == scale, case let .list(was) = old.key.spans, case let .list(items) = k.spans, max(was.count, items.count) <= LoomSpans.maxSpans else { return nil }
-        var like = old.key
-        (like.text, like.spans) = (k.text, k.spans)
-        return like == k ? LoomCoreTextBackend.GrownLabel(items, after: was, old.rich, old.label) { TextSystem.spanText($0, markdown: k.markdown, boldInk: k.boldInk, linkWeight: k.linkWeight) } : nil
-    }
-
     private func prepareLabel(_ k: TextKey, theme: LoomTheme,
                               base: (LoomFont, LoomCoreTextBackend.Style, CGFloat, CGFloat),
                               attrs: LoomCoreTextBackend.Style, usesNativeFont: Bool,
@@ -783,7 +727,6 @@ public final class TextSystem: TextMeasurer {
         var backgroundInks: [ColorRef] = []
         var imageNames: [String] = []
         var hiddenBackground = false
-        var hasImages = false
         var quoteRanges: [(range: NSRange, quote: LoomQuote)] = []
         var strikes = k.strike
         var richUsedInks: [Int]?
@@ -791,17 +734,12 @@ public final class TextSystem: TextMeasurer {
         if case let .spans(parsed) = k.spans, parsed.isPlain, k.markdown.isEmpty {
             string = attrs.label(parsed.string)
         } else if !k.spans.isNull || k.markdown == LoomRichMarkdown.mode {
-            let grown = grownLabel(k, theme: theme)
-            let rich = grown?.rich ?? (!k.spans.isNull ? TextSystem.spanText(k.spans, markdown: k.markdown, boldInk: k.boldInk, linkWeight: k.linkWeight) : LoomRichMarkdown.parse(k.text))
-            let built = LoomCoreTextBackend.richLabel(rich, k, attrs, base.0, theme: theme, scale: scale, after: grown)
+            let rich = !k.spans.isNull ? TextSystem.spanText(k.spans, markdown: k.markdown, boldInk: k.boldInk, linkWeight: k.linkWeight) : LoomRichMarkdown.parse(k.text)
+            let built = LoomCoreTextBackend.richLabel(rich, k, attrs, base.0, theme: theme, scale: scale)
             string = built.label
-            if string.length > 1_024, !k.strike, !k.secret, case .list = k.spans, rich.images.isEmpty {
-                lock.withLock { typesetters.streamed = (k, rich, string, theme.identity, scale) }
-            }
             parsedLinks = rich.links
             parsedSpoilers = rich.spoilers
             parsedEmojis = rich.emojis
-            hasImages = !rich.images.isEmpty
             for item in rich.images {
                 if let image = theme.images?(item.name) {
                     parsedImages.append((item.range, image))
@@ -833,7 +771,7 @@ public final class TextSystem: TextMeasurer {
                              parsedSpoilers: parsedSpoilers, parsedEmojis: parsedEmojis, parsedImages: parsedImages,
                              backgrounds: backgrounds, inks: inks, backgroundInks: backgroundInks,
                              imageNames: imageNames, hiddenBackground: hiddenBackground, quoteRanges: quoteRanges,
-                             strikes: strikes, legacyStrikes: legacyStrikes, usedInks: richUsedInks, grid: Self.grid(k, base), limit: limit, hasImages: hasImages)
+                             strikes: strikes, legacyStrikes: legacyStrikes, usedInks: richUsedInks, grid: Self.grid(k, base), limit: limit)
     }
 
     private func fill(_ box: TextBox, from prepared: PreparedLabel) {
@@ -854,7 +792,7 @@ public final class TextSystem: TextMeasurer {
     }
 
     private func shapePrepared(_ prepared: PreparedLabel, width: CGFloat, natural: TextBox?,
-                               borrowed: inout TypesetterCache.Entry?, revision: Int, before: TextBox?) -> TextBox {
+                               borrowed: inout TypesetterCache.Entry?, revision: Int) -> TextBox {
         let k = prepared.key
         let theme = prepared.theme
         let base = prepared.base
@@ -904,26 +842,16 @@ public final class TextSystem: TextMeasurer {
         let length = string.length
         lazy var isSingleParagraph = string.isSingleParagraph
         func paragraphStart(at index: Int) -> Int { isSingleParagraph ? 0 : string.paragraphStart(at: index) }
-        let reusable = length > 192 && length <= 32_768 && !k.spans.isNull && !k.secret && k.host == nil
+        let reusable = length > TypesetterCache.short && length <= TypesetterCache.longest && !k.spans.isNull && !k.secret && k.host == nil
             && prepared.limit == Int.max && k.truncation != TextKey.balance && firstLineIndent == 0
             && prepared.quoteRanges.isEmpty && prepared.parsedImages.isEmpty && prepared.parsedEmojis.isEmpty
             && (isSingleParagraph || string.keepsDirection)
-        let isLong = length > 1_024
-        var ask = LoomLabelAsk()
-        func prefix(_ candidate: WrappedText?) -> LoomTypesetter.Breaker.Laid? {
-            guard let candidate, candidate.width == width, candidate.palette == theme.identity, candidate.laid.lines.count >= 4 else { return nil }
-            let count = candidate.keptLines(for: string, paragraphStart: paragraphStart)
-            guard count > 0 else { return nil }
-            ask.above = count
-            ask.start = candidate.laid.lines[count].characterRange.location
-            return candidate.laid
-        }
-        var previous: LoomTypesetter.Breaker.Laid?
-        if reusable, let wraps = lock.withLock({ revision == generation ? (longWraps, shortWraps) : nil }) {
-            previous = (isLong ? prefix(wraps.0.at(width)) : nil) ?? prefix(wraps.1.at(width))
+        var ask = LoomLabelAsk(), previous: LoomTypesetter.Breaker.Laid?
+        if reusable, let last = lock.withLock({ revision == generation ? wraps.at(width) : nil }), last.width == width, last.palette == theme.identity, last.laid.lines.count >= 4 {
+            let count = last.keptLines(for: string, paragraphStart: paragraphStart)
+            if count > 0 { (ask.above, ask.start, previous) = (count, last.laid.lines[count].characterRange.location, last.laid) }
         }
         let breaker = sharedBreaker(from: ask.start, paragraphStart: paragraphStart)
-        let before = prepared.quoteRanges.isEmpty && !prepared.hasImages && before?.string.isEqual(to: string.string) == true ? before : nil
         let lines: [LoomShapedLine], origins: [CGPoint], size: CGSize, truncated: Bool, truncationSource: LoomShapedLine?
         var quoteBoxes: [TextQuote] = []
         if !prepared.quoteRanges.isEmpty {
@@ -958,8 +886,7 @@ public final class TextSystem: TextMeasurer {
             let laid = breaker.lay(ask, rows: rowCount, places: length - ask.start + 8, keeping: previous, mark: { index, _ in token(at: index) })
             let answer = laid?.answer
             #else
-            var known = before.map { $0.truncated ? Array($0.lines.dropLast()) : $0.lines } ?? []
-            if let source = before?.truncationSource { known.append(source) }
+            var known: [LoomShapedLine] = []
             if ask.start == 0 {
                 if let measuredLine {
                     known.append(measuredLine)
@@ -976,17 +903,8 @@ public final class TextSystem: TextMeasurer {
             truncated = answer?.truncated ?? false
             truncationSource = laid?.source
             if reusable, let laid {
-                lock.lock()
-                if revision == generation {
-                    let wrap = WrappedText(label: string, width: width, palette: theme.identity, laid: laid)
-                    if isLong { longWraps.keep(wrap) } else { shortWraps.keep(wrap) }
-                }
-                lock.unlock()
+                lock.withLock { if revision == generation { wraps.keep(WrappedText(label: string, width: width, palette: theme.identity, laid: laid)) } }
             }
-        }
-        if let before, width > before.width, k.truncation == 0 || !truncated && k.truncation != TextKey.balance, firstLineIndent == 0, before.shows(lines, at: origins, size: size, truncated: truncated) {
-            before.widen(to: width)
-            return before
         }
         let box = TextBox(key: k, width: width, lines: lines, origins: origins, size: size, usesNativeFont: prepared.usesNativeFont)
         var finalInks = prepared.inks
@@ -1012,10 +930,9 @@ public final class TextSystem: TextMeasurer {
         if let natural, let truncated = truncateNatural(natural, key: k, width: width, theme: theme, base: base, attrs: attrs, usesNativeFont: usesNativeFont, nativeTruncationInk: nativeTruncationInk) {
             return truncated
         }
-        let earlier = width == .greatestFiniteMagnitude ? (known: false, box: nil) : wrappedBefore(k, palette: theme.identity)
-        let prepared = preparedLabel(k, theme: theme, base: base, attrs: attrs, usesNativeFont: usesNativeFont, nativeTruncationInk: nativeTruncationInk, keeps: earlier.known, revision: revision)
+        let prepared = prepareLabel(k, theme: theme, base: base, attrs: attrs, usesNativeFont: usesNativeFont, nativeTruncationInk: nativeTruncationInk)
         var borrowed: TypesetterCache.Entry?
-        let box = shapePrepared(prepared, width: width, natural: natural, borrowed: &borrowed, revision: revision, before: earlier.box)
+        let box = shapePrepared(prepared, width: width, natural: natural, borrowed: &borrowed, revision: revision)
         if prepared.sharesTypesetter, let borrowed { lock.withLock { typesetters.put(borrowed) } }
         return box
     }

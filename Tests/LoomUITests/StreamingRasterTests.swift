@@ -78,7 +78,7 @@ final class StreamingRasterTests: XCTestCase {
         ]
         for (scale, align) in [(CGFloat(1), Align.start), (2, .start), (2, .center), (2, .end)] {
             let system = TextSystem(theme: .light), streamed = StreamedText()
-            var spans = [Span](repeating: (String(repeating: "m", count: 16) + " ", [:]), count: 40), widths = Set<Int>(), reused = 0, last: TextBox?
+            var spans = [Span](repeating: (String(repeating: "m", count: 16) + " ", [:]), count: 64), widths = Set<Int>(), reused = 0, last: TextBox?
             for step in 0..<48 {
                 spans.append((String(repeating: "m", count: 16 + step / 4) + "gj ", styles[step % styles.count]))
                 let next = try box(system, spans), size = next.size

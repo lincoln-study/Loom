@@ -82,7 +82,7 @@ final class NativeTypesetterTests: LoomUITestCase {
 
     func testAParagraphKeepsItsLinesOnlyAfterItsDirectionIsKnown() throws {
         let kept = isolatedTextSystem()
-        let before = String(repeating: "Words and numbers go on until the line is full. ", count: 12) + "\n"
+        let before = String(repeating: "Words and numbers go on until the line is full. ", count: 24) + "\n"
         let numbers = String(repeating: "12 34 - 56 ", count: 30)
         for text in [before + numbers, before + numbers + "\u{05E9}\u{05DC}\u{05D5}\u{05DD}", before + numbers + "\u{05E9}\u{05DC}\u{05D5}\u{05DD} 78"] {
             try compare(kept, streamed(text), 300)
@@ -110,7 +110,7 @@ final class NativeTypesetterTests: LoomUITestCase {
 
     func testATailIsTypesetWithoutTheTextBeforeIt() throws {
         let text = String(repeating: "Words and numbers go on until the line is full. ", count: 200)
-        for length in [700, 1_500, 9_000] {
+        for length in [1_100, 1_500, 9_000] {
             let kept = isolatedTextSystem()
             _ = try XCTUnwrap(kept.layout(streamed(String(text.prefix(length))), width: 300, generation: nil))
             let last = try XCTUnwrap(kept.layout(streamed(String(text.prefix(length + 40))), width: 300, generation: nil)?.lines.last)
@@ -120,7 +120,7 @@ final class NativeTypesetterTests: LoomUITestCase {
         }
     }
 
-    func testAShortStreamedTextKeepsItsFirstLinesAtAnotherWidth() throws {
+    func testAShortStreamedTextIsTypesetOnceForItsWidths() throws {
         let text = String(repeating: "Words and numbers go on until the line is full. ", count: 22)
         for (length, step) in [(400, 12), (700, 40), (980, 44)] {
             let kept = isolatedTextSystem()
@@ -129,29 +129,25 @@ final class NativeTypesetterTests: LoomUITestCase {
             for width: CGFloat in [300, 420, 220, .greatestFiniteMagnitude] {
                 try compare(kept, grown, width)
             }
-            XCTAssertEqual(kept.typesetterMisses, 3)
+            XCTAssertEqual(kept.typesetterMisses, 2)
         }
     }
 
     private static let waves = (0..<120).map { (step: Int) -> CGFloat in (280 + 130 * sin(CGFloat(step) / 9)).rounded() }
     private static let jumps = (0..<40).map { (step: Int) -> CGFloat in CGFloat(step * 97 % 260 + 140) }
-    private static let widths = waves + jumps + (0..<40).map { (step: Int) -> CGFloat in CGFloat(330 + step) }
+    private static let widths = waves + jumps + (180...420).map { CGFloat($0) }
 
-    func testATextAtManyWidthsKeepsTheLinesThatBreakAsBefore() throws {
+    func testATextAtManyWidthsBreaksAsAFreshOne() throws {
         let long = String(repeating: sentence, count: 4)
         var colored = key("", limit: 2)
         colored.spans = .list([.record(["text": .string("Ines: "), "color": .string("text")]), .record(["text": .string(long), "color": .string("secondary")])])
-        for (key, least) in [(key(long), 60), (key(long, limit: 2), 60), (key("First line\n" + long, limit: 3), 60), (key(sentence, limit: 2), 20), (colored, 60)] {
+        for key in [key(long), key(long, limit: 2), key("First line\n" + long, limit: 3), key(sentence, limit: 2), colored] {
             let text = isolatedTextSystem()
-            var last: TextBox?, kept = 0
             for width in Self.widths {
                 let box = try XCTUnwrap(text.box(for: key, width: width)), fresh = try XCTUnwrap(isolatedTextSystem().layout(key, width: width, generation: nil))
                 assertSame(box, fresh)
                 XCTAssertEqual(box.string, fresh.string)
-                if let last, last !== box { kept += zip(box.lines, last.lines).filter { $0 === $1 }.count }
-                last = box
             }
-            XCTAssertGreaterThan(kept, least)
         }
     }
 
@@ -161,31 +157,12 @@ final class NativeTypesetterTests: LoomUITestCase {
         colored.spans = .list([.record(["text": .string("Ines: "), "color": .string("text")]), .record(["text": .string(long), "color": .string("secondary")])])
         for key in [key(long), colored] {
             let text = isolatedTextSystem()
-            var last: TextBox?, shared = 0
+            var last: TextBox?
             for width in Self.widths {
                 let box = try XCTUnwrap(text.box(for: key, width: width))
-                if let last, last !== box, box.lines.count > 2, last.lines.count > 2, box.lines[0] === last.lines[0] {
-                    shared += 1
-                    XCTAssertFalse(box.continues(last))
-                    XCTAssertFalse(last.continues(box))
-                }
+                if let last { XCTAssertFalse(box.continues(last) || last.continues(box)) }
                 last = box
             }
-            XCTAssertGreaterThan(shared, 20)
-        }
-    }
-
-    func testAWiderTextWithTheSameLinesIsTheSameLayout() throws {
-        for key in [key(String(repeating: sentence, count: 4)), key(String(repeating: sentence, count: 4), limit: 2)] {
-            let kept = isolatedTextSystem()
-            var last = try XCTUnwrap(kept.box(for: key, width: 180)), same = 0
-            for step in 1...240 {
-                let box = try XCTUnwrap(kept.box(for: key, width: 180 + CGFloat(step)))
-                assertSame(box, try XCTUnwrap(isolatedTextSystem().layout(key, width: 180 + CGFloat(step), generation: nil)))
-                if box === last { same += 1 }
-                last = box
-            }
-            XCTAssertGreaterThan(same, 80)
         }
     }
 

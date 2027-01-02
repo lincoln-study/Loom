@@ -164,7 +164,7 @@ final class TextBackendTests: XCTestCase {
         XCTAssertLessThanOrEqual(shape.size.width, 80)
     }
 
-    func testShortToLongWrapHandoffKeepsPrefixLinesAcrossThousandUnitBoundary() throws {
+    func testATextThatGrowsPastAThousandUnitsBreaksAsAFreshOne() throws {
         func span(_ text: String, index: Int) -> Value {
             switch index % 5 {
             case 1: return .record(["text": .string(text), "weight": .string("semibold")])
@@ -182,9 +182,9 @@ final class TextBackendTests: XCTestCase {
         let system = TextSystem(theme: .light)
         let chunk = "Alpha beta gamma delta epsilon zeta eta theta "
         var spans = (0..<20).map { span(chunk, index: $0) }
-        var last = try box(system, spans)
-        XCTAssertLessThanOrEqual(last.string.length, 1_024)
-        XCTAssertGreaterThan(last.lines.count, 5)
+        let short = try box(system, spans)
+        XCTAssertLessThanOrEqual(short.string.length, 1_024)
+        XCTAssertGreaterThan(short.lines.count, 5)
         spans.append(contentsOf: (20..<25).map { span(chunk, index: $0) })
         let crossed = try box(system, spans)
         let fresh = try box(TextSystem(theme: .light), spans)
@@ -192,12 +192,9 @@ final class TextBackendTests: XCTestCase {
         XCTAssertEqual(crossed.lines.map(\.characterRange), fresh.lines.map(\.characterRange))
         XCTAssertEqual(crossed.origins, fresh.origins)
         XCTAssertEqual(crossed.size, fresh.size)
-        let kept = zip(crossed.lines, last.lines).prefix { $0 === $1 }.count
-        XCTAssertGreaterThan(kept, 0)
-        last = crossed
         spans.append(span(chunk, index: 25))
         let next = try box(system, spans)
-        XCTAssertGreaterThan(zip(next.lines, last.lines).prefix { $0 === $1 }.count, kept)
+        XCTAssertGreaterThan(zip(next.lines, crossed.lines).prefix { $0 === $1 }.count, 5)
     }
 
     func testPlainUTF16CountMatchesPlainTextAndRichLabelTracksInksAndStrike() {

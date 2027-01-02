@@ -195,7 +195,6 @@ package final class TextBox {
     private var cachedBackgroundFigures: (inkVersion: Int, figures: [(figure: LoomBackgroundFigure, color: LoomColor)])?
     private var lineInk: [(top: CGFloat, bottom: CGFloat)]?
     private var servingLimit = CGFloat.nan
-    private var widestSame: CGFloat
 
     let usesNativeFont: Bool
 
@@ -204,7 +203,6 @@ package final class TextBox {
         self.key = key
         self.checksHostRegistration = key.host != nil || key.hostFallback
         self.width = width
-        widestSame = width
         self.lines = lines
         self.origins = origins
         self.size = size
@@ -216,9 +214,9 @@ package final class TextBox {
         if size.width <= w && w <= width && (lines.count <= 1 || !truncated || keepsTruncationWhenNarrowed) { return true }
         if w > width, !truncated, quotes.isEmpty, key.firstLineIndent == 0, key.truncation != TextKey.balance, size.width <= w {
             guard size.width < width || !lines.contains(where: { $0.flowWidth > width }) else { return false }
-            if w < maxServingWidth() { return true }
+            return w < maxServingWidth()
         }
-        return w > width && wrapped && w <= Self.inkLock.withLock({ widestSame })
+        return false
     }
 
     func shows(_ others: [LoomShapedLine], at places: [CGPoint], size other: CGSize, truncated cut: Bool) -> Bool {
@@ -228,10 +226,6 @@ package final class TextBox {
             guard a.characterRange == b.characterRange, a.glyphCount == b.glyphCount else { return false }
             return a.metrics == b.metrics && a.directionRuns == b.directionRuns
         }
-    }
-
-    func widen(to other: CGFloat) {
-        Self.inkLock.withLock { widestSame = max(widestSame, other) }
     }
 
     private var keepsTruncationWhenNarrowed: Bool {

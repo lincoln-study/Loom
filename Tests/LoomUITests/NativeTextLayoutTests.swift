@@ -121,7 +121,7 @@ final class NativeTextLayoutTests: LoomUITestCase {
                 let cold = TextSystem(theme: .light)
                 cold.sharedBoxes = nil
                 let fresh = try XCTUnwrap(cold.layout(key, width: width, generation: nil))
-                if let previous, previous.lines.count >= 5 { XCTAssertTrue(box.lines.first === previous.lines.first, "\(parts) parts, width \(width), step \(step)") }
+                if let previous, previous.string.length > 1_024 { XCTAssertTrue(box.lines.first === previous.lines.first, "\(parts) parts, width \(width), step \(step)") }
                 XCTAssertEqual(glyphs(box), glyphs(fresh), "\(parts) parts, width \(width), step \(step)")
                 XCTAssertEqual(box.origins, fresh.origins)
                 XCTAssertEqual("\(box.size) \(box.inks) \(box.backgroundInks) \(box.links)", "\(fresh.size) \(fresh.inks) \(fresh.backgroundInks) \(fresh.links)")
@@ -165,7 +165,7 @@ final class NativeTextLayoutTests: LoomUITestCase {
         for legacyStrike in [false, true] {
             let system = TextSystem(theme: .light)
             system.sharedBoxes = nil
-            var spans: [Value] = [.record(["text": .string("Words keep their places while the answer grows, line after line, until the end. ")])]
+            var spans: [Value] = [.record(["text": .string(String(repeating: "Words keep their places while the answer grows, line after line, until the end. ", count: 12))])]
             var key = TextKey(text: "", font: FontSpec(size: 14), lineLimit: 0, align: .start, strike: false, underline: false, legacyStrike: legacyStrike)
             for step in 0..<60 {
                 spans.append(.record(LoomRecord(styles[step % styles.count].merging(["text": .string("part \(step) office שלום 漢字 👩‍👩‍👧 end ")]) { $1 })))
@@ -190,15 +190,17 @@ final class NativeTextLayoutTests: LoomUITestCase {
         let system = TextSystem(theme: .light)
         system.sharedBoxes = nil
         var texts = [spans(60, "Long"), spans(10, "Short")]
-        var first: [LoomShapedLine?] = [nil, nil]
+        var first: LoomShapedLine?
         for step in 0..<12 {
             for i in texts.indices {
                 texts[i].append(.record(["text": .string("word\(step) ")]))
                 var key = TextKey(text: "", font: FontSpec(size: 14), lineLimit: 0, align: .start, strike: false, underline: false)
                 key.spans = .list(texts[i])
                 let line = try XCTUnwrap(system.layout(key, width: 290, generation: nil)?.lines.first)
-                if let kept = first[i] { XCTAssertTrue(kept === line, "text \(i), step \(step)") }
-                first[i] = line
+                if i == 0 {
+                    XCTAssertTrue(first == nil || first === line, "step \(step)")
+                    first = line
+                }
             }
         }
     }
