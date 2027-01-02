@@ -106,6 +106,7 @@ fn facts(query: &TextQuery<'_>) -> Option<TextFacts> {
         return Some(TextFacts::Font(TextFont {
             ascent: size,
             descent: 2.,
+            leading: 0.,
             cap_height: 9.,
             x_height: 6.,
         }));
@@ -134,6 +135,7 @@ fn facts(query: &TextQuery<'_>) -> Option<TextFacts> {
             index: Some(0),
             line: 0,
             edges: [2., width],
+            carets: None,
             is_backwards: true,
             top: 0.,
             baseline: size,

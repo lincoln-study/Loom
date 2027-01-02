@@ -114,6 +114,25 @@ public extension LoomFont {
 
     func resized(_ size: CGFloat) -> LoomFont { with(native.fontDescriptor, size: size) }
 
+    internal var described: [UInt8]? {
+        var attributes = native.fontDescriptor.fontAttributes
+        let settings = attributes[.featureSettings] as? [Any]
+        for order in [settings.map { Array($0.reversed()) }, settings] {
+            attributes[.featureSettings] = order
+            guard let data = try? PropertyListSerialization.data(fromPropertyList: attributes, format: .binary, options: 0),
+                  let fields = (try? PropertyListSerialization.propertyList(from: data, options: [], format: nil)) as? NSDictionary else { return nil }
+            let made = CTFontCreateWithFontDescriptor(CTFontDescriptorCreateWithAttributes(fields as CFDictionary), 0, nil)
+            if made == self || made.look == look { return Array(data) }
+        }
+        return nil
+    }
+
+    private var look: NSArray {
+        let matrix = CTFontGetMatrix(self)
+        return [fontName, [pointSize, lineAscent, lineDescent, leading, capHeight, xHeight], [matrix.a, matrix.b, matrix.c, matrix.d, matrix.tx, matrix.ty],
+                CTFontCopyVariation(self) ?? [:] as CFDictionary, CTFontCopyFeatureSettings(self) ?? [] as CFArray]
+    }
+
     func loomRounded(size: CGFloat) -> LoomFont? {
         if #available(macOS 10.15, *) { return systemDesigned(.rounded, size: size) }
         return nil
