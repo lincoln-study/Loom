@@ -15,6 +15,7 @@ const PLACE: u8 = 6;
 const INDEX: u8 = 7;
 pub(super) const SCROLLED: u8 = 9;
 const LET_GO: u8 = 10;
+const SAID: u8 = 11;
 
 const POINTER: u8 = 0;
 const WHEEL: u8 = 1;
@@ -242,7 +243,7 @@ impl Page {
     }
 
     pub(super) fn describe_view(&self, slot: &str, [x, y, width, height]: [f64; 4], waits: bool) -> Vec<(u64, u32)> {
-        if !self.0.is_guest || !(slot == "\u{1f}" || self.0.has_views.get() || self.is_read_by_host(slot)) {
+        if !self.0.is_guest || !(self.0.has_views.get() || self.is_read_by_host(slot)) {
             return Vec::new();
         }
         let first = access::told();
@@ -253,6 +254,12 @@ impl Page {
 
     pub(super) fn act_on_view(&self, id: u64, part: u32, action: u32, value: f64, text: &str) {
         loom_bridge::ask_children(self.0.id, [&[ACT][..], &id.to_le_bytes(), &part.to_le_bytes(), &action.to_le_bytes(), &value.to_le_bytes(), text.as_bytes()].concat());
+    }
+
+    pub(super) fn describe_said(&self) {
+        if self.0.is_guest {
+            loom_bridge::ask_children(self.0.id, vec![SAID]);
+        }
     }
 
     pub(super) fn notice(&self) -> String {

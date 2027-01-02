@@ -78,9 +78,7 @@ final class AnnouncementTests: ScreenTestCase {
         let screen = try screen(), host = TestRenderWindow()
         host.perform {
             host.announcements.add("Ann")
-            _ = screen.runtime.answersWindow?([1, 0] + [UInt8](repeating: 0, count: 32) + [0x1f])
-            _ = screen.runtime.answersWindow?([2] + [UInt8](repeating: 0, count: 24))
+            XCTAssertEqual(screen.runtime.answersWindow?([11]), [1])
         }
-        XCTAssertEqual(screen.described.values.map(\.label), ["Ann"])
     }
 }

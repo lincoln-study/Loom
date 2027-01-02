@@ -42,14 +42,17 @@ final class DragTests: ScreenTestCase {
         state shown = true
         VStack(spacing: 0) { if shown { Media("screen:child").frame(width: 200, height: 120) } }
         """)
-        let child = try open("Rect().fillWidth().fillHeight().onHover { emit(\"over\", hovering) }")
+        var child: Screen? = try open("Rect().fillWidth().fillHeight().onHover { emit(\"over\", hovering) }")
+        weak var left = child
         window.embedded = { $0 == "screen:child" ? child : nil }
         events = []
         try lead(window) { step in
             if step == 2 { loom_host_send_mouse(0, 100, 60, false, 0) }
             if step == 6 { window.runtime.set("shown", .bool(false)) }
+            if step == 8 { child = nil }
         }
         XCTAssertEqual(events, ["over true", "over false"])
+        XCTAssertNil(left)
     }
 
     func testALedWindowThatIsLeftClosesItsEditMenu() throws {
