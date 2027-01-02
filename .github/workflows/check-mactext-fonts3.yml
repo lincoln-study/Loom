@@ -1,0 +1,33 @@
+name: Fonts of the Mac
+
+on:
+  push:
+    branches: ["check-*"]
+
+permissions:
+  contents: read
+
+jobs:
+  fonts:
+    name: Fonts
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, macos-26-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Run
+        run: |
+          sw_vers
+          swiftc -O fonts2.swift -o fonts2 && swiftc -O fonts3.swift -o fonts3
+          (./fonts2; ./fonts3) 2>&1 | tee out.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fonts3-${{ matrix.os }}
+          path: out.txt
+          if-no-files-found: ignore
