@@ -1643,7 +1643,7 @@ impl BuiltinShade<'_> {
                         let e_l = (f64::from(l_q[c]) / Q_L - lc * 0.6).abs() * 255.0;
                         let e_s = lc * 0.6 / Q_S;
                         let e_u = lc * f64::from(err_scale);
-                        ((e_l + e_s + e_u + 0.002) * Q_SCALE).ceil() as u32
+                        ((e_l + e_s + e_u + 0.002) * Q_SCALE).ceil().min(f64::from(Q_HALF)) as u32
                     };
                     let gr = q_guard(0);
                     let gg = q_guard(1);
