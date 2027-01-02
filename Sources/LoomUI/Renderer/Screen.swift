@@ -131,6 +131,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         if hostedPage?.isMoving == true || hostedPage?.needsHostTexts == true || synced { redraw(48) }
         finishRustPointer(time)
         drawnDue = clock.next
+        visitPages { page in if let due = [page.clock.next, page === self ? flights?.next : nil].compactMap({ $0 }).min() { RenderWindows.current.wake(after: max(0, due - page.clock.advanced), reason: 102) } }
         return true
     }
 
@@ -222,7 +223,6 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         let moving = hostedPage?.isMoving == true
         if let pointer, nested.isEmpty { followCursor(pointer, scrolling: true) }
         finishPointer(at: time, places: (runtime.changeCount, hostedPage?.scrollGeneration ?? 0, nil, moving), drawsAgainSoon: moving)
-        if parent == nil { visitPages { page in if let due = [page.clock.next, page === self ? flights?.next : nil].compactMap({ $0 }).min() { RenderWindows.current.wake(after: max(0, due - page.clock.advanced), reason: 102) } } }
     }
 
     @discardableResult
@@ -1681,10 +1681,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
             if let page = child.toldPage { pages.append((slot, page, (child.passesThroughNonInteractive ? 3 : 2) | (child.hostingView == nil ? 0 : 16))) }
         }
         for gone in nested.values where !seated.values.contains(where: { $0 === gone }) { (gone.drawsRustPage, gone.wantedFocus) = (false, nil) }
-        (nestedBefore, nested, slotRows) = (nested, seated, slotRows.filter { seated[$0.key] != nil })
-        if parent == nil { closeStaleMenu() }
-        readEditMenu()
-        finishRustPointer(clock.advanced)
+        (nestedBefore, nested, slotRows) = ([:], seated, slotRows.filter { seated[$0.key] != nil })
         if parent == nil, !loom_access_active() { _ = describe(at: clock.now) }
         func bytes(_ number: some FixedWidthInteger) -> [UInt8] { stride(from: 0, to: number.bitWidth, by: 8).map { UInt8(truncatingIfNeeded: number >> $0) } }
         func text(_ text: String) -> [UInt8] { bytes(UInt32(text.utf8.count)) + Array(text.utf8) }
