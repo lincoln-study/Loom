@@ -2,6 +2,24 @@ import CLoomBridge
 import Foundation
 import LoomApp; import LoomCore
 
+package enum BreakMemory {
+    package static var prepared = true, take = true, grown = true, prefix = true, tail = true, before = true, short = true
+    package static var asked = [Int](repeating: 0, count: 16), gave = [Int](repeating: 0, count: 16)
+    package static var spent = [UInt64](repeating: 0, count: 8)
+    package static var lines = (all: 0, above: 0, known: 0), same = 0
+
+    @inline(__always) static func note(_ part: Int, _ found: Bool) { asked[part] += 1; if found { gave[part] += 1 } }
+    @inline(__always) static func timed<T>(_ part: Int, _ work: () -> T) -> T {
+        let start = DispatchTime.now().uptimeNanoseconds
+        defer { spent[part] += DispatchTime.now().uptimeNanoseconds - start }
+        return work()
+    }
+    package static func clear() {
+        (asked, gave, spent) = ([Int](repeating: 0, count: 16), [Int](repeating: 0, count: 16), [UInt64](repeating: 0, count: 8))
+        (lines, same) = ((0, 0, 0), 0)
+    }
+}
+
 public final class TextSystem: TextMeasurer {
     public typealias AttributedTextAlignment = LoomTextAlignment
 
@@ -588,7 +606,9 @@ public final class TextSystem: TextMeasurer {
 
             init(_ label: LoomCoreTextBackend.Label, from start: Int, paragraphStart: (Int) -> Int) {
                 self.label = label
-                if start > 0, let tail = label.tailBreaker(at: start, paragraphStart: paragraphStart) {
+                let tail = start > 0 && BreakMemory.tail ? label.tailBreaker(at: start, paragraphStart: paragraphStart) : nil
+                if start > 0 { BreakMemory.note(0, tail != nil) }
+                if let tail {
                     (breaker, self.start) = (tail, start)
                 } else {
                     (breaker, self.start) = (label.breaker, 0)
@@ -632,6 +652,12 @@ public final class TextSystem: TextMeasurer {
         }
 
         mutating func take(_ label: LoomCoreTextBackend.Label, from start: Int) -> Entry? {
+            let entry = BreakMemory.take ? taken(label, from: start) : nil
+            BreakMemory.note(1, entry != nil)
+            return entry
+        }
+
+        mutating func taken(_ label: LoomCoreTextBackend.Label, from start: Int) -> Entry? {
             if label.length > Self.short {
                 if let entry = long, entry.start <= start, entry.label == label {
                     long = nil
@@ -748,8 +774,9 @@ public final class TextSystem: TextMeasurer {
                                base: (LoomFont, LoomCoreTextBackend.Style, CGFloat, CGFloat),
                                attrs: LoomCoreTextBackend.Style, usesNativeFont: Bool,
                                nativeTruncationInk: ColorRef?, keeps: Bool, revision: Int) -> PreparedLabel {
-        guard keeps else { return prepareLabel(k, theme: theme, base: base, attrs: attrs, usesNativeFont: usesNativeFont, nativeTruncationInk: nativeTruncationInk) }
+        guard keeps, BreakMemory.prepared else { return prepareLabel(k, theme: theme, base: base, attrs: attrs, usesNativeFont: usesNativeFont, nativeTruncationInk: nativeTruncationInk) }
         let known = lock.withLock { revision == generation ? typesetters.label(k, theme: theme.identity, scale: scale) : nil }
+        BreakMemory.note(2, known != nil)
         if let known { return known }
         let label = prepareLabel(k, theme: theme, base: base, attrs: attrs, usesNativeFont: usesNativeFont, nativeTruncationInk: nativeTruncationInk)
         lock.withLock { if revision == generation { typesetters.keep(label, scale: scale) } }
@@ -758,13 +785,13 @@ public final class TextSystem: TextMeasurer {
 
     private func wrappedBefore(_ k: TextKey, palette: Int) -> (known: Bool, box: TextBox?) {
         cachedBoxes(k) { boxes in
-            (boxes.contains { $0.wrapped }, boxes.last { $0.wrapped && $0.paletteIdentity == palette && $0.inkColors == nil && $0.quotes.isEmpty && $0.images.isEmpty })
+            (boxes.contains { $0.wrapped }, BreakMemory.before ? boxes.last { $0.wrapped && $0.paletteIdentity == palette && $0.inkColors == nil && $0.quotes.isEmpty && $0.images.isEmpty } : nil)
         }
     }
 
     private func grownLabel(_ k: TextKey, theme: LoomTheme) -> LoomCoreTextBackend.GrownLabel? {
         let old = lock.withLock { typesetters.streamed }
-        guard let old, old.theme == theme.identity, old.scale == scale, case let .list(was) = old.key.spans, case let .list(items) = k.spans, max(was.count, items.count) <= LoomSpans.maxSpans else { return nil }
+        guard BreakMemory.grown, let old, old.theme == theme.identity, old.scale == scale, case let .list(was) = old.key.spans, case let .list(items) = k.spans, max(was.count, items.count) <= LoomSpans.maxSpans else { return nil }
         var like = old.key
         (like.text, like.spans) = (k.text, k.spans)
         return like == k ? LoomCoreTextBackend.GrownLabel(items, after: was, old.rich, old.label) { TextSystem.spanText($0, markdown: k.markdown, boldInk: k.boldInk, linkWeight: k.linkWeight) } : nil
@@ -792,6 +819,7 @@ public final class TextSystem: TextMeasurer {
             string = attrs.label(parsed.string)
         } else if !k.spans.isNull || k.markdown == LoomRichMarkdown.mode {
             let grown = grownLabel(k, theme: theme)
+            BreakMemory.note(3, grown != nil)
             let rich = grown?.rich ?? (!k.spans.isNull ? TextSystem.spanText(k.spans, markdown: k.markdown, boldInk: k.boldInk, linkWeight: k.linkWeight) : LoomRichMarkdown.parse(k.text))
             let built = LoomCoreTextBackend.richLabel(rich, k, attrs, base.0, theme: theme, scale: scale, after: grown)
             string = built.label
@@ -904,7 +932,7 @@ public final class TextSystem: TextMeasurer {
         let length = string.length
         lazy var isSingleParagraph = string.isSingleParagraph
         func paragraphStart(at index: Int) -> Int { isSingleParagraph ? 0 : string.paragraphStart(at: index) }
-        let reusable = length > 192 && length <= 32_768 && !k.spans.isNull && !k.secret && k.host == nil
+        let reusable = BreakMemory.prefix && length > (BreakMemory.short ? 192 : 1_024) && length <= 32_768 && !k.spans.isNull && !k.secret && k.host == nil
             && prepared.limit == Int.max && k.truncation != TextKey.balance && firstLineIndent == 0
             && prepared.quoteRanges.isEmpty && prepared.parsedImages.isEmpty && prepared.parsedEmojis.isEmpty
             && (isSingleParagraph || string.keepsDirection)
@@ -920,9 +948,10 @@ public final class TextSystem: TextMeasurer {
         }
         var previous: LoomTypesetter.Breaker.Laid?
         if reusable, let wraps = lock.withLock({ revision == generation ? (longWraps, shortWraps) : nil }) {
-            previous = (isLong ? prefix(wraps.0.at(width)) : nil) ?? prefix(wraps.1.at(width))
+            previous = BreakMemory.timed(3) { (isLong ? prefix(wraps.0.at(width)) : nil) ?? prefix(wraps.1.at(width)) }
+            BreakMemory.note(4, previous != nil)
         }
-        let breaker = sharedBreaker(from: ask.start, paragraphStart: paragraphStart)
+        let breaker = BreakMemory.timed(1) { sharedBreaker(from: ask.start, paragraphStart: paragraphStart) }
         let before = prepared.quoteRanges.isEmpty && !prepared.hasImages && before?.string.isEqual(to: string.string) == true ? before : nil
         let lines: [LoomShapedLine], origins: [CGPoint], size: CGSize, truncated: Bool, truncationSource: LoomShapedLine?
         var quoteBoxes: [TextQuote] = []
@@ -967,7 +996,13 @@ public final class TextSystem: TextMeasurer {
                     known.append(line)
                 }
             }
-            let laid = breaker.lay(ask, known: known, keeping: previous, makeMark: { index, _ in token(at: index) })
+            BreakMemory.note(5, !known.isEmpty)
+            let laid = BreakMemory.timed(2) { breaker.lay(ask, known: known, keeping: previous, makeMark: { index, _ in token(at: index) }) }
+            if let laid {
+                BreakMemory.lines.all += laid.lines.count
+                BreakMemory.lines.above += ask.above
+                BreakMemory.lines.known += laid.lines.dropFirst(ask.above).filter { line in known.contains { $0 === line } }.count
+            }
             let answer = laid?.found
             #endif
             lines = laid?.lines ?? []
@@ -986,6 +1021,7 @@ public final class TextSystem: TextMeasurer {
         }
         if let before, width > before.width, k.truncation == 0 || !truncated && k.truncation != TextKey.balance, firstLineIndent == 0, before.shows(lines, at: origins, size: size, truncated: truncated) {
             before.widen(to: width)
+            BreakMemory.same += 1
             return before
         }
         let box = TextBox(key: k, width: width, lines: lines, origins: origins, size: size, usesNativeFont: prepared.usesNativeFont)
@@ -1013,7 +1049,9 @@ public final class TextSystem: TextMeasurer {
             return truncated
         }
         let earlier = width == .greatestFiniteMagnitude ? (known: false, box: nil) : wrappedBefore(k, palette: theme.identity)
-        let prepared = preparedLabel(k, theme: theme, base: base, attrs: attrs, usesNativeFont: usesNativeFont, nativeTruncationInk: nativeTruncationInk, keeps: earlier.known, revision: revision)
+        let began = DispatchTime.now().uptimeNanoseconds
+        defer { BreakMemory.spent[4] += DispatchTime.now().uptimeNanoseconds - began; BreakMemory.note(6, true) }
+        let prepared = BreakMemory.timed(0) { preparedLabel(k, theme: theme, base: base, attrs: attrs, usesNativeFont: usesNativeFont, nativeTruncationInk: nativeTruncationInk, keeps: earlier.known, revision: revision) }
         var borrowed: TypesetterCache.Entry?
         let box = shapePrepared(prepared, width: width, natural: natural, borrowed: &borrowed, revision: revision, before: earlier.box)
         if prepared.sharesTypesetter, let borrowed { lock.withLock { typesetters.put(borrowed) } }
