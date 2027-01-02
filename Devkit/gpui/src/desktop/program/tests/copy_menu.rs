@@ -193,3 +193,22 @@ fn the_copy_menus_are_in_the_language_of_the_app() {
         assert_eq!(heard, [copied]);
     }
 }
+
+#[test]
+fn a_double_click_takes_a_plain_word_alone_and_a_bare_address_whole_and_opens_nothing() {
+    let source = r#"Text("See [our **full** terms](https://example.com/terms) or [telegram.org/blog](https://telegram.org/blog) now").markdown().selectable().frame(width: 400, height: 100).onLink { emit("link") }"#;
+    for (probed, selected) in [("our full terms", "our full terms"), ("telegram.org/blog", "telegram.org/blog"), ("See", "See"), ("now", "now")] {
+        let at = word(source, probed);
+        let mut taken = None;
+        let heard = selecting(source, |index, page, _| {
+            match index {
+                0 => twice(page, at),
+                1 => taken = loom_bridge::selected_text(page.0.id),
+                _ => return index < 3,
+            }
+            true
+        });
+        assert_eq!(taken.as_deref(), Some(selected));
+        assert_eq!(heard, Vec::<String>::new(), "{probed}");
+    }
+}
