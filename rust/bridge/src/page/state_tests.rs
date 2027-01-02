@@ -8528,3 +8528,37 @@ fn flight_two_new_rows_share_the_union_of_their_content() {
         assert!(crate::free(page));
     }
 }
+
+#[test]
+fn the_window_keeps_what_its_host_told_the_page_once() {
+    use super::{PageHandle, Surface};
+    use crate::{commands, find};
+    use loom_runtime::controls::scroll::Indicator;
+    let id = motion_tests::hosted(motion_tests::test_page("Rect().frame(width: 40, height: 40)"));
+    let told = |surface: Surface| (surface.indicator.is_some(), surface.draws_below, surface.fields, surface.button_feedback.enabled, surface.button_feedback.hover, surface.button_feedback.keeps_size,
+        [surface.overflows_viewport, surface.app_pointer, surface.raises_thumbs, surface.hosts_glass, surface.never_key, surface.gives_outlines], surface.row_keep, surface.resources);
+    let surface = || find::<PageHandle>(id).unwrap().lock().unwrap().as_ref().unwrap().surface;
+    {
+        let handle = find::<PageHandle>(id).unwrap();
+        let mut guard = handle.lock().unwrap();
+        let host = &mut guard.as_mut().unwrap().surface;
+        host.indicator = Some(Indicator { width: 3., expanded: 7., radius: 1.5, inset: 2., top: None, bottom: None, hold: 1., fade: 0.2, color: None });
+        host.button_feedback = loom_runtime::page::ButtonFeedback { enabled: true, hover: true, keeps_size: true };
+        host.fields.hosts_text_fields = true;
+        (host.draws_below, host.row_keep, host.resources) = (40., Some(2.), 7);
+        (host.overflows_viewport, host.app_pointer, host.raises_thumbs, host.hosts_glass, host.never_key, host.gives_outlines) = (true, true, true, true, true, true);
+    }
+    let kept = told(surface());
+    assert!(crate::seat_page(id).is_some());
+    let view = crate::View {
+        size: [200., 100.], scale: 1., now: 0.2, is_dark: false, is_right_to_left: false, is_fixture: false, is_capturing: false,
+        is_active: true, is_key: true, reduces_transparency: false, blurs: true, is_spoken: false, reduces_motion: false, forbids_selection: false,
+    };
+    let place = [Input::Double(1.), Input::Double(1.), Input::Int(0), Input::Bool(true)];
+    let overheard = [Input::Int(commands::control::OVERHEARD), Input::Bool(false)];
+    assert!(view.with(|settings| crate::input_page(id, &[settings, Input::List(&[]), Input::List(&place), Input::List(&[Input::List(&overheard)])])).is_some());
+    assert_eq!(told(surface()), kept, "after the window gave the page its input");
+    assert!(view.with(|settings| crate::command_page(id, &[Input::Text("render"), settings, Input::List(&[])])).is_some());
+    assert_eq!(told(surface()), kept, "after the window drew the page");
+    assert!(crate::free(id));
+}
