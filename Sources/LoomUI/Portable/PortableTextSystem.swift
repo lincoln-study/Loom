@@ -2,7 +2,9 @@
 import Foundation
 import LoomCore
 
-extension TextSystem {
+extension TextSystem: LoomRustMeasurer {
+    package func pageMeasurement(_ kind: UInt32, _ request: LoomRustReader) -> [UInt8]? { measured(kind, request) }
+
     static func fieldMetrics(_ font: LoomFont) -> (height: CGFloat, baseline: CGFloat)? {
         let line = LoomFieldLine(ascent: font.lineAscent, descent: font.lineDescent)
         return (line.height, line.baseline)
