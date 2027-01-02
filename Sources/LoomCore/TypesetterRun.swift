@@ -12,18 +12,4 @@ public struct LoomTextSpacer: Hashable {
     }
 }
 
-public enum LoomTypesetter {
-    public struct Run: Equatable {
-        public var text: String
-        public var font: LoomFont?
-        public var kern: CGFloat
-        public var token: Bool
-
-        public init(_ text: String, font: LoomFont? = nil, kern: CGFloat = 0, token: Bool = false) {
-            self.text = text
-            self.font = font
-            self.kern = kern
-            self.token = token
-        }
-    }
-}
+public enum LoomTypesetter {}

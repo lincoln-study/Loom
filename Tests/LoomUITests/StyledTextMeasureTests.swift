@@ -40,10 +40,12 @@ final class StyledTextMeasureTests: XCTestCase {
         for (x, y) in zip(a, b) { XCTAssertEqual(x, y, accuracy: 0.001, file: file, line: line) }
     }
 
-    private func size(_ font: NSFont) -> [Double] {
-        let shaped = LoomTextMeasure.shape("Quarterly report", font: font, maxWidth: .greatestFiniteMagnitude, lineLimit: nil)!
-        return [Double(shaped.width), Double(shaped.height)]
+    private func shape(_ text: NSAttributedString, width: CGFloat = .greatestFiniteMagnitude, limit: Int? = nil, truncation: CTLineTruncationType = .end) -> (size: [Double], lines: [CTLine]) {
+        let shaped = LoomTypesetter.lines(text, maxWidth: width, lineLimit: limit, truncation: truncation, mark: LoomTypesetter.Mark(token: CTLine.tokenKey))!
+        return ([Double(shaped.width), Double(CGFloat(shaped.lines.count) * (shaped.lineHeight + shaped.spacing)), Double(shaped.lines.count)], shaped.lines)
     }
+
+    private func size(_ font: NSFont) -> [Double] { shape(LoomTypesetter.Text("Quarterly report", font: font).bridged).size.dropLast() }
 
     func testStyleMeasuresWithTheRendererFontAndFollowsThemeChanges() throws {
         let courier = try XCTUnwrap(NSFont(name: "Courier", size: 20))
@@ -77,21 +79,19 @@ final class StyledTextMeasureTests: XCTestCase {
     func testMarkdownMeasuresTheParsedTextWithBoldInTheMarkdownWeight() throws {
         let view = try mount(.light)
         let parts = try numbers(view, "markdown")
-        let base = NSFont.systemFont(ofSize: 13)
-        let string = LoomTypesetter.Text([LoomTypesetter.Run("Needs Telegram Premium ", font: base), LoomTypesetter.Run("now", font: NSFont.systemFont(ofSize: 13, weight: .medium))])
-        let shaped = try XCTUnwrap(LoomTextMeasure.shape(string, maxWidth: 120, lineLimit: 2))
-        assertClose(parts, [Double(shaped.width), Double(shaped.height), Double(shaped.lines.count)])
+        let string = NSMutableAttributedString(string: "Needs Telegram Premium ", attributes: [.font: NSFont.systemFont(ofSize: 13)])
+        string.append(NSAttributedString(string: "now", attributes: [.font: NSFont.systemFont(ofSize: 13, weight: .medium)]))
+        assertClose(parts, shape(string, width: 120, limit: 2).size)
     }
 
     func testMiddleTruncationKeepsBothEndsOfTheLastLine() throws {
-        let font = NSFont.systemFont(ofSize: 13)
-        let middle = try XCTUnwrap(LoomTextMeasure.shape("A very long middle truncated title", font: font, maxWidth: 70, lineLimit: 2, truncation: .middle))
-        let end = try XCTUnwrap(LoomTextMeasure.shape("A very long middle truncated title", font: font, maxWidth: 70, lineLimit: 2))
-        let lastLine = { (shaped: LoomTextMeasure.Shaped) -> String in
-            (CTLineGetGlyphRuns(shaped.lines[1]) as! [CTRun]).map { CTRunGetStringRange($0) }.map { "\($0.location):\($0.length)" }.joined(separator: ",")
+        let text = LoomTypesetter.Text("A very long middle truncated title", font: NSFont.systemFont(ofSize: 13)).bridged
+        let middle = shape(text, width: 70, limit: 2, truncation: .middle), end = shape(text, width: 70, limit: 2)
+        let lastLine = { (lines: [CTLine]) -> String in
+            (CTLineGetGlyphRuns(lines[1]) as! [CTRun]).map { CTRunGetStringRange($0) }.map { "\($0.location):\($0.length)" }.joined(separator: ",")
         }
-        XCTAssertNotEqual(lastLine(middle), lastLine(end))
+        XCTAssertNotEqual(lastLine(middle.lines), lastLine(end.lines))
         let view = try mount(.light)
-        assertClose(try numbers(view, "middle"), [Double(middle.width), Double(middle.height), Double(middle.lines.count)])
+        assertClose(try numbers(view, "middle"), middle.size)
     }
 }
