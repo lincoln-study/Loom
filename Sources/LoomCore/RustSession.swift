@@ -1257,6 +1257,12 @@ public final class LoomRustSession {
             } else if name.hasPrefix("expression.f"), let index = Int32(name.dropFirst("expression.f".count)) {
                 answer = LoomRustPacket(environment?.host(index, args) ?? .null).bytes
             }
+        #if canImport(AppKit) && canImport(CoreText)
+        case 34 where runtime?.spanTextLayout == nil:
+            let theme = environment?.textFontsKey
+            answer = theme == nil && environment is LoomTextFontProvider ? [] : LoomRustPacket(.list([.int(theme ?? 0), .int(LoomTextMeasure.fontsRevision)])).bytes
+        case 35: answer = LoomTextMeasure.FontKey(&reader).flatMap { LoomTextMeasure.font($0, fonts: environment as? LoomTextFontProvider).described }
+        #endif
         case 4:
             guard session != nil else { return }
             let message = String(decoding: bytes, as: UTF8.self)

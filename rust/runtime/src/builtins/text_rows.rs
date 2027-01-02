@@ -338,7 +338,8 @@ fn records(c: &Constants<'_>, a: &mut Arena, facts: &TextFacts) -> Result<Value>
                 .iter()
                 .map(|cluster| {
                     let [left, right] = cluster.edges;
-                    let [caret, caret_end] = if cluster.is_backwards { [right, left] } else { [left, right] };
+                    let at_edges = if cluster.is_backwards { [right, left] } else { [left, right] };
+                    let [caret, caret_end] = cluster.carets.unwrap_or(at_edges);
                     let length = cluster.index.map_or(0, |_| super::text::utf16_count(&cluster.text));
                     [
                         ("baseline", Double(cluster.baseline)),
@@ -380,6 +381,7 @@ fn records(c: &Constants<'_>, a: &mut Arena, facts: &TextFacts) -> Result<Value>
         &TextFacts::Font(TextFont {
             ascent,
             descent,
+            leading,
             cap_height,
             x_height,
         }) => {
@@ -387,7 +389,7 @@ fn records(c: &Constants<'_>, a: &mut Arena, facts: &TextFacts) -> Result<Value>
                 ("ascender", Double(ascent)),
                 ("capHeight", Double(cap_height)),
                 ("descender", Double(-descent)),
-                ("leading", Double(0.)),
+                ("leading", Double(leading)),
                 ("xHeight", Double(x_height)),
             ];
             Record(&fields).value(c, a)
@@ -465,6 +467,7 @@ fn clusters(
                 index: piece.index,
                 line,
                 edges: [x, right],
+                carets: None,
                 is_backwards: levels[pos] % 2 == 1,
                 top: line as f64 * height,
                 baseline: (line + 1) as f64 * height,

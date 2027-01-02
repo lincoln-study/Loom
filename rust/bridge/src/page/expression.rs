@@ -337,6 +337,40 @@ mod tests {
         assert_eq!(ASKED.load(Relaxed), 1);
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_known_text_answer_is_asked_again_only_after_the_fonts_change() {
+        use std::sync::atomic::{AtomicI64, Ordering::Relaxed};
+        static ASKED: AtomicI64 = AtomicI64::new(0);
+        extern "C" fn sizes(revision: u64, kind: u32, request: u64, _: usize) {
+            let reply = match (kind, revision) {
+                (host::FONTS, 0) => Vec::new(),
+                (host::FONTS, _) => revision.to_le_bytes().to_vec(),
+                _ => input(&[Int(ASKED.fetch_add(1, Relaxed))]),
+            };
+            host::answer(request, Some(&reply));
+        }
+        let args = input(&[List(&[]), List(&[Text("8"), Int(13)]), Text("text.containerSize")]);
+        for (fonts, asked) in [(1, 0), (1, 0), (2, 1), (1, 0), (0, 2), (0, 3)] {
+            let bytes = take(evaluate(Some(&[]), 0, false, Some(&args), Asker::new(fonts, sizes)));
+            assert_eq!(&bytes[4..], &input(&[Int(asked)])[4..]);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_line_at_the_limit_reads_right_to_left_when_any_of_its_letters_does() {
+        extern "C" fn font(_: u64, kind: u32, request: u64, _: usize) {
+            let look = br#"<plist version="1.0"><dict><key>NSFontNameAttribute</key><string>Menlo-Regular</string><key>NSFontSizeAttribute</key><real>13</real></dict></plist>"#;
+            host::answer(request, Some(if kind == host::FONTS { &[] } else { &look[..] }));
+        }
+        for (limit, reads) in [(Null, 1), (Int(1), 2), (Int(2), 1)] {
+            let args = input(&[List(&[]), List(&[Text("ab \u{5d0}\u{5d1}"), Int(13), Null, limit]), Text("text.frames")]);
+            let bytes = take(evaluate(Some(&[]), 0, false, Some(&args), Asker::new(0, font)));
+            assert!(bytes.windows(4).any(|at| at == [b'r', b't', b'l', reads]));
+        }
+    }
+
     #[test]
     fn standalone_amounts_use_the_same_locale_fields_as_pages() {
         extern "C" fn separators(_: u64, kind: u32, request: u64, _: usize) {

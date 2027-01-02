@@ -20,8 +20,8 @@ extension VM {
 
     public static func fill(_ format: String, _ values: [String]) -> String? { LoomText.fill(format, values) }
 
-    static func library(_ name: String, _ args: [Value]) -> Value {
+    static func library(_ name: String, _ args: [Value], env: LoomEnvironment? = nil) -> Value {
         var work = 0
-        return eval([], index: 0, slots: [], locals: args, functions: [.string(name)], env: nil, work: &work)
+        return eval([], index: 0, slots: [], locals: args, functions: [.string(name)], env: env, work: &work)
     }
 }
