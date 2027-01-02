@@ -483,7 +483,7 @@ final class PageLeaseTests: LoomUITestCase {
         let token = try XCTUnwrap(probe.lifetime("r0"))
         let first = try XCTUnwrap(probe.current[token])
         let element = try XCTUnwrap(view.element(id: "mr0"))
-        let hostKey = TextSystem.key(text: "", like: element)
+        let hostKey = view.text.key(element.storedStyle, font: element.effectiveFont, foreground: element.effectiveForeground)
         let text = view.text
         let ordinaryText = TextSystem(theme: .light, hostTextRegistry: probe.registry)
         ordinaryText.hostTextTrust = .app
@@ -523,7 +523,7 @@ final class PageLeaseTests: LoomUITestCase {
 
         let third = try XCTUnwrap(probe.stage(token, revision: 3))
         let oldLayout = try XCTUnwrap(probe.registry.layout(second.id))
-        let previousKey = TextSystem.key(text: "", like: element)
+        let previousKey = view.text.key(element.storedStyle, font: element.effectiveFont, foreground: element.effectiveForeground)
         let mayRead = DispatchSemaphore(value: 0)
         let staleJob = expectation(description: "queued host layout after retirement")
         DispatchQueue.global().async {
@@ -568,7 +568,8 @@ final class PageLeaseTests: LoomUITestCase {
         let expected = Set(probe.realized)
         let token = try XCTUnwrap(probe.lifetime("r0"))
         let payload = try XCTUnwrap(probe.current[token])
-        let rawKey = TextSystem.key(text: "", like: try XCTUnwrap(view.element(id: "mr0")))
+        let element = try XCTUnwrap(view.element(id: "mr0"))
+        let rawKey = view.text.key(element.storedStyle, font: element.effectiveFont, foreground: element.effectiveForeground)
         let text = view.text
         let staleGeneration = text.currentGeneration
         let layout = try XCTUnwrap(probe.registry.layout(payload.id))

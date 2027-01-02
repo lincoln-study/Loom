@@ -5,36 +5,7 @@ extension TextSystem: LoomRustMeasurer {
     package func pageMeasurement(_ kind: UInt32, _ request: LoomRustReader) -> [UInt8]? {
         var request = request
         switch kind {
-        case 0, 10:
-            guard let extent = request.double(), kind == 10 || request.integer(8) != nil else { return nil }
-            var style = Style()
-            guard let leaf = request.readLeaf(into: &style) else { return nil }
-            if kind == 10, leaf.kind == .textField {
-                let field = Element.hostedTarget(nil, node: 0, locals: [], style: style, font: leaf.font, foreground: leaf.foreground)
-                return fieldBaseline(field, height: extent).map { LoomRustPacket.size(CGSize(width: 0, height: $0)) }
-            }
-            let width = kind == 10 ? Double.infinity : extent
-            let maxWidth: CGFloat = width.isFinite ? CGFloat(width) : .greatestFiniteMagnitude
-            let size: CGSize, broke: Bool?, baseline: CGFloat?
-            if !style.hasCounter {
-                let box = self.box(style, font: leaf.font, foreground: leaf.foreground, maxWidth: maxWidth)
-                (size, broke, baseline) = (box.size, textBrokeLines(box), box.origins.first?.y)
-            } else {
-                let counter = Element.hostedTarget(nil, node: 0, locals: [], style: style, font: leaf.font, foreground: leaf.foreground, kind: leaf.kind)
-                size = measureText(counter, maxWidth: maxWidth)
-                broke = textBrokeLines(counter)
-                baseline = firstBaseline(counter)
-            }
-            if kind == 10 { return baseline.map { LoomRustPacket.size(CGSize(width: 0, height: $0)) } }
-            var out = LoomRustPacket.size(size)
-            out[5] = 3
-            out.append(broke == true ? 2 : broke == false ? 1 : 0)
-            guard let baseline, (0...1e7).contains(baseline), !width.isFinite || broke == false && size.width < maxWidth else { return out }
-            out[5] = 4
-            out.append(4)
-            for shift in stride(from: 0, to: 64, by: 8) { out.append(UInt8(truncatingIfNeeded: Double(baseline).bitPattern &>> shift)) }
-            return out
-        case 1: var style = Style(); return request.readLeaf(into: &style).map { LoomRustPacket.size(self.imageSize(style, font: $0.font)) }
+        case 0, 1, 10: return measured(kind, request)
         case 18: return [LoomGlassWaves.available && LoomGlassWaves.enabled() ? 1 : 0]
         case 14, 17, 19, 28:
             var style = Style()

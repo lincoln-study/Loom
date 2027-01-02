@@ -77,7 +77,6 @@ enum LoomSecretText {
         var isShown = false
         root.forEachInSubtree { e in
             guard e.kind == .text, e.style.secretText == name else { return }
-            e.textStamp = .max
             reshape(e)
             isShown = true
         }
