@@ -1114,10 +1114,10 @@ pub(super) fn command(id: u64, handle: &PageHandle, asked: program::Asked<'_>) -
                         .collect::<Option<Vec<_>>>()?;
                     let mut surface = surface(settings)?;
                     if surface.layout_only { surface.now = live.surface.now; }
-                    let keeps_app_words = matches!(list(settings)?.get(8), Some(Input::Bool(true)));
+                    let keeps_app_words = keeps_app_words(settings);
                     let (insets, rows, pause) = (insets(settings)?, host_rows(settings)?, loop_pause(settings)?);
                     if keeps_app_words {
-                        (surface.indicator, surface.draws_below) = (live.surface.indicator, live.surface.draws_below);
+                        (surface.indicator, surface.draws_below, surface.fields) = (live.surface.indicator, live.surface.draws_below, live.surface.fields);
                     }
                     if let Some((colors, backdrop)) = appearance {
                         live.page.validate_render(surface, &scrolls, insets).ok()?;

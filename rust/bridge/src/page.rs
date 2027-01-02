@@ -546,6 +546,10 @@ fn indicator(value: Input<'_>) -> Option<Option<loom_runtime::controls::scroll::
     Some(Some(style).filter(|style| style.valid()))
 }
 
+fn keeps_app_words(value: Input<'_>) -> bool {
+    matches!(list(value).and_then(|all| all.get(8)), Some(Input::Bool(true)))
+}
+
 fn insets(value: Input<'_>) -> Option<Option<[f64; 2]>> {
     match list(value)?.get(8..)? {
         &[] => Some(None),
