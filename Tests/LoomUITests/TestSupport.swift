@@ -18,6 +18,15 @@ extension XCTestCase {
     }
 }
 
+extension LoomTextMeasure {
+    static func measure(_ source: Value, font: Value, maxWidth: Value?, lineLimit: Value?, exact: Bool = false, fonts: LoomEnvironment? = nil) -> [Double] {
+        VM.library(exact ? "text.size" : "text.measure", [source, font, maxWidth ?? .null, lineLimit ?? .null], env: fonts).asList?.compactMap(\.asDouble) ?? []
+    }
+
+    static func clusterValues(_ source: Value, font: Value, maxWidth: Value?, lineLimit: Value?) -> Value {
+        VM.library("text.clusters", [source, font, maxWidth ?? .null, lineLimit ?? .null])
+    }
+}
 
 class LoomUITestCase: XCTestCase {
     var windows: [NSWindow] = []

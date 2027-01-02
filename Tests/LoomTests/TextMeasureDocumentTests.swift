@@ -14,11 +14,12 @@ final class TextMeasureDocumentTests: XCTestCase {
         for text in ["8", "8   ", "office", "e\u{301}", "مرحبا", "A🙂"] {
             XCTAssertEqual(LoomTypesetter.Text(text, font: font).size.width, advance(text), accuracy: 0.0001, text)
         }
-        let plain = try XCTUnwrap(LoomTextMeasure.outline("8", font: font, scale: 2))
-        let padded = try XCTUnwrap(LoomTextMeasure.outline("8   ", font: font, scale: 2))
-        let shift = (advance("8   ") - advance("8")) / 2
+        func left(_ text: Value) throws -> Double {
+            try XCTUnwrap(VM.library("text.ink", [text, ["size": 17.5, "monospaced": true], 16]).asList?.first?.asDouble)
+        }
+        let shift = Double(advance("8   ") - advance("8")) / 2
         XCTAssertGreaterThan(shift, 0)
-        XCTAssertEqual(padded.path.boundingBoxOfPath.minX, plain.path.boundingBoxOfPath.minX - shift, accuracy: 0.0001)
+        XCTAssertEqual(try left("8   "), try left("8") - shift, accuracy: 1.0 / 16)
     }
 
     func testEvictionKeepsRecentMeasurementsAndCoalescesConcurrentMisses() {
@@ -39,8 +40,8 @@ final class TextMeasureDocumentTests: XCTestCase {
     func testTestBlocksMeasureTextWithTheSameShaping() throws {
         let folder = try temporaryFolder()
         let drawn = NSAttributedString(string: "Sample Contact ", attributes: [.font: NSFont.systemFont(ofSize: 13)]).size()
-        let expected = LoomTextMeasure.measure("Sample Contact", font: .record(["size": .int(26), "weight": .string("medium")]), maxWidth: .int(300), lineLimit: nil)
-        let wrapped = LoomTextMeasure.measure("Anna-Maria Kowalski-Brandt von Hohenberg", font: .int(13), maxWidth: .int(100), lineLimit: .int(2))
+        let expected = try XCTUnwrap(VM.library("text.measure", ["Sample Contact", ["size": 26, "weight": "medium"], 300]).asList?.compactMap(\.asDouble))
+        let wrapped = try XCTUnwrap(VM.library("text.measure", ["Anna-Maria Kowalski-Brandt von Hohenberg", 13, 100, 2]).asList?.compactMap(\.asDouble))
         try """
         import text
         VStack {

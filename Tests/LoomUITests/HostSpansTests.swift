@@ -14,10 +14,10 @@ final class HostSpansTests: HostTextTestCase {
                     let frames = LoomTextMetrics.lineFrames(text, font: font, width: CGFloat(width), lineLimit: 2)
                     let expected = frames.map { Value.record(["y": .double($0.minY), "width": .double($0.width), "height": .double($0.height), "rtl": .bool(text.hasPrefix("כ"))]) }
                     for source in [Value.string(text), .list([.record(["text": .string(text)])])] {
-                        XCTAssertEqual(LoomTextMeasure.frameValues(source, font: .int(size), maxWidth: .int(width), lineLimit: .int(2)), .list(expected))
+                        XCTAssertEqual(VM.library("text.frames", [source, .int(size), .int(width), 2]), .list(expected))
                     }
                     let container = LoomTextMetrics.containerSize(text, font: font, width: CGFloat(width))
-                    XCTAssertEqual(LoomTextMeasure.containerValue(text, font: .int(size), maxWidth: .int(width)), .list([.double(container.width), .double(container.height)]))
+                    XCTAssertEqual(LoomTextMeasure.query("text.containerSize", [.string(text), .int(size), .int(width)]), .list([.double(container.width), .double(container.height)]))
                 }
             }
         }

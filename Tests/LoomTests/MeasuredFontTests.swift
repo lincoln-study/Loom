@@ -3,20 +3,28 @@ import XCTest
 @testable import LoomCore
 
 final class MeasuredFontTests: XCTestCase {
-    private typealias Question = (_ source: Value, _ font: Value, _ fonts: LoomTextFontProvider?) -> Value
+    private typealias Question = (_ source: Value, _ font: Value, _ fonts: LoomEnvironment?) -> Value
 
     private let questions: [(name: String, ask: Question)] = [
-        ("measure", { LoomTextMeasure.query("text.measure", [$0, $1], environment: $2) }),
-        ("wrapped", { LoomTextMeasure.query("text.measure", [$0, $1, 60], environment: $2) }),
-        ("cut", { LoomTextMeasure.query("text.size", [$0, $1, 60, 1], environment: $2) }),
+        ("measure", { VM.library("text.measure", [$0, $1], env: $2) }),
+        ("wrapped", { VM.library("text.measure", [$0, $1, 60], env: $2) }),
+        ("cut", { VM.library("text.size", [$0, $1, 60, 1], env: $2) }),
         ("drawing", { LoomTextMeasure.query("text.drawingSize", [$0, $1], environment: $2) }),
         ("container", { LoomTextMeasure.query("text.containerSize", [$0, $1], environment: $2) }),
         ("wrapped container", { LoomTextMeasure.query("text.containerSize", [$0, $1, 60], environment: $2) }),
-        ("frames", { LoomTextMeasure.query("text.frames", [$0, $1, 60, 2], environment: $2) }),
+        ("frames", { VM.library("text.frames", [$0, $1, 60, 2], env: $2) }),
+        ("clusters", { VM.library("text.clusters", [$0, $1, 60], env: $2) }),
+        ("cut clusters", { VM.library("text.clusters", [$0, $1, 60, 1], env: $2) }),
+    ]
+
+    private let unstyled: [(name: String, ask: Question)] = [
+        ("lines", { VM.library("text.lines", [$0, $1, 60], env: $2) }),
+        ("ink", { VM.library("text.ink", [$0, $1, 2], env: $2) }),
+        ("font", { VM.library("text.font", [$1], env: $2) }),
     ]
 
     private let sources: [Value] = [
-        "Telegram Desktop", "Привет, **мир** и другие", "", 12, [], [["text": "12"], ["text": " files", "size": 20]], ["plain", ["text": " styled", "style": "title"]],
+        .null, "Telegram Desktop", "Привет, **мир** и другие", "", 12, "office", "cafe\u{301}", "\u{5e9}\u{5dc}\u{5d5}\u{5dd} 12", "one\ntwo", [], [["text": "12"], ["text": " files", "size": 20]], ["plain", ["text": " styled", "style": "title"]],
     ]
 
     private let fonts: [Value] = [
@@ -36,7 +44,7 @@ final class MeasuredFontTests: XCTestCase {
     func testRememberedAnswersAreThoseOfANewMeasurement() {
         for provider in [Fonts(), nil] {
             for source in sources {
-                for (name, ask) in questions {
+                for (name, ask) in questions + unstyled {
                     let measured = fonts.map { font -> Value in
                         LoomTextMeasure.setHostFont(nil)
                         return ask(source, font, provider)
@@ -60,13 +68,6 @@ final class MeasuredFontTests: XCTestCase {
             XCTAssertNotEqual(first, second, name)
             LoomTextMeasure.setHostFont(nil)
             XCTAssertEqual(ask("ill", ["style": "title"], provider), second, name)
-        }
-    }
-
-    func testAFontThatIsNotANumberIsFoundAgain() throws {
-        for font: Value in [.double(.nan), ["size": .double(.nan), "kern": .double(.nan)]] {
-            _ = LoomTextMeasure.query("text.size", ["ill", font])
-            XCTAssertNotNil(LoomTextMeasure.details.answer(to: try XCTUnwrap(TextDetails.Question("text.size", ["ill", font]))))
         }
     }
 }

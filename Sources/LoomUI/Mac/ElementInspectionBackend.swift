@@ -140,7 +140,8 @@ extension LoomElementInspector {
                   inspectionColor: { view.theme.color($0, default: "text").converted(to: LoomRasterSpace.sRGB, intent: .defaultIntent, options: nil)?.components },
                   inspectionText: { style, width in
             let font = view.theme.font(style.font)
-            func shape(_ width: CGFloat) -> LoomTextMeasure.Shaped? { LoomTextMeasure.shape(style.text, font: font, kern: style.kerning, maxWidth: width, lineLimit: nil) }
+            let text = LoomTypesetter.Text(style.text, font: font, kern: style.kerning).bridged
+            func shape(_ width: CGFloat) -> LoomTypesetter.Lines? { LoomTypesetter.lines(text, maxWidth: width, lineLimit: nil, truncation: .end, mark: .init(token: CTLine.tokenKey)) }
             guard let full = shape(1_000_000) else { return ("\(font.fontName) \(font.pointSize)", nil, 0) }
             return ("\(font.fontName) \(font.pointSize)", full.width, width.flatMap(shape)?.lines.count ?? 0)
         })

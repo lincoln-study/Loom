@@ -66,9 +66,5 @@ final class ThemeColorsTests: XCTestCase {
         for bad in [nil, CGRect.null, CGRect(x: 0, y: 0, width: 0, height: 4), CGRect(x: CGFloat.nan, y: 0, width: 2, height: 2), CGRect(x: 0, y: 0, width: CGFloat.infinity, height: 2)] as [CGRect?] {
             XCTAssertEqual(LoomTextMeasure.rectValue(bad), .null)
         }
-        XCTAssertEqual(LoomTextMeasure.frameValue(y: 13, width: 10.2, height: 16, line: 0, lineLimit: 1, startsRightToLeft: false, containsRightToLeft: true),
-                       .record(["y": 13.0, "width": 11.0, "height": 16.0, "rtl": true]))
-        XCTAssertEqual(LoomTextMeasure.fontMetricsValue(ascender: 12, descender: -3, leading: 0, capHeight: 9, xHeight: 6),
-                       .record(["ascender": 12.0, "descender": -3.0, "leading": 0.0, "capHeight": 9.0, "xHeight": 6.0]))
     }
 }

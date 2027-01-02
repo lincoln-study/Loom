@@ -21,12 +21,6 @@ public enum LoomTextBaseline {
 
     public static func capHeight(_ font: LoomFont) -> CGFloat { font.baselineCapHeight }
 
-    public static func first(_ font: LoomFont) -> CGFloat {
-        let height = lineHeight(font)
-        let gap = spacing(lineHeight: height)
-        return height - gap * 2 + lift(font, lineHeight: height, spacing: gap)
-    }
-
     public static func keepsSystemPlacement(_ font: LoomFont) -> Bool {
         font.fontName.hasPrefix(".") || font.isMonospaced || font.baselineCapHeight <= 0
     }

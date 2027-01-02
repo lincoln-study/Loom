@@ -801,33 +801,45 @@ impl Library {
 
 #[cfg(target_os = "macos")]
 impl Library {
-    fn measure(&self, name: &str, args: &[Value], call: &mut LibraryCall<'_, '_>) -> Result<bool> {
+    fn measure(&self, name: &str, args: &[Value], call: &mut LibraryCall<'_, '_>) -> Result<()> {
         use crate::core_text::{self, Fonts};
-        let Some(fonts) = self.asker.and_then(Fonts::of) else { return Ok(false) };
+        let ask = |call: &mut LibraryCall<'_, '_>| self.ask(FUNCTION, |w| w.string(name), args, call);
+        let Some(fonts) = self.asker.and_then(Fonts::of) else { return ask(call) };
+        if name == "text.measure" && core_text::asks_renderer(call.values(), args)? {
+            ask(call)?;
+            if matches!(call.answered(), None | Some(Value::Null)) && call.answer_letters(name, args, &|query| core_text::facts(query, &fonts))?.is_none() {
+                call.answer(Input::Null)?;
+            }
+            return Ok(());
+        }
         let limit = || Error::Limit("host request");
         let mut question = Writer(fonts.sign.clone());
         question.string(name).ok_or_else(limit)?;
         args.iter().try_for_each(|&arg| question.value(call.values(), arg, 0)).ok_or_else(limit)?;
         if let Some(known) = fonts.known(&question.0) {
-            packet(&known, |input| Some(call.answer(input))).ok_or(Error::InvalidReference)??;
-        } else {
-            let answer = if name == "text.ink" {
-                let Some(ink) = core_text::ink(call.values(), args, &fonts) else { return Ok(false) };
-                call.answer(match &ink.map(|sides| sides.map(Input::Double)) {
-                    Some(sides) => Input::List(sides),
-                    None => Input::Null,
-                })?;
-                call.answered()
-            } else {
-                call.answer_letters(name, args, &|query| core_text::facts(query, &fonts))?
-            };
-            let Some(answer) = answer else { return Ok(false) };
-            let mut packet = Writer(b"LPI1".to_vec());
-            packet.value(call.values(), answer, 0).ok_or_else(limit)?;
-            fonts.keep(question.0, packet.0);
+            note(&self.row, Some(()));
+            return packet(&known, |input| Some(call.answer(input))).ok_or(Error::InvalidReference)?;
         }
+        match name {
+            "text.drawingSize" | "text.containerSize" => ask(call)?,
+            "text.ink" => {
+                if let Some(ink) = core_text::ink(call.values(), args, &fonts) {
+                    call.answer(match &ink.map(|sides| sides.map(Input::Double)) {
+                        Some(sides) => Input::List(sides),
+                        None => Input::Null,
+                    })?;
+                }
+            }
+            _ => {
+                call.answer_letters(name, args, &|query| core_text::facts(query, &fonts))?;
+            }
+        }
+        let Some(answer) = call.answered() else { return ask(call) };
+        let mut packet = Writer(b"LPI1".to_vec());
+        packet.value(call.values(), answer, 0).ok_or_else(limit)?;
+        fonts.keep(question.0, packet.0);
         note(&self.row, Some(()));
-        Ok(true)
+        Ok(())
     }
 }
 
@@ -880,8 +892,8 @@ impl LibraryHost for Library {
                 };
             }
             #[cfg(target_os = "macos")]
-            if asks_letters(name) && !matches!(name, "text.drawingSize" | "text.containerSize") && self.measure(name, args, call)? {
-                return Ok(());
+            if asks_letters(name) {
+                return self.measure(name, args, call);
             }
             return self.ask(FUNCTION, |w| w.string(name), args, call);
         }

@@ -235,16 +235,15 @@ extension LoomTypesetter {
             package let found: LoomStacked
         }
 
-        package func lay(_ ask: LoomLabelAsk, exact: Bool = false, hardBreaks: Bool = true,
-                         options: [LoomBlockOptions] = [], blocks: [LoomLayoutBlock] = [],
-                         known: [CTLine] = [], keeping previous: Laid? = nil, onlyLines: Bool = false,
+        package func lay(_ ask: LoomLabelAsk, options: [LoomBlockOptions] = [], blocks: [LoomLayoutBlock] = [],
+                         known: [CTLine] = [], keeping previous: Laid? = nil,
                          makeMark: (_ at: Int, _ styled: Bool) -> CTLine? = { _, _ in nil }) -> Laid? {
             guard let text else { return nil }
-            let stackedAsk = LoomStackedAsk(label: ask, first: textStart, exact: exact, hardBreaks: hardBreaks, prose: wrapsLongProse)
+            let stackedAsk = LoomStackedAsk(label: ask, first: textStart, exact: false, hardBreaks: true, prose: wrapsLongProse)
             var mark: CTLine?
             var knownLines = known
             var rowCount = options.isEmpty ? 0 : (options[0].limit > 0 ? options[0].limit : max(1, min(text.length, 64)))
-            if ask.cutsOnlyWhenTextRemains, !onlyLines {
+            if ask.cutsOnlyWhenTextRemains {
                 let remaining = max(0, text.length - ask.start)
                 rowCount = ask.above + min(remaining, ask.stack.limit > 0 ? ask.stack.limit : remaining)
             }
@@ -269,7 +268,7 @@ extension LoomTypesetter {
                     if !made.isEmpty { knownLines.append(contentsOf: made) }
                     continue
                 }
-                if found.isShort, !onlyLines {
+                if found.isShort {
                     let count = made.count - (found.hasSource ? 1 : 0)
                     if rows.count < ask.above + count {
                         rows.append(contentsOf: repeatElement(LoomStackedRow(), count: ask.above + count - rows.count))
@@ -287,39 +286,17 @@ extension LoomTypesetter {
     }
 
     public struct Text {
-        public let runs: [Run]
         public let bridged: NSAttributedString
 
-        public init(_ runs: [Run]) {
-            self.runs = runs
-            let storage = NSMutableAttributedString()
-            for run in runs {
-                var attributes: [NSAttributedString.Key: Any] = [:]
-                if let font = run.font { attributes[.font] = font }
-                if run.kern != 0 { attributes[.kern] = run.kern }
-                if run.token { attributes[Text.tokenKey] = true }
-                storage.append(NSAttributedString(string: run.text, attributes: attributes))
-            }
-            bridged = storage
-        }
-
         public init(_ string: String, font: LoomFont? = nil, kern: CGFloat = 0) {
-            self.init([Run(string, font: font, kern: kern)])
+            var attributes: [NSAttributedString.Key: Any] = [:]
+            if let font { attributes[.font] = font }
+            if kern != 0 { attributes[.kern] = kern }
+            bridged = NSAttributedString(string: string, attributes: attributes)
         }
 
-        static let tokenKey = NSAttributedString.Key("LoomTextMeasureTruncationToken")
-        static let mark = Mark(token: tokenKey)
-
-        public static func isToken(_ run: CTRun) -> Bool {
-            (CTRunGetAttributes(run) as NSDictionary)[tokenKey.rawValue] != nil
-        }
-
-        public var length: Int { bridged.length }
-        public var string: String { bridged.string }
-        public var font: LoomFont? { runs.first?.font }
         public var size: CGSize { bridged.size() }
         public var line: CTLine { CTLineCreateWithAttributedString(bridged) }
-        public var typesetter: CTTypesetter { CTTypesetterCreateWithAttributedString(bridged) }
 
         public var layoutSize: CGSize { containerSize(width: .greatestFiniteMagnitude) }
 
@@ -327,14 +304,9 @@ extension LoomTypesetter {
             LoomTypesetter.containerSize(bridged, width: width)
         }
 
-        public func containerSize(in container: NSTextContainer) -> CGSize {
-            LoomTypesetter.containerSize(bridged, in: container)
-        }
-
         public func containerLayout(width: CGFloat) -> (size: CGSize, lastLine: NSRange?) {
             LoomTypesetter.containerLayout(bridged, in: NSTextContainer(size: CGSize(width: width, height: .greatestFiniteMagnitude)))
         }
-
     }
 
     public static func line(_ string: String, font: LoomFont? = nil, kern: CGFloat = 0) -> CTLine {
@@ -412,9 +384,9 @@ extension LoomTypesetter {
     }
 
     package static func lines(_ text: NSAttributedString, maxWidth: CGFloat, lineLimit: Int?, truncation: CTLineTruncationType,
-                              mode: LoomTextLineMode = .standard, exact: Bool = false, endsAtHardBreak: Bool = true,
+                              mode: LoomTextLineMode = .standard,
                               alignment: LoomTextAlignment? = nil, alignsToSystemBaseline: Bool = true,
-                              mark: Mark, kern: CGFloat = 0, fallback: Any? = nil) -> Lines? {
+                              mark: Mark, fallback: Any? = nil) -> Lines? {
         guard text.length > 0, let font = LoomFont.attribute(text.attribute(.font, at: 0, effectiveRange: nil)) else { return nil }
         let height = LoomTextBaseline.lineHeight(font), spacing = LoomTextBaseline.spacing(lineHeight: height)
         let lift = alignment != nil && mode != .compact && alignsToSystemBaseline ? LoomTextBaseline.lift(font, lineHeight: height, spacing: spacing) : 0
@@ -422,14 +394,13 @@ extension LoomTypesetter {
         (ask.length, ask.width, ask.height, ask.spacing, ask.lift) = (-1, Double(maxWidth), Double(height), Double(spacing), Double(lift))
         ask.stack = LoomLabelStack(limit: lineLimit ?? 0, mode: mode.rawValue)
         (ask.alignment, ask.truncation) = (alignment?.rawValue ?? 0, truncation == .middle ? 1 : truncation == .start ? 2 : 0)
-        guard let laid = Breaker(text).lay(ask, exact: exact, hardBreaks: endsAtHardBreak, makeMark: { index, styled in
+        guard let laid = Breaker(text).lay(ask, makeMark: { index, styled in
             var attributes: [NSAttributedString.Key: Any]
             if styled, mark.ink != nil {
                 attributes = text.attributes(at: index, effectiveRange: nil)
                 attributes[mark.token] = true
             } else {
                 attributes = [mark.token: true, .font: font]
-                if kern != 0 { attributes[.kern] = kern }
                 if let ink = mark.ink, let fallback {
                     attributes[ink] = text.attribute(ink, at: index, effectiveRange: nil) ?? fallback
                 }
@@ -697,20 +668,7 @@ extension CTLine {
     }
 
     package var typographicBounds: CGRect { CTLineGetBoundsWithOptions(self, []) }
-    package var glyphPathBounds: CGRect { CTLineGetBoundsWithOptions(self, .useGlyphPathBounds) }
     package var imageBounds: CGRect { CTLineGetImageBounds(self, nil) }
-
-    package func outlines(_ visit: (_ glyph: CGPath, _ position: CGPoint) -> Void) {
-        for run in runs {
-            guard let font = run.font else { continue }
-            var glyphs = [CGGlyph](repeating: 0, count: run.glyphCount)
-            var positions = [CGPoint](repeating: .zero, count: run.glyphCount)
-            run.read(&glyphs, &positions)
-            for (glyph, position) in zip(glyphs, positions) {
-                if let path = CTFontCreatePathForGlyph(font, glyph, nil) { visit(path, position) }
-            }
-        }
-    }
 
     package func clusters(in text: NSString) -> [LoomLineCluster] {
         var result: [LoomLineCluster] = []

@@ -23,7 +23,7 @@ use loom_runtime::{
     host::{TextCluster, TextFacts, TextFont, TextFrame, TextQuery, TextRow},
     layout::text::BaselineFont,
     model::Value,
-    values::Values,
+    values::{Error, Values},
 };
 use loom_text_tools::MarkdownSearch;
 use std::{
@@ -554,10 +554,7 @@ impl Words {
                         (left.min(glyph.x), right.max(glyph.x + glyph.advance))
                     });
                     let right = right.max(left);
-                    let end = self.text.composed(start).map_or(start, |(at, count)| {
-                        let next = starts.get(starts.partition_point(|&other| other <= start)).copied().unwrap_or(last);
-                        (at + count).max(next.min(last)).min(length)
-                    });
+                    let end = self.text.composed(start).map_or(start, |(at, count)| cluster_end(&starts, start, at + count, last).min(length));
                     let units = usize::try_from(start).ok().map(|start| start..end as usize);
                     let text = match &units {
                         Some(units) => String::from_utf16_lossy(self.units.get(units.clone()).unwrap_or_default()),
@@ -588,6 +585,11 @@ impl Words {
     }
 }
 
+fn cluster_end(starts: &[isize], start: isize, character_end: isize, run_end: isize) -> isize {
+    let next = starts.get(starts.partition_point(|&other| other <= start)).copied().unwrap_or(run_end);
+    character_end.max(next.min(run_end))
+}
+
 fn made(lines: &Object<List>) -> impl Iterator<Item = Object<Line>> {
     (0..).map_while(|at| lines.line(at))
 }
@@ -605,6 +607,18 @@ fn search() -> MarkdownSearch {
             MarkdownSearch::Unicode16
         }
     })
+}
+
+pub fn asks_renderer(v: Values<'_>, args: &[Value]) -> Result<bool, Error> {
+    let holds_runs = match args.first() {
+        Some(Value::List(_)) => true,
+        Some(&Value::Spans(id)) => !v.spans(id)?.runs.is_empty(),
+        _ => false,
+    };
+    match args.get(1) {
+        Some(&font @ Value::Record(_)) if holds_runs => v.truth(v.lookup(font, "rendered")?),
+        _ => Ok(false),
+    }
 }
 
 pub fn ink(v: Values<'_>, args: &[Value], fonts: &Fonts) -> Option<Option<[f64; 4]>> {
@@ -634,11 +648,6 @@ pub fn ink(v: Values<'_>, args: &[Value], fonts: &Fonts) -> Option<Option<[f64; 
 pub fn facts(query: &TextQuery<'_>, fonts: &Fonts) -> Option<TextFacts> {
     let v = query.values;
     let is_sized = matches!(query.name, "text.measure" | "text.size");
-    let holds_list = matches!(query.text, Value::List(_)) || matches!(query.text, Value::Spans(id) if !v.spans(id).ok()?.runs.is_empty());
-    let is_rendered = matches!(query.font, Value::Record(_)) && v.truth(v.lookup(query.font, "rendered").ok()?).ok()?;
-    if query.name == "text.measure" && holds_list && is_rendered {
-        return None;
-    }
     let nothing = || match query.name {
         "text.frames" => TextFacts::Frames(Vec::new()),
         "text.clusters" => TextFacts::Clusters(Vec::new()),
@@ -697,4 +706,56 @@ pub fn facts(query: &TextQuery<'_>, fonts: &Fonts) -> Option<TextFacts> {
         }
         _ => TextFacts::Size([found.width, lines.len() as f64 * advance], lines.len() as i64),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn question(at: usize) -> Vec<u8> {
+        at.to_le_bytes().to_vec()
+    }
+
+    #[test]
+    fn a_ligature_covers_the_text_up_to_the_next_cluster_in_any_order() {
+        let ends = |starts: &[isize], run_end| {
+            let mut sorted = starts.to_vec();
+            sorted.sort_unstable();
+            starts.iter().map(|&start| cluster_end(&sorted, start, start + 1, run_end)).collect::<Vec<_>>()
+        };
+        assert_eq!(ends(&[0, 1, 4, 5], 6), [1, 4, 5, 6]);
+        assert_eq!(ends(&[4, 1, 0, 1, 5], 6), [5, 4, 1, 4, 6]);
+        assert_eq!(ends(&[0, 1], 4), [1, 4]);
+        assert_eq!(ends(&[1, 0], 4), [4, 1]);
+        let mixed: Vec<isize> = (0..100).map(|at| at * 37 % 100 * 2).chain([0]).collect();
+        assert_eq!(ends(&mixed, 200), mixed.iter().map(|start| start + 2).collect::<Vec<_>>());
+        assert_eq!(cluster_end(&[0], 0, 2, 1), 2);
+    }
+
+    #[test]
+    fn the_memory_is_bounded_and_used_answers_stay() {
+        for length in [1, 4000] {
+            let mut kept = Kept::default();
+            let (used, most) = (question(usize::MAX), MOST_ANSWERS.min(MOST_BYTES / (length + 8)));
+            kept.keep(used.clone(), vec![7]);
+            for at in 0..most * 5 {
+                kept.keep(question(at), vec![1; length]);
+                assert_eq!(kept.answer(&used), Some(vec![7]));
+                assert!(kept.bytes <= MOST_BYTES && kept.recent.len().max(kept.earlier.len()) <= MOST_ANSWERS);
+            }
+            assert_eq!(kept.answer(&question(0)), None);
+            assert_eq!(kept.answer(&question(most * 5 - 1)), Some(vec![1; length]));
+        }
+    }
+
+    #[test]
+    fn the_letters_of_a_hundred_names_are_kept_and_a_long_answer_is_not() {
+        let mut kept = Kept::default();
+        (0..100).for_each(|at| kept.keep(question(at), vec![1; 8000]));
+        assert!((0..100).all(|at| kept.answer(&question(at)).is_some()));
+        for (length, is_kept) in [(MOST_OF_ONE - 8, true), (MOST_OF_ONE - 7, false)] {
+            kept.keep(question(200 + length), vec![1; length]);
+            assert_eq!(kept.answer(&question(200 + length)).is_some(), is_kept);
+        }
+    }
 }
