@@ -1,0 +1,48 @@
+name: Two expressions on the Mac
+
+on:
+  push:
+    branches: ["check-*"]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  snippet:
+    name: Type check
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Both sides
+        run: |
+          xcode=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1 || true)
+          test -z "$xcode" || sudo xcode-select -s "$xcode"
+          mkdir -p "$RUNNER_TEMP/kept"; cd "$RUNNER_TEMP"
+          one() {
+            { echo "import CoreText"; echo "import XCTest"; echo "enum Part {"; git -C "$GITHUB_WORKSPACE" show "$2:Tests/LoomUITests/NativeTypesetterTests.swift" | sed -n '/private static let w[a-z]*/,/^$/p'; echo "}"; } > "$1.swift"
+            cat "$1.swift"
+            sdk=$(xcrun --show-sdk-path --sdk macosx); frameworks=$(xcrun --show-sdk-platform-path --sdk macosx)/Developer/Library/Frameworks; libs=$(xcrun --show-sdk-platform-path --sdk macosx)/Developer/usr/lib
+            start=$(date +%s); code=0
+            swiftc -typecheck -swift-version 5 -sdk "$sdk" -F "$frameworks" -I "$libs" "$1.swift" > "$1.log" 2>&1 || code=$?
+            { echo "$1: exit $code, $(( $(date +%s) - start )) s"; swiftc --version 2>&1 | head -1; cut -c1-240 "$1.log" | head -12; } | tee "kept/$1.txt"
+          }
+          one change HEAD~1
+          one parent HEAD~2
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: snippet-${{ matrix.os }}
+          path: ${{ runner.temp }}/kept
+          if-no-files-found: ignore
