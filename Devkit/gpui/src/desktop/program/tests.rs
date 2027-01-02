@@ -2591,3 +2591,45 @@ fn a_word_ignored_through_the_speller_of_the_host_is_ignored_by_the_window() {
     loom_bridge::loom_bridge_free(host);
     assert_eq!(heard, 1);
 }
+
+#[test]
+fn a_held_row_of_a_page_and_of_an_inner_page_hears_its_long_press() {
+    const ROWS: &str = r#"VStack(spacing: 0) { for row in ["a", "b"] key row { Rect().frame(width: 100, height: 40).id(row).onLongPress { emit("hold") } }.onMove { emit("move", from, to) } }.frame(width: 100, height: 100, alignment: .top)"#;
+    let (root, _) = film(ROWS, [100., 100.], |index, page| {
+        match index {
+            0 => hold(page, 50., 20.),
+            1..=3 => page.wait(0.3),
+            _ => return false,
+        }
+        true
+    });
+    let heard = Heard::default();
+    film(r#"Media("inner").frame(width: 100, height: 100)"#, [100., 100.], |index, page| {
+        match index {
+            0 => _ = put_inside(page, "inner", ROWS, &heard, "inner"),
+            1 => hold(page, 50., 20.),
+            2..=4 => page.wait(0.3),
+            _ => return false,
+        }
+        true
+    });
+    assert_eq!(root, ["hold"]);
+    assert_eq!(heard.take(), ["inner hold"]);
+}
+
+#[test]
+fn an_inner_page_that_leaves_under_the_pointer_hears_that_the_pointer_left() {
+    let heard = Heard::default();
+    film(r#"state shown = true
+    VStack(spacing: 0) { if shown { Media("inner").frame(width: 100, height: 100) } }.frame(width: 100, height: 100)"#, [100., 100.], |index, page| {
+        match index {
+            0 => _ = put_inside(page, "inner", r#"Rect().fillWidth().fillHeight().onHover { emit("over", hovering) }"#, &heard, "inner"),
+            1 => mouse_at(page, 50., 50., false),
+            2 => _ = page.set("shown", Input::Bool(false)),
+            3 | 4 => page.wait(0.3),
+            _ => return false,
+        }
+        true
+    });
+    assert_eq!(heard.take(), ["inner over Bool(true)", "inner over Bool(false)"]);
+}
