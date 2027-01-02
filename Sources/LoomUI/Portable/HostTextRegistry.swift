@@ -54,10 +54,6 @@ public final class LoomHostText {
         self.keepsTextForRegistration = keepsTextForRegistration
     }
 
-    func isNewestRegistration(_ generation: UInt64) -> Bool {
-        keepsTextForRegistration && lock.withLock { (newest.flatMap { entries[$0]?.generation } ?? 0) == generation }
-    }
-
     @discardableResult
     public func register(_ id: String, _ layout: LoomHostTextLayout) -> UInt64 {
         retiring { retired in

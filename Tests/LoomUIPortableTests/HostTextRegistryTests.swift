@@ -31,7 +31,6 @@ final class HostTextRegistryTests: XCTestCase {
         XCTAssertEqual(first.removed, ["a"])
         XCTAssertEqual(second.removed, ["a"])
         XCTAssertTrue(registry.isCurrent("a", generation))
-        XCTAssertTrue(registry.isNewestRegistration(generation))
         registry.unregister("a")
         XCTAssertFalse(registry.isCurrent("a", generation))
         registry.removeAll()

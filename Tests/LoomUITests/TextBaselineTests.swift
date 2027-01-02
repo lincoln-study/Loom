@@ -25,7 +25,7 @@ final class TextBaselineTests: LoomUITestCase {
         let e = try XCTUnwrap(view.element(id: "label")), container = try XCTUnwrap(view.element(id: "pill"))
         let layer = try XCTUnwrap(view.attachmentLayers(id: "label").flatMap { [$0] + ($0.sublayers ?? []) }.first { $0.contents != nil })
         let origin = try XCTUnwrap(layer.superlayer).convert(layer.frame, to: view.layer).minY - view.rect(of: e).minY
-        let text = counter ? view.text.counterBox(e) : try XCTUnwrap(view.text.box(e, maxWidth: e.frame.width))
+        let text = view.text.box(e, maxWidth: e.frame.width)
         let baseline = origin + text.origins[0].y
         let font = view.text.theme.font(text.key.font)
         XCTAssertEqual(container.frame.height, CGFloat(box))
