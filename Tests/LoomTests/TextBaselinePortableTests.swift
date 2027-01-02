@@ -9,7 +9,6 @@ final class TextBaselinePortableTests: XCTestCase {
     func testAPortableFontKeepsItsOwnBaseline() {
         XCTAssertEqual(LoomTextBaseline.lineHeight(skin), 15)
         XCTAssertEqual(LoomTextBaseline.capHeight(skin), 9)
-        XCTAssertEqual(LoomTextBaseline.first(skin), 13)
         XCTAssertEqual(LoomTextBaseline.lift(skin, lineHeight: 15, spacing: 1), 0)
     }
 

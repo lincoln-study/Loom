@@ -130,6 +130,9 @@ fn pictured(name: &str, dark: bool) -> Option<[f64; 2]> {
 fn functions(questions: &Sender<Question>, page: u64) -> loom_tools::check::HostFunctions {
     let questions = std::sync::Mutex::new(questions.clone());
     Arc::new(move |name, args| {
+        if cfg!(target_os = "macos") && loom_runtime::environment::asks_letters(name) {
+            return None;
+        }
         let request = function_request(name, args)?;
         ask(&*questions.lock().ok()?, page, crate::page::host::FUNCTION, request)
     })

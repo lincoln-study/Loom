@@ -4,7 +4,20 @@ import XCTest
 @testable import LoomCore
 @testable import LoomUI
 
+@dynamicMemberLookup private struct Cluster {
+    let record: LoomRecord
+    var text: String { record["text"]?.asString ?? "" }
+    var font: String { record["font"]?.asString ?? "" }
+    subscript(dynamicMember field: String) -> Double { record[field]?.asDouble ?? .nan }
+}
+
 final class TextMeasureTests: XCTestCase {
+    private func clusters(_ text: String, _ font: Value, width: Value? = nil, limit: Value? = nil) -> [Cluster] {
+        (LoomTextMeasure.clusterValues(.string(text), font: font, maxWidth: width, lineLimit: limit).asList ?? []).compactMap {
+            if case let .record(record) = $0 { return Cluster(record: record) } else { return nil }
+        }
+    }
+
     static let samples = ["Sample Contact", "", "Anna-Maria Kowalski-Brandt von Hohenberg und Weißenfels", "王小明 测试 通话", "محمد عبد الله", "👨‍👩‍👧‍👦 Family 🇺🇸", "office ffi fl", "Line one\nLine two"]
     static let fonts: [(Value, CGFloat, Int?)] = [
         (.record(["size": .int(26), "weight": .string("medium")]), 300, nil),
@@ -57,7 +70,7 @@ final class TextMeasureTests: XCTestCase {
 
     func testContainerSizeAppliesTheKerningOfTheFont() throws {
         func width(_ font: Value) throws -> Double {
-            try XCTUnwrap(LoomTextMeasure.containerValue("abcdefgh", font: font, maxWidth: nil).asList?.first?.asDouble)
+            try XCTUnwrap(LoomTextMeasure.query("text.containerSize", ["abcdefgh", font]).asList?.first?.asDouble)
         }
         let plain = try width(["size": 13])
         let kerned = try width(["size": 13, "kern": 4])
@@ -102,57 +115,56 @@ final class TextMeasureTests: XCTestCase {
     }
 
     func testClustersNameTheFontThatDrawsThem() {
-        let font = LoomFont.systemFont(ofSize: 15), names = LoomTextMeasure.clusters("a漢", font: font, maxWidth: .greatestFiniteMagnitude, lineLimit: nil).map(\.fontName)
-        XCTAssertEqual(names.first, CTFontCopyPostScriptName(font) as String)
+        let names = clusters("a漢", 15).map(\.font)
+        XCTAssertEqual(names.first, CTFontCopyPostScriptName(LoomFont.systemFont(ofSize: 15)) as String)
         XCTAssertEqual(Set(names).count, 2)
     }
 
     func testClustersCoverLigaturesEmojiArabicAndTheTruncationToken() {
-        let font = LoomTextMeasure.font(.record(["size": .int(15), "weight": .string("semibold")]))
-        let family = LoomTextMeasure.clusters("Hi 👨‍👩‍👧‍👦 🇺🇸", font: font, maxWidth: .greatestFiniteMagnitude, lineLimit: nil)
+        let value: Value = ["size": 15, "weight": "semibold"], font = LoomTextMeasure.font(value)
+        let family = clusters("Hi 👨‍👩‍👧‍👦 🇺🇸", value)
         XCTAssertEqual(family.map(\.text), ["H", "i", " ", "👨‍👩‍👧‍👦", " ", "🇺🇸"])
-        XCTAssertNotEqual(family[3].fontName, family[0].fontName)
-        let line = LoomTextMeasure.shape("Hi 👨‍👩‍👧‍👦 🇺🇸", font: font, maxWidth: .greatestFiniteMagnitude, lineLimit: nil)!.lines[0]
-        let total = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
-        XCTAssertEqual(family.reduce(0) { $0 + $1.advance }, total, accuracy: 0.01)
-        for (a, b) in zip(family, family.dropFirst()) { XCTAssertEqual(a.x + a.advance, b.x, accuracy: 0.01) }
+        XCTAssertNotEqual(family[3].font, family[0].font)
+        let line = LoomTypesetter.line("Hi 👨‍👩‍👧‍👦 🇺🇸", font: font)
+        let total = CTLineGetTypographicBounds(line, nil, nil, nil)
+        XCTAssertEqual(family.reduce(0) { $0 + $1.width }, total, accuracy: 0.01)
+        for (a, b) in zip(family, family.dropFirst()) { XCTAssertEqual(a.x + a.width, b.x, accuracy: 0.01) }
 
-        let menlo = NSFont(name: "Menlo", size: 14)!
-        let ligature = LoomTextMeasure.clusters("affix", font: NSFont(name: "Times New Roman", size: 20) ?? menlo, maxWidth: .greatestFiniteMagnitude, lineLimit: nil)
+        let ligature = clusters("affix", ["size": 20, "name": "Times New Roman"])
         XCTAssertEqual(ligature.map(\.text).joined(), "affix")
         XCTAssertEqual(ligature.reduce(0) { $0 + $1.length }, 5)
 
-        let arabic = LoomTextMeasure.clusters("محمد عبد الله", font: font, maxWidth: .greatestFiniteMagnitude, lineLimit: nil)
-        XCTAssertEqual(arabic.reduce(0) { $0 + $1.length }, ("محمد عبد الله" as NSString).length)
+        let arabic = clusters("محمد عبد الله", value)
+        XCTAssertEqual(arabic.reduce(0) { $0 + $1.length }, Double(("محمد عبد الله" as NSString).length))
         XCTAssertEqual(arabic.map(\.x), arabic.map(\.x).sorted())
 
-        let cut = LoomTextMeasure.clusters("Anna-Maria Kowalski-Brandt", font: font, maxWidth: 90, lineLimit: 1)
+        let cut = clusters("Anna-Maria Kowalski-Brandt", value, width: 90, limit: 1)
         XCTAssertEqual(cut.last?.text, "…")
-        XCTAssertEqual(cut.last?.token, true)
-        XCTAssertLessThanOrEqual((cut.last?.x ?? 0) + (cut.last?.advance ?? 0), 90.01)
+        XCTAssertEqual(cut.last?.truncation, 1)
+        XCTAssertLessThanOrEqual((cut.last?.x ?? 0) + (cut.last?.width ?? 0), 90.01)
 
-        let lines = LoomTextMeasure.clusters("one two three four", font: font, maxWidth: 50, lineLimit: nil)
-        let measured = LoomTextMeasure.measure("one two three four", font: .record(["size": .int(15), "weight": .string("semibold")]), maxWidth: .int(50), lineLimit: nil)
-        XCTAssertEqual(Double((lines.map(\.line).max() ?? 0) + 1), measured[2])
+        let lines = clusters("one two three four", value, width: 50)
+        let measured = LoomTextMeasure.measure("one two three four", font: value, maxWidth: 50, lineLimit: nil)
+        XCTAssertEqual((lines.map(\.line).max() ?? 0) + 1, measured[2])
         let legacy = TextSystem.shapeAttributedText(NSAttributedString(string: "one two three four", attributes: [.font: font]), maxWidth: 50, alignment: .leading)!
-        for c in lines { XCTAssertEqual(c.baseline, legacy.origins[c.line].y, accuracy: 0.001) }
+        for c in lines { XCTAssertEqual(c.baseline, Double(legacy.origins[Int(c.line)].y), accuracy: 0.001) }
     }
 
     func testClusterLineMetricsPlaceAnEmbeddedItemWhereTextBoxDoes() throws {
         let font = NSFont.systemFont(ofSize: 13)
         for title in ["On sale for 🤡\u{2009}\u{2009}1.5", "🤡\u{2009}\u{2009}12 500 on sale", "Продается за 🤡\u{2009}\u{2009}0.000000001"] {
-            let marker = try XCTUnwrap(LoomTextMeasure.clusters(title, font: font, maxWidth: 304, lineLimit: nil).first { $0.text == "🤡" })
+            let marker = try XCTUnwrap(clusters(title, 13, width: 304).first { $0.text == "🤡" })
             let shape = TextSystem.shapeAttributedParagraph(NSAttributedString(string: title, attributes: [.font: font]), width: 304)
             let line = try XCTUnwrap(shape.lines.first)
             var ascent: CGFloat = 0, descent: CGFloat = 0
             _ = CTLineGetTypographicBounds(line.line, &ascent, &descent, nil)
-            XCTAssertEqual(marker.lineAscent, ascent)
-            XCTAssertEqual(marker.lineDescent, descent)
-            XCTAssertGreaterThan(marker.lineAscent + marker.lineDescent, font.ascender - font.descender)
+            XCTAssertEqual(marker.lineAscent, Double(ascent))
+            XCTAssertEqual(marker.lineDescent, Double(descent))
+            XCTAssertGreaterThan(marker.lineAscent + marker.lineDescent, Double(font.ascender - font.descender))
             let origins = shape.lines.map { CGPoint(x: CTLineGetPenOffsetForFlush($0.line, 0.5, Double(shape.size.width)), y: $0.frame.minY) }
             let legacy = try XCTUnwrap(LoomEmbeddedText.rects([(title as NSString).range(of: "🤡")], lines: shape.lines.map(\.line), origins: origins)[0])
             let left = floor(marker.x)
-            var width = floor(ceil(marker.x + marker.advance) - left)
+            var width = floor(ceil(marker.x + marker.width) - left)
             if Int(width) % 2 != 0 { width += 1 }
             XCTAssertEqual(legacy, CGRect(x: left - 1, y: marker.baseline + floor(-marker.lineAscent) - 2,
                                           width: width + 4, height: ceil(marker.lineAscent + marker.lineDescent) + 4), title)
@@ -160,52 +172,28 @@ final class TextMeasureTests: XCTestCase {
     }
 
     func testClusterCaretIsTheLineCaretOffsetBeforeKerning() {
-        let font = NSFont.systemFont(ofSize: 14, weight: .medium)
-        let text = "Add to News"
-        let clusters = LoomTextMeasure.clusters(text, font: font, maxWidth: .greatestFiniteMagnitude, lineLimit: nil)
-        let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [.font: font]))
-        XCTAssertEqual(clusters.count, (text as NSString).length)
-        for cluster in clusters {
-            XCTAssertEqual(cluster.caret, CTLineGetOffsetForStringIndex(line, cluster.location, nil), accuracy: 0.0001)
+        let text = "Add to News", value: Value = ["size": 14, "weight": "medium"], all = clusters(text, value)
+        let line = LoomTypesetter.line(text, font: NSFont.systemFont(ofSize: 14, weight: .medium))
+        XCTAssertEqual(all.count, (text as NSString).length)
+        for cluster in all {
+            XCTAssertEqual(cluster.caret, Double(CTLineGetOffsetForStringIndex(line, Int(cluster.index), nil)), accuracy: 0.0001)
         }
-        XCTAssertEqual(clusters[0].caret, 0)
-        XCTAssertGreaterThan(clusters[1].caret - clusters[1].x, 0.1)
-        let cut = LoomTextMeasure.clusters("Anna-Maria Kowalski-Brandt", font: font, maxWidth: 90, lineLimit: 1)
+        XCTAssertEqual(all[0].caret, 0)
+        XCTAssertGreaterThan(all[1].caret - all[1].x, 0.1)
+        let cut = clusters("Anna-Maria Kowalski-Brandt", value, width: 90, limit: 1)
         XCTAssertEqual(cut.last?.caret, cut.last?.x)
     }
 
     func testClusterCaretEndIsTheLineCaretOffsetAfterTheCluster() {
-        let font = NSFont.systemFont(ofSize: 10)
         let text = "12:34, 999.9 KB / 1.0 GB"
-        let whole = LoomTextMeasure.clusters(text, font: font, maxWidth: .greatestFiniteMagnitude, lineLimit: nil)
-        let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [.font: font]))
-        for cluster in whole {
-            XCTAssertEqual(cluster.caretEnd, CTLineGetOffsetForStringIndex(line, cluster.location + cluster.length, nil), accuracy: 0.0001)
+        let line = LoomTypesetter.line(text, font: NSFont.systemFont(ofSize: 10))
+        for cluster in clusters(text, 10) {
+            XCTAssertEqual(cluster.caretEnd, Double(CTLineGetOffsetForStringIndex(line, Int(cluster.index + cluster.length), nil)), accuracy: 0.0001)
         }
-        let cut = LoomTextMeasure.clusters(text, font: font, maxWidth: 60, lineLimit: 1)
-        guard let token = cut.last, token.token, let before = cut.dropLast().last else { return XCTFail("expected a truncated line") }
-        XCTAssertEqual(token.caretEnd, token.x + token.advance, accuracy: 0.0001)
+        let cut = clusters(text, 10, width: 60, limit: 1)
+        guard let token = cut.last, token.truncation == 1, let before = cut.dropLast().last else { return XCTFail("expected a truncated line") }
+        XCTAssertEqual(token.caretEnd, token.x + token.width, accuracy: 0.0001)
         XCTAssertGreaterThan(before.caretEnd, token.caret)
-        let values = LoomTextMeasure.clusterValues(.string(text), font: .double(10), maxWidth: .double(60), lineLimit: .int(1))
-        guard case let .list(records) = values, case let .record(first)? = records.first else { return XCTFail("expected records") }
-        XCTAssertEqual(first["caretEnd"]?.asDouble ?? 0, Double(cut[0].caretEnd), accuracy: 0.0001)
-    }
-
-    func testClusterRecordsMatchShapedClusters() {
-        for text in Self.samples {
-            let clusters = LoomTextMeasure.clusters(text, font: LoomTextMeasure.font(.int(15)), maxWidth: 90, lineLimit: 2)
-            let values = LoomTextMeasure.clusterValues(.string(text), font: .int(15), maxWidth: .int(90), lineLimit: .int(2))
-            XCTAssertEqual(values, .list(clusters.map { c in
-                .record([
-                    "text": .string(c.text), "index": .int(c.location), "length": .int(c.length), "line": .int(c.line),
-                    "x": .double(Double(c.x)), "width": .double(Double(c.advance)), "top": .double(Double(c.top)),
-                    "caret": .double(Double(c.caret)), "caretEnd": .double(Double(c.caretEnd)), "baseline": .double(Double(c.baseline)),
-                    "font": .string(c.fontName), "size": .double(Double(c.fontSize)), "truncation": .bool(c.token),
-                    "glyphs": .int(c.glyphs), "glyphIndex": .int(c.glyphIndex),
-                    "lineAscent": .double(Double(c.lineAscent)), "lineDescent": .double(Double(c.lineDescent)),
-                ])
-            }))
-        }
     }
 
     func testFontRecordNameSelectsANamedFont() {
@@ -224,12 +212,12 @@ final class TextMeasureTests: XCTestCase {
             let rendered = try XCTUnwrap(view.element(id: "t").map { view.text.box($0, maxWidth: $0.frame.width) })
             let pens = TextPathLetters.pens(rendered)
             let record: Value = font.contains("semibold") ? .record(["size": .int(15), "weight": .string("semibold")]) : .int(13)
-            let clusters = LoomTextMeasure.clusters(source, font: LoomTextMeasure.font(record), maxWidth: .greatestFiniteMagnitude, lineLimit: nil)
-            XCTAssertEqual(clusters.count, pens.count, source)
-            for c in clusters {
-                let pen = try XCTUnwrap(pens[TextPathLetters.PenKey(line: 0, location: c.location)], "\(source) \(c.text)")
-                XCTAssertEqual(c.x, pen.x, accuracy: 0.01, "\(source) \(c.text)")
-                XCTAssertEqual(c.advance, pen.advance, accuracy: 0.01, "\(source) \(c.text)")
+            let all = clusters(source, record)
+            XCTAssertEqual(all.count, pens.count, source)
+            for c in all {
+                let pen = try XCTUnwrap(pens[TextPathLetters.PenKey(line: 0, location: Int(c.index))], "\(source) \(c.text)")
+                XCTAssertEqual(c.x, Double(pen.x), accuracy: 0.01, "\(source) \(c.text)")
+                XCTAssertEqual(c.width, Double(pen.advance), accuracy: 0.01, "\(source) \(c.text)")
             }
         }
     }

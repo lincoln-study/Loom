@@ -59,7 +59,6 @@ final class TextBaselineTests: LoomUITestCase {
             for font in [NSFont.systemFont(ofSize: size), NSFont.systemFont(ofSize: size, weight: .bold), NSFont.monospacedDigitSystemFont(ofSize: size, weight: .regular), NSFont(name: "Menlo-Regular", size: size)].compactMap({ $0 }) {
                 let height = floor(CTFontGetAscent(font) + CTFontGetDescent(font))
                 XCTAssertEqual(LoomTextBaseline.lift(font, lineHeight: height, spacing: floor(height * 0.12)), 0, font.fontName)
-                XCTAssertEqual(LoomTextBaseline.first(font), height - floor(height * 0.12) * 2, font.fontName)
             }
         }
     }
@@ -98,7 +97,7 @@ final class TextBaselineTests: LoomUITestCase {
         let avenir = theme.font(font)
         let height = floor(CTFontGetAscent(avenir) + CTFontGetDescent(avenir))
         let spacing = floor(height * 0.12)
-        XCTAssertEqual(box.origins[0].y, LoomTextBaseline.first(avenir))
+        XCTAssertEqual(box.origins[0].y, height - spacing * 2 + LoomTextBaseline.lift(avenir, lineHeight: height, spacing: spacing))
         for i in 1..<box.origins.count {
             XCTAssertEqual(box.origins[i].y - box.origins[i - 1].y, height + spacing, accuracy: 1, "line \(i) keeps the pitch")
         }

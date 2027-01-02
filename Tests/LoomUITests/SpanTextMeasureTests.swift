@@ -80,7 +80,7 @@ final class SpanTextMeasureTests: XCTestCase {
         var large = small
         large.nativeFonts["probe"] = try XCTUnwrap(NSFont(name: "Georgia", size: 28))
         let widths = [small, large].map { theme in
-            LoomTextMeasure.measure(.list([.string("files")]), font: .record(["style": "probe"]), maxWidth: nil, lineLimit: nil, fonts: ContextEnvironmentFonts(theme: theme))[0]
+            LoomTextMeasure.measure(.list([.string("files")]), font: .record(["style": "probe"]), maxWidth: nil, lineLimit: nil, fonts: LoomUIContext(theme: theme, localize: { $0 }).makeEnvironment())[0]
         }
         XCTAssertGreaterThan(widths[1], widths[0] * 1.5)
     }
@@ -181,7 +181,7 @@ final class SpanTextMeasureTests: XCTestCase {
             let size = try measured(view)
             XCTAssertEqual(size[0], Double(box.size.width), accuracy: 0.001)
             XCTAssertEqual(size[1], Double(box.size.height), accuracy: 0.001)
-            let shaped = LoomTextMeasure.measure(.list(spans), font: .record(["style": "probe"]), maxWidth: .double(width), lineLimit: nil, fonts: ContextEnvironmentFonts(theme: theme))
+            let shaped = LoomTextMeasure.measure(.list(spans), font: .record(["style": "probe"]), maxWidth: .double(width), lineLimit: nil, fonts: LoomUIContext(theme: theme, localize: { $0 }).makeEnvironment())
             XCTAssertEqual(shaped[2], size[2], "the attributed-string fallback resolves span styles through the same fonts")
         }
     }
@@ -199,14 +199,5 @@ final class SpanTextMeasureTests: XCTestCase {
         view.runtime.set("width", .double(390))
         view.updateNow()
         XCTAssertEqual(view.text.layouts, 2, "a new width that still fits reuses the same box for both")
-    }
-}
-
-private final class ContextEnvironmentFonts: LoomTextFontProvider {
-    let theme: LoomTheme
-    init(theme: LoomTheme) { self.theme = theme }
-    var loomTextStyles: [String] { Array(Set(theme.fontSizes.keys).union(theme.nativeFonts.keys)) }
-    func loomTextFont(style: String, weight: String?, size: CGFloat?) -> LoomFont? {
-        theme.font(FontSpec(style: style, size: size, weight: weight))
     }
 }

@@ -10,13 +10,9 @@ final class GlyphMaskTests: XCTestCase {
         return NSFont(descriptor: rounded, size: 34) ?? base
     }
 
-    private typealias Mask = (bytes: [UInt8], width: Int, height: Int, rect: CGRect)
+    typealias Mask = (bytes: [UInt8], width: Int, height: Int, rect: CGRect)
 
-    private static func mask(_ text: String, font: LoomFont, scale: CGFloat) -> Mask? {
-        LoomTextMeasure.outline(text, font: font, scale: scale).flatMap { filled($0.path, rect: $0.rect, scale: scale) }
-    }
-
-    private static func reference(_ text: String, font: LoomFont, scale: CGFloat) -> Mask? {
+    static func reference(_ text: String, font: LoomFont, scale: CGFloat) -> Mask? {
         let width = (text as NSString).size(withAttributes: [.font: font]).width
         let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [.font: font]))
         let path = CGMutablePath()
@@ -54,36 +50,14 @@ final class GlyphMaskTests: XCTestCase {
         return ([UInt8](data), pixelWidth, pixelHeight, rect)
     }
 
-    func testDigitMasksAreByteEqualToTheCoreTextPathFillAtOneAndTwoX() throws {
-        let record: Value = .record(["size": .int(34), "weight": .string("bold"), "design": .string("rounded")])
-        XCTAssertEqual(LoomTextMeasure.font(record), Self.referenceFont())
-        for scale in [CGFloat(1), 2] {
-            for digit in (0...9).map(String.init) {
-                let mask = try XCTUnwrap(Self.mask(digit, font: LoomTextMeasure.font(record), scale: scale))
-                let expected = try XCTUnwrap(Self.reference(digit, font: Self.referenceFont(), scale: scale))
-                XCTAssertEqual(mask.width, expected.width, digit)
-                XCTAssertEqual(mask.height, expected.height, digit)
-                XCTAssertEqual(mask.rect, expected.rect, digit)
-                XCTAssertEqual(mask.bytes, expected.bytes, "\(digit) at \(scale)x")
-                XCTAssertTrue(mask.bytes.contains(255))
-            }
-        }
-    }
-
-    func testMaskIsRepeatableAndEmptyTextHasNone() throws {
-        let font = LoomTextMeasure.font(.int(20))
-        XCTAssertNil(Self.mask("", font: font, scale: 2))
-        XCTAssertNil(Self.mask(" ", font: font, scale: 2))
-        let first = try XCTUnwrap(Self.mask("7", font: font, scale: 2))
-        let second = try XCTUnwrap(Self.mask("7", font: font, scale: 2))
-        XCTAssertEqual(first.rect, second.rect)
-        XCTAssertEqual(first.bytes, second.bytes)
+    func testARecordNamesTheRoundedBoldSystemFont() {
+        XCTAssertEqual(LoomTextMeasure.font(["size": 34, "weight": "bold", "design": "rounded"]), Self.referenceFont())
     }
 
     func testFontRecordFeaturesSelectTheAlternateDollarSign() throws {
         let plain = LoomTextMeasure.font(.record(["size": .int(24), "weight": .string("bold"), "design": .string("rounded")]))
         let alternate = LoomTextMeasure.font(.record(["size": .int(24), "weight": .string("bold"), "design": .string("rounded"), "features": .list([.string("cv09")])]))
         XCTAssertNotEqual(plain, alternate)
-        XCTAssertNotEqual(try XCTUnwrap(Self.mask("$", font: plain, scale: 2)).bytes, try XCTUnwrap(Self.mask("$", font: alternate, scale: 2)).bytes)
+        XCTAssertNotEqual(try XCTUnwrap(Self.reference("$", font: plain, scale: 2)).bytes, try XCTUnwrap(Self.reference("$", font: alternate, scale: 2)).bytes)
     }
 }

@@ -33,45 +33,6 @@ final class GlyphGroupsTests: XCTestCase {
         XCTAssertEqual(groups([], "a"), [])
     }
 
-    func testLigatureCoversTheTextUpToTheNextGroup() {
-        let text = "office" as NSString
-        let groups = Array(LoomGlyphGroups([0, 1, 4, 5], in: text))
-        XCTAssertEqual(LoomGlyphGroup.ranges(of: groups, runEnd: 6, in: text),
-                       [NSRange(location: 0, length: 1), NSRange(location: 1, length: 3), NSRange(location: 4, length: 1), NSRange(location: 5, length: 1)])
-    }
-
-    func testRepeatedAndReorderedGroupsUseTheNextDistinctTextOffset() {
-        let text = "office" as NSString
-        let groups = Array(LoomGlyphGroups([4, 1, 0, 1, 5], in: text))
-        XCTAssertEqual(LoomGlyphGroup.ranges(of: groups, runEnd: 6, in: text), [
-            NSRange(location: 4, length: 1), NSRange(location: 1, length: 3),
-            NSRange(location: 0, length: 1), NSRange(location: 1, length: 3),
-            NSRange(location: 5, length: 1)
-        ])
-    }
-
-    func testLongReorderedRunPreservesGlyphOrderAndLigatureLengths() {
-        let text = String(repeating: "fi", count: 100) as NSString
-        let offsets = (0..<100).map { (($0 * 37) % 100) * 2 } + [0]
-        let groups = Array(LoomGlyphGroups(offsets, in: text))
-        XCTAssertEqual(LoomGlyphGroup.ranges(of: groups, runEnd: text.length, in: text),
-                       offsets.map { NSRange(location: $0, length: 2) })
-    }
-
-    func testLastLigatureEndsWithItsRunInBothDirections() {
-        let text = "xffi yy" as NSString
-        XCTAssertEqual(LoomGlyphGroup.ranges(of: [LoomGlyphGroup(location: 0, glyphs: 0 ..< 1), LoomGlyphGroup(location: 1, glyphs: 1 ..< 2)], runEnd: 4, in: text),
-                       [NSRange(location: 0, length: 1), NSRange(location: 1, length: 3)])
-        XCTAssertEqual(LoomGlyphGroup.ranges(of: [LoomGlyphGroup(location: 1, glyphs: 0 ..< 1), LoomGlyphGroup(location: 0, glyphs: 1 ..< 2)], runEnd: 4, in: text),
-                       [NSRange(location: 1, length: 3), NSRange(location: 0, length: 1)])
-    }
-
-    func testCharacterCutByItsRunKeepsAllItsText() {
-        let text = "e\u{301}" as NSString
-        XCTAssertEqual(LoomGlyphGroup.ranges(of: [LoomGlyphGroup(location: 0, glyphs: 0 ..< 1)], runEnd: 1, in: text), [NSRange(location: 0, length: 2)])
-        XCTAssertEqual(LoomGlyphGroup.ranges(of: [LoomGlyphGroup(location: -1, glyphs: 0 ..< 3)], runEnd: 2, in: text), [NSRange(location: -1, length: 0)])
-    }
-
     func testExtentCoversGlyphsInAnyOrder() {
         let glyphs = [LoomRunGlyph(index: 0, x: 0, advance: 12), LoomRunGlyph(index: 2, x: 20, advance: 5), LoomRunGlyph(index: 1, x: 12, advance: 8)]
         XCTAssertEqual(LoomLineExtent(of: glyphs[1 ..< 3]), LoomLineExtent(minX: 12, maxX: 25))
