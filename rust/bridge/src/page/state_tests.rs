@@ -8548,7 +8548,18 @@ fn the_window_keeps_what_its_host_told_the_page_once() {
         (host.draws_below, host.row_keep, host.resources) = (40., Some(2.), 7);
         (host.overflows_viewport, host.app_pointer, host.raises_thumbs, host.hosts_glass, host.never_key, host.gives_outlines) = (true, true, true, true, true, true);
     }
-    let kept = told(surface());
+    let words = || crate::with_page(id, |page| page.host_words()).unwrap();
+    crate::with_page(id, |page| {
+        page.set_flat_tabs(true);
+        page.set_tab_motion(true);
+        page.set_lifts_over_media(true);
+        page.set_looks_ahead(false);
+        page.follow_frame_ticks(false, true);
+        page.set_scroller_insets([40., 20.]);
+        page.set_host_rows(super::projected_rows(Input::List(&[Input::List(&[Input::Int(0), Input::Int(0), Input::Int(1)])])).unwrap());
+        page.set_loop_pause(loom_runtime::page::LoopPause::All);
+    }).unwrap();
+    let (kept, said) = (told(surface()), words());
     assert!(crate::seat_page(id).is_some());
     let view = crate::View {
         size: [200., 100.], scale: 1., now: 0.2, is_dark: false, is_right_to_left: false, is_fixture: false, is_capturing: false,
@@ -8558,7 +8569,9 @@ fn the_window_keeps_what_its_host_told_the_page_once() {
     let overheard = [Input::Int(commands::control::OVERHEARD), Input::Bool(false)];
     assert!(view.with(|settings| crate::input_page(id, &[settings, Input::List(&[]), Input::List(&place), Input::List(&[Input::List(&overheard)])])).is_some());
     assert_eq!(told(surface()), kept, "after the window gave the page its input");
+    assert_eq!(words(), said, "after the window gave the page its input");
     assert!(view.with(|settings| crate::command_page(id, &[Input::Text("render"), settings, Input::List(&[])])).is_some());
     assert_eq!(told(surface()), kept, "after the window drew the page");
+    assert_eq!(words(), said, "after the window drew the page");
     assert!(crate::free(id));
 }

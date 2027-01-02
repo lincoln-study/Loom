@@ -1657,6 +1657,10 @@ impl PageLayout {
         true
     }
 
+    pub(crate) fn host_row_count(&self) -> usize {
+        self.host_rows.len()
+    }
+
     pub(crate) fn set_host_rows(&mut self, rows: Vec<HostRows>) -> bool {
         let changed = self.host_rows != rows;
         if changed {

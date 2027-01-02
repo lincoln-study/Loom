@@ -1519,6 +1519,12 @@ impl<'doc> Page<'doc> {
         self.looks_ahead = on;
     }
 
+    pub fn host_words(&self) -> ([bool; 5], [f64; 2], usize, LoopPause) {
+        let layout = &self.layout;
+        let flags = [layout.tabs.flat, layout.tabs.turns_motion, layout.lifts_over_media, self.looks_ahead, layout.layer_emitters];
+        (flags, layout.scrollers.insets, layout.host_row_count(), self.loop_pause.clone())
+    }
+
     pub fn set_flat_tabs(&mut self, flat: bool) {
         self.host_changed |= std::mem::replace(&mut self.layout.tabs.flat, flat) != flat;
     }
