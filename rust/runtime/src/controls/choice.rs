@@ -9,7 +9,7 @@ use crate::{
     identity::InstanceId,
     layout::{
         box_model::Size,
-        page::{MARKERS, PageLayout, STEPS},
+        page::{MARKERS, PageLayout, STEPS, fingerprint},
         style::flag,
         tree::Kind,
     },
@@ -40,7 +40,7 @@ enum Shape {
         limit: Option<f64>,
         glass: Option<Box<GlassTitles>>,
     },
-    Steps(Geometry),
+    Steps(Geometry, Vec<u64>),
 }
 
 pub(super) struct HeldTitles {
@@ -94,18 +94,25 @@ impl ChoiceInput {
             if markers.map_or(0, |m| m.len()) != widths.len() {
                 return Ok(None);
             }
+            let keys = match read(STEPS) {
+                Some(Value::List(range)) => values.list(range)?.iter()
+                    .map(|&step| fingerprint(values, step))
+                    .collect::<Result<Vec<_>>>()?,
+                _ => Vec::new(),
+            };
             let style = tree.style(element);
-            Shape::Steps(Geometry::new(
+            let geometry = Geometry::new(
                 Size {
                     width: node.frame.width,
                     height: node.frame.height,
                 },
-                step_slider::options(values, read(STEPS).unwrap_or(Value::Null))?.len(),
+                keys.len(),
                 style.padding,
                 style.has(flag::TITLED),
                 widths,
                 page.layout.scale,
-            ))
+            );
+            Shape::Steps(geometry, keys)
         };
         Ok(Some(Self {
             instance,
@@ -138,14 +145,14 @@ impl ChoiceInput {
     fn glass(&self) -> Option<&GlassTitles> {
         match &self.shape {
             Shape::Titles { glass, .. } => glass.as_deref(),
-            Shape::Steps(_) => None,
+            Shape::Steps(..) => None,
         }
     }
 
     pub(super) fn on_titles(&self, point: Point) -> Point {
         match self.shape {
             Shape::Titles { area, .. } => Point { x: point.x - area.x, y: point.y - area.y },
-            Shape::Steps(_) => point,
+            Shape::Steps(..) => point,
         }
     }
 
@@ -320,7 +327,7 @@ impl ChoiceInput {
     }
 
     pub fn over_step(&self, point: Point) -> bool {
-        let Shape::Steps(geometry) = &self.shape else {
+        let Shape::Steps(geometry, _) = &self.shape else {
             return false;
         };
         geometry.step_rects().any(|r| {
@@ -332,6 +339,7 @@ impl ChoiceInput {
 struct Thumb {
     id: InstanceId,
     state: StepSlider,
+    target: Option<(usize, u64)>,
     waiting: Option<(usize, f64)>,
     lens: ThumbLens,
 }
@@ -403,15 +411,16 @@ impl Steps {
             let Some(choice) = find(thumb.id, thumb.state.tracking()) else {
                 return false;
             };
-            let count = choice.steps();
-            if thumb.state.tracking() && StepSlider::index(thumb.state.target(), thumb.state.count) >= count {
+            let Shape::Steps(geometry, keys) = &choice.shape else {
+                return false;
+            };
+            if let Some((index, key)) = thumb.target
+                && keys.get(index) != Some(&key)
+            {
                 return false;
             }
-            thumb.waiting.take_if(|(index, _)| *index >= count);
-            thumb.state.show(choice.current, count, false, time);
-            if let Shape::Steps(geometry) = &choice.shape
-                && thumb.lens.is_installed()
-            {
+            thumb.state.show(choice.current, geometry.count, false, time);
+            if thumb.lens.is_installed() {
                 thumb.move_lens(geometry, None, effects, time);
                 thumb.lens.look(time);
             }
@@ -420,7 +429,7 @@ impl Steps {
     }
 
     pub fn press(&mut self, id: InstanceId, choice: &ChoiceInput, point: Point, effects: Effects, time: f64) -> bool {
-        let Shape::Steps(geometry) = &choice.shape else {
+        let Shape::Steps(geometry, keys) = &choice.shape else {
             return false;
         };
         if !geometry.contains(point) {
@@ -432,6 +441,7 @@ impl Steps {
             self.0.push(Thumb {
                 id,
                 state,
+                target: None,
                 waiting: None,
                 lens: ThumbLens::default(),
             });
@@ -440,16 +450,20 @@ impl Steps {
         let thumb = &mut self.0[index];
         thumb.waiting = None;
         if let Some(from) = thumb.state.press(point, geometry, effects.glass, effects.calm, time) {
+            let index = thumb.state.current;
+            thumb.target = keys.get(index).map(|&key| (index, key));
             thumb.move_lens(geometry, Some(from), effects, time);
         }
         true
     }
 
     pub fn drag(&mut self, id: InstanceId, choice: &ChoiceInput, point: Point, effects: Effects, time: f64) {
-        if let Shape::Steps(geometry) = &choice.shape
+        if let Shape::Steps(geometry, keys) = &choice.shape
             && let Some(thumb) = self.0.iter_mut().find(|t| t.id == id)
+            && thumb.state.drag(point.x, geometry)
         {
-            thumb.state.drag(point.x, geometry);
+            let index = thumb.state.current;
+            thumb.target = keys.get(index).map(|&key| (index, key));
             thumb.move_lens(geometry, None, effects, time);
         }
     }
@@ -461,7 +475,7 @@ impl Steps {
             }
             let release = thumb.state.release(effects.calm, time);
             if let Some(release) = release
-                && let Some(ChoiceInput { shape: Shape::Steps(geometry), .. }) = choice
+                && let Some(ChoiceInput { shape: Shape::Steps(geometry, _), .. }) = choice
             {
                 thumb.move_lens(geometry, Some(release.from), effects, time);
             }
@@ -493,15 +507,6 @@ impl Steps {
                 thumb.state.report(index);
                 send(thumb.id, index);
             }
-        }
-    }
-}
-
-impl ChoiceInput {
-    pub(super) fn steps(&self) -> usize {
-        match &self.shape {
-            Shape::Steps(geometry) => geometry.count,
-            Shape::Titles { widths, .. } => widths.len(),
         }
     }
 }

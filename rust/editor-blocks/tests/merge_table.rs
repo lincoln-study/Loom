@@ -242,3 +242,39 @@ fn pasting_a_row_after_a_cell_following_a_column_span_places_caret_in_same_visua
     assert_eq!(row_texts(table), vec![vec!["a", "b"], vec!["x", "y", "z"]]);
     assert_eq!(editor.selection().0, caret_in(&editor.document().blocks, 1, 2));
 }
+
+#[test]
+fn pasting_a_row_with_a_column_span_places_caret_by_visual_column() {
+    for (start_cell, expected_cell) in [(0, 0), (1, 0), (2, 1), (3, 2)] {
+        let target = table_block(
+            "t",
+            vec![100., 110., 120., 130.],
+            vec![row(
+                "r0",
+                vec![
+                    cell("a", "a", 1, 1),
+                    cell("b", "b", 1, 1),
+                    cell("c", "c", 1, 1),
+                    cell("d", "d", 1, 1),
+                ],
+            )],
+        );
+        let pasted = table_block(
+            "p",
+            vec![100., 110., 120., 130.],
+            vec![row(
+                "pr0",
+                vec![cell("x", "x", 2, 1), cell("y", "y", 1, 1), cell("z", "z", 1, 1)],
+            )],
+        );
+        let mut editor = make_editor(vec![target], 0, start_cell);
+        editor.execute(Command::Paste { blocks: vec![pasted], present_media: Vec::new() });
+        let table = table_of(&editor);
+        assert_eq!(row_texts(table), vec![vec!["a", "b", "c", "d"], vec!["x", "y", "z"]]);
+        assert_eq!(
+            editor.selection().0,
+            caret_in(&editor.document().blocks, 1, expected_cell),
+            "start_cell={start_cell}"
+        );
+    }
+}

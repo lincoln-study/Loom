@@ -31,7 +31,7 @@ extern "C" fn app(_: u64, kind: u32, request: u64, length: usize) {
     }
 }
 
-fn record(fields: &[(&str, Vec<u8>)]) -> Vec<u8> {
+pub(super) fn record(fields: &[(&str, Vec<u8>)]) -> Vec<u8> {
     let count = (fields.len() as u32).to_le_bytes();
     let fields = fields
         .iter()

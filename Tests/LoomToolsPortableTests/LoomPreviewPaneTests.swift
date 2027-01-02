@@ -58,8 +58,6 @@ final class LoomPreviewPaneTests: XCTestCase {
         XCTAssertEqual(pane.treeRows.map(\.kind), ["vstack", "text"])
         XCTAssertEqual(pane.treeRows.map(\.identifier), ["", "title"])
         XCTAssertEqual(pane.treeRows.first?.frame, CGRect(x: 0, y: 0, width: 480, height: 400))
-        pane.maxTreeRows = 1
-        XCTAssertEqual(pane.treeRows.count, 1)
     }
 
     func testTheTreeTellsThePlaceOfEveryElementForEachTrust() throws {
@@ -119,8 +117,8 @@ final class LoomPreviewPaneTests: XCTestCase {
         XCTAssertEqual(pane.events.map(\.name), ["poked", "poked", "poked"])
         XCTAssertEqual(pane.events.map(\.arguments), ["1", "2", "3"])
         wait("told about the events") { true }
-        pane.maxEvents = 2
-        XCTAssertEqual(pane.events.map(\.arguments), ["2", "3"])
+        for _ in 0..<200 { _ = pane.preview?.runtime.handle("poke") }
+        XCTAssertEqual([pane.events.first?.arguments, pane.events.last?.arguments], ["4", "203"])
         pane.clearEvents()
         XCTAssertTrue(pane.events.isEmpty)
     }
@@ -147,17 +145,10 @@ final class LoomPreviewPaneTests: XCTestCase {
         XCTAssertFalse(pane.treeRows.contains { $0.identifier == "one" })
     }
 
-    func testValidationBeforeAndAfterTheDocumentIsShown() {
+    func testAProblemFoundByTheHostIsNamedUnderTheShownDocument() {
         open { $0.validate = { _ in "not allowed" } }
         XCTAssertEqual(pane.error, "not allowed")
         XCTAssertNotNil(pane.preview)
-        pane.release()
-        open {
-            $0.validate = { _ in "not allowed" }
-            $0.validatesBeforePreview = true
-        }
-        XCTAssertEqual(pane.error, "not allowed")
-        XCTAssertNil(pane.preview)
     }
 
     func testADocumentWaitsForConsentAndRunsAfterTheReview() throws {
@@ -178,11 +169,6 @@ final class LoomPreviewPaneTests: XCTestCase {
         XCTAssertNotNil(pane.preview)
         XCTAssertNil(pane.blocked)
         XCTAssertNil(pane.consentGate)
-    }
-
-    func testACompilerOfTheHostIsUsedInsteadOfTheInstalledOne() {
-        open { $0.isolatedCompiler = { _ in try LoomCompiler.compile("Text(\"Host\").id(\"host\")") } }
-        XCTAssertTrue(pane.treeRows.contains { $0.identifier == "host" })
     }
 
     func testTheDocumentFollowsTheSizeOfThePane() {

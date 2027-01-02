@@ -82,7 +82,7 @@ extension Screen {
     var typing: TypedField? { TypedField(self) }
 
     func fieldFont(_ e: Element) -> (ascent: CGFloat, descent: CGFloat, line: LoomFieldLine) {
-        let metrics = type.shaper.metrics(type.palette.face(e.effectiveFont)), ascent = CGFloat(metrics.ascent), descent = CGFloat(metrics.descent)
+        let metrics = HostTextShaper().metrics(type.palette.face(e.effectiveFont)), ascent = CGFloat(metrics.ascent), descent = CGFloat(metrics.descent)
         return (ascent, descent, LoomFieldLine(ascent: ascent, descent: descent))
     }
 }

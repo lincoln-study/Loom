@@ -225,11 +225,11 @@ final class SegmentsIconTests: XCTestCase {
         state icons = []
         VStack(alignment: .leading) { Segments(titles: [["id": "a", "title": "Posts"], ["id": "g", "title": "Gifts", "icons": icons]], selected: 0).id("s") }
         """, images: images)
-        var now = Date().timeIntervalSince1970
         v.reducedMotion = false
         v.updateNow()
         v.runtime.set("icons", .list([.string("icon:1")]))
         update(v)
+        var now = Date().timeIntervalSince1970
         now += 0.1
         if v.display.advance(to: now) { v.needsLayout = true }
         let arriving = try XCTUnwrap(parts(v, count: 2).icons.first)

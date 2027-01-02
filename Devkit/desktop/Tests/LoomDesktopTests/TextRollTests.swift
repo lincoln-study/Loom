@@ -20,7 +20,6 @@ final class TextRollTests: DesktopTextTestCase {
         screen.frame(size, scale: 1, time: 0)
         let block = try XCTUnwrap(screen.privateBlocks.first)
         XCTAssertTrue(loom_text_private_roll_matches(screen.type.privatePage, block, "4,28,22,21"))
-        XCTAssertFalse(screen.type.blocks.keys.contains { $0.spans.contains { $0.text == "4821" || $0.text == "0" } })
     }
 
     func testTheRollStartsWithTimeMedia() throws {

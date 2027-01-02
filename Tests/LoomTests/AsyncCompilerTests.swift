@@ -27,7 +27,7 @@ final class AsyncCompilerTests: XCTestCase {
         }
         Text("test")
         """)
-        let uses = try XCTUnwrap(doc.functionUses)
+        let uses = try XCTUnwrap(doc.nodeFacts.uses).map { (doc.functions[$0.0], LoomFunction.Kind(rawValue: $0.1)) }
         XCTAssertEqual(Set(uses.filter { $0.0 == "api.confirm" }.compactMap { $0.1 }), [.async, .action])
         let libs = testLibraries()
         XCTAssertNil(libs.violation(doc, trust: .user))

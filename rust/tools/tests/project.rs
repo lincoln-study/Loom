@@ -175,3 +175,46 @@ fn a_large_catalog_does_not_stop_the_project_server() {
     let text = content.string("text").unwrap();
     assert!(text.contains("Ready"), "{text}");
 }
+
+#[test]
+fn tool_call_errors_return_unquoted_text() {
+    let project =
+        std::env::temp_dir().join(format!("loom-tools-project-errors-{}", std::process::id()));
+    fs::create_dir_all(&project).unwrap();
+    fs::write(project.join("main.loom"), r#"Text("Ready")"#).unwrap();
+    let server = Project::open(&project, None).unwrap();
+    let input = concat!(
+        r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"unknown_tool","arguments":{}}}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"loom_drive","arguments":{"screen":"main.loom","strip":true}}}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"loom_drive","arguments":{"screen":"main.loom","case":"--all"}}}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"loom_drive","arguments":{"screen":"main.loom","bad\"key":1}}}"#,
+        "\n",
+    );
+    let mut output = vec![];
+    server.serve(input.as_bytes(), &mut output).unwrap();
+    fs::remove_dir_all(project).unwrap();
+    let expected = [
+        "unknown tool or missing arguments",
+        "motion sampling requires a rendering host",
+        "invalid value for case",
+        "unknown option or invalid type for bad\"key",
+    ];
+    let lines: Vec<_> = String::from_utf8(output)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(lines.len(), expected.len());
+    for (line, want) in lines.iter().zip(expected) {
+        let reply = json::parse(line).unwrap();
+        let result = reply.field("result");
+        assert!(result.field("isError").is_truthy(), "{line}");
+        let got = result.field("content").as_list().unwrap()[0]
+            .string("text")
+            .unwrap();
+        assert_eq!(got, want, "{line}");
+    }
+}

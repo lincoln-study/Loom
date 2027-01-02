@@ -925,6 +925,36 @@ fn menu_left(page: &Page) -> (bool, bool) {
 }
 
 #[test]
+fn an_edit_menu_cannot_delete_the_text_of_the_next_field() {
+    let source = r#"
+        state a = "first"
+        state b = "second"
+        VStack(spacing: 0) {
+            TextField("A", text: $a).id("a").frame(width: 200, height: 40).onChange { emit("a", newValue) }
+            TextField("B", text: $b).id("b").frame(width: 200, height: 40).onChange { emit("b", newValue) }
+        }
+    "#;
+    for next in ["a", "b"] {
+        let (heard, _) = film(source, [300., 300.], |index, page| {
+            match index {
+                0 => page.focus_field("a", true),
+                1 => page.open_menu_at_caret(),
+                2 => {
+                    assert!(page.shows_menu());
+                    if next == "b" { page.focus_field(next, true); }
+                }
+                3 if page.shows_menu() => pick(page, "Delete"),
+                3 => (),
+                4 => assert!(!page.shows_menu()),
+                _ => return false,
+            }
+            true
+        });
+        if next == "a" { assert_eq!(heard, [r#"a Text("")"#]); } else { assert!(heard.is_empty(), "{heard:?}"); }
+    }
+}
+
+#[test]
 fn a_command_of_the_edit_menu_runs_once_and_the_menu_keeps_no_input_after_it() {
     let source = r#"
         state text = ""

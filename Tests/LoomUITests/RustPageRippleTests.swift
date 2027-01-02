@@ -1,6 +1,7 @@
 #if DEBUG && os(macOS)
 import AppKit
 import LoomCore
+import LoomCoreAnimationCA
 @testable import LoomUI
 import XCTest
 
@@ -216,7 +217,7 @@ final class RippleTests: VisibleWindowTestCase {
         XCTAssertEqual(disk.frame.width / 2, hypot(dx, dy), accuracy: 0.5)
         let shown = try layers(view)
         let index = try XCTUnwrap(shown.firstIndex(of: ripple))
-        XCTAssertTrue(shown.prefix(index).allSatisfy { LoomLayerOrder.isUnderlay($0) })
+        XCTAssertTrue(shown.prefix(index).allSatisfy { $0 is LoomGradientLayer || $0 is LoomWallpaperLayer || $0 is LoomPathLayer || $0 is LoomGlassLayer || $0 is LoomGlassHostLayer || $0 is LoomBakedGlassLayer || ($0.superlayer as? LoomLayer)?.surface?.material?.root === $0 || ($0.superlayer as? LoomLayer)?.surface?.hostedGlass?.layer === $0 })
 
         send(.leftMouseUp, to: view, point, at: 0)
         let fade = try XCTUnwrap(ripples(view).first?.sublayers?.first)

@@ -566,8 +566,6 @@ public struct Document: Hashable {
         Set(nodeFacts.flags.enumerated().lazy.filter { $0.element & UInt32(fact) != 0 }.map { Int32($0.offset) })
     }
 
-    package var hasAppearanceHandlers: Bool { uses(.onAppear, .onDisappear) }
-
     package var hasRowPins: Bool { uses(.rowPin) }
 
     package var hasScrollPaths: Bool { uses(.scrollPath) }
@@ -591,11 +589,4 @@ public struct Document: Hashable {
     }
 
     public var secretSlots: Set<Int> { nodeFacts.secrets }
-}
-
-extension Document {
-    var functionUses: [(String, LoomFunction.Kind?)]? {
-        nodeFacts.uses?.map { (functions[$0.0], LoomFunction.Kind(rawValue: $0.1)) }
-    }
-
 }

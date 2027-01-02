@@ -88,7 +88,6 @@ final class PressGestureTests: LoomUITestCase {
         view.mouseDown(with: down)
         XCTAssertEqual(value(view, "downs"), 0)
         let plain = try rendered("Rect().frame(width: 10, height: 10).onTap { }", width: 40, height: 40, encoded: true)
-        XCTAssertFalse(plain.runtime.pressHandlers)
         let point = CGPoint(x: 5, y: 5)
         plain.pointer(0, at: point, window: point, flags: 0, [.int(1)])
         XCTAssertNil(plain.held)

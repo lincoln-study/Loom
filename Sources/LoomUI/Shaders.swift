@@ -274,21 +274,15 @@ public final class LoomShaders {
         if made.finish() { batchCount += 1 }
     }
 
-    static func refresh() {
+    static func refresh(after host: LoomPageLayers? = nil, changed: Bool = false) {
         guard let s = instance else { return }
         autoreleasepool {
             batched {
-                for state in s.states.all {
-                    state.inputs?.refresh()
-                    state.refresh()
+                for state in s.states.all where host == nil || state.shaderHost == nil || state.shaderHost === host {
+                    if host == nil || state.inputs?.capturesElements == true { state.inputs?.refresh() }
+                    if host == nil || changed && !state.fill { state.refresh() }
                 }
             }
-        }
-    }
-
-    static func refreshElementInputs(after host: LoomPageLayers) {
-        for state in instance?.states.all ?? [] where state.shaderHost === host && state.inputs?.capturesElements == true {
-            state.inputs?.refresh()
         }
     }
 
@@ -337,7 +331,7 @@ public final class LoomShaders {
         refreshScheduled = true
         DispatchQueue.main.async {
             refreshScheduled = false
-            LoomLayerTransaction.still(refresh)
+            LoomLayerTransaction.still { refresh() }
         }
     }
 }

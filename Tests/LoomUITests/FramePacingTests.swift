@@ -31,39 +31,6 @@ final class FramePacingTests: LoomUITestCase {
         return view
     }
 
-    func testHalvedFastClockAsksForASteadySixty() throws {
-        guard #available(macOS 14.0, *) else { return }
-        let view = try makeView()
-        let stop = view.frameClock.add(maxFps: 0, fast: true) { _ in }
-        defer { stop() }
-        let clock = try XCTUnwrap(view.frameClock)
-        LoomFramePacing.mode = .fixed(60)
-        let high = Float(view.window?.screen?.maximumFramesPerSecond ?? 60) >= LoomFramePacing.pacedScreenRate
-        XCTAssertEqual(clock.ratePreference, high ? LoomFrameRatePreference.steady(60) : nil)
-        LoomFramePacing.mode = .native
-        let full = LoomFrameRatePreference.fast(screenRate: Float(view.window?.screen?.maximumFramesPerSecond ?? 60), lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled)
-        XCTAssertEqual(clock.ratePreference, full)
-        LoomFramePacing.mode = .auto
-        LoomFramePacing.systemCapped = true
-        XCTAssertEqual(clock.ratePreference, high ? LoomFrameRatePreference.steady(60) : nil)
-        LoomFramePacing.systemCapped = false
-        if !ProcessInfo.processInfo.isLowPowerModeEnabled { XCTAssertEqual(clock.ratePreference, full) }
-    }
-
-    func testHalvedClockCapsUnboundedSubscribersButNotSlowOnes() throws {
-        guard #available(macOS 14.0, *) else { return }
-        let view = try makeView()
-        let clock = try XCTUnwrap(view.frameClock)
-        let high = Float(view.window?.screen?.maximumFramesPerSecond ?? 60) >= LoomFramePacing.pacedScreenRate
-        LoomFramePacing.mode = .fixed(60)
-        let stopUnbounded = clock.add(maxFps: 0) { _ in }
-        XCTAssertEqual(clock.ratePreference, high ? LoomFrameRatePreference(minimum: 10, maximum: 60, preferred: 60) : nil)
-        stopUnbounded()
-        let stopSlow = clock.add(maxFps: 30) { _ in }
-        XCTAssertEqual(clock.ratePreference, LoomFrameRatePreference(minimum: 10, maximum: 30, preferred: 30))
-        stopSlow()
-    }
-
     func testModeAndSystemChangesBumpTheGenerationARunningClockChecks() throws {
         guard #available(macOS 14.0, *) else { return }
         let view = try makeView()

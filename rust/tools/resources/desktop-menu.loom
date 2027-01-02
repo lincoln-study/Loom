@@ -46,7 +46,7 @@ component Entry(row, i) {
         Rect().fill(.separator).frame(height: 1).fillWidth().margin(h: 14, v: 4).accessibility(role: "none")
     } else if row.strip != nil {
         HStack(spacing: 2) {
-            for tile, n in row.strip key n {
+            for tile, n in row.strip key [n, tile.id] {
                 ZStack { Drawing(name: tile.name, art: tile.art, size: tile.size) }.frame(width: tile.size + 8, height: tile.size + 8).cornerRadius(7).hoverColor("text@0.1")
                     .onTap { emit("tile", tile.id) }.disabled(tile.id == nil).accessibility(tile.label, role: tile.id == nil ? "none" : "button")
             }
@@ -73,7 +73,7 @@ component Entry(row, i) {
             .accessibility(row.name, role: "menuItem", value: row.detail, help: row.key, selected: row.checked || row.preset != nil ? on(row) : nil).id("menu.\(i)")
     }
 }
-component Rows() { VStack(spacing: 0) { for row, i in items key i { Entry(row: row, i: i) } }.padding(v: 5).frame(minWidth: least).fillWidth() }
+component Rows() { VStack(spacing: 0) { for row, i in items key [i, row.id, row.name] { Entry(row: row, i: i) } }.padding(v: 5).frame(minWidth: least).fillWidth() }
 
 component Panel() {
     if scrolls { ScrollView { Rows() }.loadMore(id: "menu", threshold: 200, token: count(items)).id("menu.list").fillWidth().fillHeight() } else { Rows() }

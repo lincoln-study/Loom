@@ -501,6 +501,10 @@ impl Editor {
         if self.has_selection() || self.document.inside_table(self.head) {
             return false;
         }
+        let Some((region, _)) = self.document.text(self.head) else { return false };
+        if region.field != Field::Text {
+            return false;
+        }
         let Some(spot) = self.document.resolve(self.head) else { return false };
         let block = self.document.at(&spot).clone();
         let (runs, code) = match &block.kind {

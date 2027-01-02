@@ -295,6 +295,28 @@ Text("Unaffected")"#,
     )
     .unwrap();
     assert_eq!(selected(), ["modules/bridge.loom", "pages/transitive.loom"]);
+    fs::remove_file(project.join("modules/base.loom")).unwrap();
+    assert_eq!(
+        selected(),
+        [
+            "modules/bridge.loom",
+            "pages/indented.loom",
+            "pages/plain.loom",
+            "pages/tabbed.loom",
+            "pages/transitive.loom",
+        ]
+    );
+    fs::remove_file(project.join("modules/bridge.loom")).unwrap();
+    fs::remove_dir(project.join("modules")).unwrap();
+    assert_eq!(
+        selected(),
+        [
+            "pages/indented.loom",
+            "pages/plain.loom",
+            "pages/tabbed.loom",
+            "pages/transitive.loom",
+        ]
+    );
 }
 
 #[test]

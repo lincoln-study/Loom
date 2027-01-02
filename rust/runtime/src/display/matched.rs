@@ -313,7 +313,12 @@ impl Matches {
                 );
             }
         }
-        self.shown.insert(e, shown);
+        let stored = if self.native(e).is_some() {
+            Frame { x: frame.x + slack[0], y: frame.y + slack[1], ..frame }
+        } else {
+            shown
+        };
+        self.shown.insert(e, stored);
         arrives
     }
 }
@@ -497,5 +502,44 @@ mod tests {
         matched.begin(Stage::at(2.), size, Grid::default());
         matched.sample(2, [0.; 2], [0.; 2], [0.; 2], empty, curve);
         assert!(matched.arriving_frame(2).is_none());
+    }
+
+    #[test]
+    fn hosted_forget_without_note_does_not_double_displacement() {
+        let size = Size { width: 400., height: 200. };
+        let start = Frame { x: 20., y: 10., width: 36., height: 36. };
+        let target = Frame { x: 120., ..start };
+        let curve = Some(Curve::named("linear", 1., 0.));
+        let bounds = |m: &Matches, e, f| m.transform(e).unwrap().bounds(f);
+        let mut matched = Matches { hosted: true, ..Matches::default() };
+
+        matched.begin(Stage::at(0.), size, Grid::default());
+        matched.name(1, "pill");
+        matched.sample(1, [0.; 2], [0.5, 0.25], [0.; 2], start, curve);
+        matched.end();
+        matched.forget(1);
+
+        matched.name(2, "pill");
+        matched.begin(Stage::at(1.), size, Grid::default());
+        matched.sample(2, [0.; 2], [0.5, 0.25], [0.; 2], target, curve);
+        assert_eq!(bounds(&matched, 2, target), Frame { x: 19.5, y: 9.75, ..start });
+        matched.end();
+        matched.forget(2);
+
+        matched.name(3, "pill");
+        matched.begin(Stage::at(1.), size, Grid::default());
+        matched.sample(3, [0.; 2], [0.5, 0.25], [0.; 2], target, curve);
+        assert_eq!(bounds(&matched, 3, target), Frame { x: 19.5, y: 9.75, ..start });
+        matched.end();
+
+        matched.begin(Stage::at(1.5), size, Grid::default());
+        matched.sample(3, [0.; 2], [0.5, 0.25], [0.; 2], target, curve);
+        matched.end();
+        matched.forget(3);
+
+        matched.name(4, "pill");
+        matched.begin(Stage::at(1.5), size, Grid::default());
+        matched.sample(4, [0.; 2], [0.5, 0.25], [0.; 2], target, curve);
+        assert_eq!(bounds(&matched, 4, target), Frame { x: 69.75, y: 9.875, ..start });
     }
 }

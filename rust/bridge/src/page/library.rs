@@ -276,10 +276,31 @@ pub struct PagePoint {
     pub link: Option<PointedLink>,
 }
 
+pub struct PageFace {
+    pub family: String,
+    pub size: f64,
+    pub weight: f64,
+    pub flags: u32,
+}
+
+pub struct PageStyles {
+    pub text: String,
+    pub faces: Vec<(Range<usize>, PageFace)>,
+    pub links: Vec<(Range<usize>, String)>,
+}
+
+pub struct PageRuler {
+    pub face: PageFace,
+    pub width: f64,
+    pub lines: usize,
+}
+
 pub struct PageSpots {
     pub letters: fn(&super::Hosted, TextSpot, &Session<'_>) -> Option<PageLetters>,
     pub shown: fn(&super::Hosted, TextSpot, &Session<'_>) -> Option<ShownText>,
     pub point: fn(&super::Hosted, TextSpot, &Session<'_>) -> Option<PagePoint>,
+    pub styles: fn(&super::Hosted, TextSpot, &Session<'_>) -> Option<PageStyles>,
+    pub ruler: fn(&super::Hosted, TextSpot, &Session<'_>, Option<f64>) -> Option<PageRuler>,
     pub press: fn(&super::Hosted, TextSpot, &Session<'_>) -> Option<TextPress>,
     pub links: fn(&super::Hosted, TextSpot, &Session<'_>, &[TextLink]) -> Option<Vec<Option<Frame>>>,
     pub field: fn(TextItem<'_>, f64, &Session<'_>, &[EvaluatedProperty]) -> Option<TextAnswer>,

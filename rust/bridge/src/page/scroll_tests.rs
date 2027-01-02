@@ -2681,3 +2681,48 @@ fn host_insets_shift_content_and_follow_a_replaced_root_scroll() {
         }
     }
 }
+
+#[test]
+fn a_pointer_held_over_a_bar_that_covers_the_list_scrolls_it_by_its_distance_up_to_the_limit() {
+    use super::queries::query;
+    use Input::{Double, Text};
+    let mut stage = Stage::open(r#"
+        VStack(spacing: 0) {
+            ScrollView { Rect().frame(width: 100, height: 40) }.frame(width: 100, height: 60).id("short")
+            ScrollView { Rect().frame(width: 100, height: 4000) }.frame(width: 100, height: 120).id("plain")
+            ScrollView { Rect().frame(width: 100, height: 4000) }.frame(width: 100, height: 120)
+                .scrollerInsets(top: 20, bottom: 50).scrollIndicators(false).id("covered")
+            ScrollView { Rect().frame(width: 100, height: 4000) }.frame(width: 100, height: 120)
+                .contentInsets(top: 30, bottom: 70).scrollerInsets(top: 10, bottom: 40).id("both")
+        }
+    "#);
+    stage.size = [100., 420.];
+    let show = |stage: &mut Stage| {
+        stage.draw(0., &[]);
+        assert!(crate::page_presented(stage.id, stage.page(|live| live.page.snapshot().unwrap().revision)));
+    };
+    show(&mut stage);
+    let free = f64::INFINITY;
+    for (name, from, y, limit, to) in [
+        ("short", 0., 640., free, None),
+        ("plain", 2000., 175., free, None),
+        ("plain", 2000., 50., free, Some(1990.)),
+        ("plain", 2000., 205., free, Some(2025.)),
+        ("plain", 2000., 680., 24., Some(2024.)),
+        ("plain", 2000., -440., 24., Some(1976.)),
+        ("covered", 2000., 245., free, None),
+        ("covered", 2000., 190., free, Some(1990.)),
+        ("covered", 2000., 275., free, Some(2025.)),
+        ("covered", 3870., 680., 24., Some(3880.)),
+        ("both", 2000., 340., free, None),
+        ("both", 2000., 310., free, Some(1980.)),
+        ("both", 2000., 375., free, Some(2025.)),
+    ] {
+        stage.scroll(name, from);
+        show(&mut stage);
+        let request = [Text("scrollFlight"), Text(name), Double(y), Double(limit)];
+        assert_eq!(query(stage.id, &request).is_some(), to.is_some(), "{name} {y} {limit}");
+        show(&mut stage);
+        assert_eq!(stage.offset(name), to.unwrap_or(from), "{name} {y} {limit}");
+    }
+}

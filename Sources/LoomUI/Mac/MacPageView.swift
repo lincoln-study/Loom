@@ -1144,7 +1144,7 @@ package final class LoomMacPageView: LoomPageHostView, LoomRuntimeDelegate, Loom
                 if rigidListRows || fadesOffscreenListMoves || listMoveBackdrop != nil { configureRowMoves() }
             }
             loadPassedPictures()
-            finishPresentedShaders()
+            finishPresentedShaders(changed: changed || appearance)
             session.retirePageRows()
             guard session.handle === handle else { return }
             reportScroll()
@@ -1259,7 +1259,7 @@ package final class LoomMacPageView: LoomPageHostView, LoomRuntimeDelegate, Loom
         if renderer.gradientSpaces.remove(name) { renderer.sampleGradients(only: name) }
     }
 
-    private func finishPresentedShaders() {
+    private func finishPresentedShaders(changed: Bool = false) {
         renderer.sampleGradients()
         for id in concealed.keys { conceal(true, id: id) }
         finishShaders()
@@ -1267,7 +1267,7 @@ package final class LoomMacPageView: LoomPageHostView, LoomRuntimeDelegate, Loom
             layer.endShading()
             shaders[id] = nil
         }
-        LoomShaders.refreshElementInputs(after: renderer)
+        LoomShaders.refresh(after: renderer, changed: changed)
     }
 
     private func releaseShaders() {
@@ -2020,8 +2020,7 @@ extension LoomMacPageView: LoomPageView, LoomHorizontalScrollConsumer, NSTextCon
         return window?.firstResponder === self ? typedField.flatMap { $0.id.isEmpty ? nil : $0.id } : nil
     }
     package var hasEnteredText: Bool {
-        if slots.mounts.values.contains(where: { $0.element.kind == .textField && !$0.element.style.text.isEmpty }) { return true }
-        return (typingState?.flags ?? 0) & 16 != 0
+        (typingState?.flags ?? 0) & 16 != 0 || !elements(where: { $0.kind == .textField && !$0.style.text.isEmpty }, limit: 1).isEmpty
     }
     private var typedField: (id: String, isSecret: Bool)? {
         guard isLive, var reply = session.handle?.observe([.string("editing"), .null, .string("paste")]),

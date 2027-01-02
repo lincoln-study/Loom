@@ -146,15 +146,6 @@ class DesktopTextTestCase: ScreenTestCase {
     }
 }
 
-class TypesetterTestCase: XCTestCase {
-    var type: Typesetter!
-
-    override func setUpWithError() throws {
-        prepareDesktopText()
-        type = try Typesetter(palette: Palette(file: nil, name: "light"), images: Images(icons: nil, media: nil))
-    }
-}
-
 class DesktopStageTestCase: XCTestCase {
     override func setUpWithError() throws {
         try super.setUpWithError()
@@ -369,6 +360,57 @@ class TestRenderWindow: LoomRenderWindow {
     }
 }
 
+struct PaintedText {
+    let text: String, segments: [(range: NSRange, text: String)]
+    fileprivate let page: RustHostedPage, place: Int, generation: Int
+
+    var letters: [(range: NSRange, rect: CGRect)] {
+        var at = 0
+        return text.flatMap { letter in
+            let range = NSRange(location: at, length: letter.utf16.count)
+            at = NSMaxRange(range)
+            return rects(range).map { (range, $0) }
+        }
+    }
+
+    func rects(_ bytes: Range<Int>) -> [CGRect] { rects(text.units(bytes)) }
+
+    private func rects(_ range: NSRange) -> [CGRect] {
+        segments.enumerated().flatMap { index, segment -> [CGRect] in
+            let part = NSIntersectionRange(segment.range, range)
+            guard part.length > 0, var reply = page.observe([.string("findMarks"), .int(generation), .list([index, part.location - segment.range.location, part.length].map(Value.int)), .null]),
+                  reply.count() == 1, reply.count() == place else { return [] }
+            return reply.items { $0.rect() } ?? []
+        }
+    }
+}
+
+func shapedWidth(_ text: String, _ face: Face) -> Double {
+    let shaper = HostTextShaper()
+    return shaper.width(of: text, style: shaper.style(face))
+}
+
+extension Screen {
+    func letters(_ e: Element, _ bytes: Range<Int>) throws -> [CGRect] { try painted(e).rects(bytes) }
+
+    func baseline(_ e: Element) throws -> CGFloat {
+        let face = try XCTUnwrap(hostedPage?.textStyles(e)?.faces.first).face
+        return try XCTUnwrap(painted(e).letters.first).rect.minY + CGFloat(HostTextShaper().metrics(face).ascent)
+    }
+
+    func painted(_ e: Element) throws -> PaintedText {
+        let page = try XCTUnwrap(hostedPage), text = try XCTUnwrap(page.text(e)).text
+        var texts: [Element] = []
+        runtime.root.forEachInSubtree { if $0.kind == .text, $0.style.secretText.isEmpty { texts.append($0) } }
+        XCTAssertNotNil(page.observe([.string("findTexts"), .list([]), .bool(true)]))
+        var reply = try XCTUnwrap(page.observe([.string("findGlyphs"), .null, .int(1 << 20), .list([])]))
+        let generation = try XCTUnwrap(reply.count())
+        XCTAssertNotNil(reply.byte())
+        let segments = try XCTUnwrap(reply.items { item in item.count().flatMap { start in item.text().map { (range: NSRange(location: start, length: $0.utf16.count), text: $0) } } })
+        return PaintedText(text: text, segments: segments, page: page, place: try XCTUnwrap(texts.firstIndex { $0 === e }), generation: generation)
+    }
+}
+
 func windowQuestion(_ size: CGSize, _ time: Double) -> [UInt8] {
     [4] + [Double(size.width), Double(size.height), 1, time].flatMap { number in (0 ..< 8).map { UInt8(truncatingIfNeeded: number.bitPattern >> ($0 * 8)) } }
 }
@@ -390,8 +432,6 @@ func texts(_ element: Element) -> [String] {
 func pixel(_ image: LoomPixelImage, _ x: Int, _ y: Int) -> [UInt8] { Array(image.pixels[y * image.bytesPerRow + x * 4 ..< y * image.bytesPerRow + x * 4 + 4]) }
 
 extension Screen { func pagePress(_ kind: Int, _ p: CGPoint) { hostedPointer([[.int(kind), .double(p.x), .double(p.y)] + (kind == 0 ? [.int(1)] : [.null, .bool(false), .int(1)])], at: p, modifiers: 0) } }
-
-func typesetter() throws -> Typesetter { try Typesetter(palette: Palette(file: nil, name: "Day"), images: Images(icons: nil, media: nil)) }
 
 func runLed(_ screen: Screen, _ options: Options) throws -> Bool {
     if Desktop.stage == nil, let page = screen.leadPage() {

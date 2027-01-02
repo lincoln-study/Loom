@@ -18,8 +18,6 @@ final class LoomScrollPaths: LoomViewPlugin {
 
     init(view: LoomView) { self.view = view }
 
-    var blocksScrollFastPath: Bool { false }
-
     func detach(_ view: LoomView) { stopAll() }
 
     func didRender(_ view: LoomView) {

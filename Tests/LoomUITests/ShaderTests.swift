@@ -17,9 +17,9 @@ final class ShaderTests: XCTestCase {
 
     func render(_ source: String, size: CGSize = CGSize(width: 200, height: 120)) throws -> (LoomMacPageView, NSWindow) {
         let doc = try Document(data: LoomCompiler.compile(source).encoded())
-        let view = openPage(document: doc, theme: .light, frame: NSRect(origin: .zero, size: size))
+        let view = openPage(document: doc, theme: .light, frame: NSRect(origin: .zero, size: size), rendersInitially: false)
         let window = makeWindow(view)
-        view.updateNow()
+        view.apply(LoomApplicationPage.currentEnvironment, context: nil)
         settle()
         return (view, window)
     }
@@ -184,9 +184,9 @@ final class ShaderTests: XCTestCase {
     func testContentChangesRecapture() throws {
         let (view, window) = try render("""
         state label = "One"
-        VStack { Text(label) }.padding(8).shader("identity").id("v")
+        VStack { Text(label) }.padding(8).shader("grayscale", 1).id("v")
         """)
-        let state = try XCTUnwrap(try layer(view, id: "v").shader)
+        let state = try XCTUnwrap(try shaded(view).first?.shader)
         XCTAssertEqual(state.captures, 1)
         view.runtime.set("label", .string("Two"))
         view.updateNow()
@@ -212,11 +212,12 @@ final class ShaderTests: XCTestCase {
         state wide = false
         state amount = 0.2
         VStack {
-            VStack { Text(label) }.shader("identity").id("first")
+            VStack { Text(label) }.shader("grayscale", 1).id("first")
             VStack { Rect().fill("red").frame(width: wide ? 60 : 30, height: 10) }.colorEffect("grayscale", amount).id("second")
         }
         """)
-        let first = try XCTUnwrap(try layer(view, id: "first").shader), second = try XCTUnwrap(try layer(view, id: "second").shader)
+        let states = try shaded(view).compactMap(\.shader), first = try XCTUnwrap(states.first), second = try XCTUnwrap(states.last)
+        XCTAssertEqual(states.count, 2)
         view.runtime.set("amount", .double(0.8))
         view.updateNow()
         settle()
@@ -268,9 +269,8 @@ final class ShaderTests: XCTestCase {
 
     func testUnknownShaderKeepsThePlainLayer() throws {
         let (view, window) = try render("VStack { Text(\"x\") }.background(\"blue\").shader(\"no_such_shader\").id(\"v\")")
-        let l = try layer(view, id: "v")
-        XCTAssertNil(l.shader)
-        XCTAssertNotNil(l.backgroundColor)
+        XCTAssertTrue(try shaded(view).isEmpty)
+        XCTAssertTrue(sequence(first: try XCTUnwrap(view.attachmentLayer(id: "v"))) { $0.sublayers?.first }.contains { $0.backgroundColor != nil })
         _ = window
     }
 

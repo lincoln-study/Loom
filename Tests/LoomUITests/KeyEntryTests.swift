@@ -819,13 +819,11 @@ final class ShortcutKeyRoutingTests: LoomUITestCase {
             NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0, context: nil,
                              characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)!
         }
-        let deleteToEnd = LoomFieldCommand.read(NSStringFromSelector(#selector(NSResponder.deleteToEndOfParagraph(_:)))).key
-        XCTAssertEqual(deleteToEnd ?? event("k", .control).shortcutName, "k")
-        XCTAssertEqual(LoomFieldCommand.read("noop:").key ?? event("l", .command, code: 37).shortcutName, "l")
-        XCTAssertNil(deleteToEnd ?? event("k", .option).shortcutName)
-        XCTAssertNil(deleteToEnd)
-        XCTAssertNil(LoomFieldCommand.read("noop:").key ?? event("é", .control).shortcutName)
-        XCTAssertEqual(LoomFieldCommand.read(NSStringFromSelector(#selector(NSResponder.complete(_:)))).key ?? event("\u{1b}", [], code: 53).shortcutName, "escape")
+        XCTAssertEqual(event("k", .control).shortcutName, "k")
+        XCTAssertEqual(event("l", .command, code: 37).shortcutName, "l")
+        XCTAssertNil(event("k", .option).shortcutName)
+        XCTAssertNil(event("é", .control).shortcutName)
+        XCTAssertEqual(event("\u{1b}", [], code: 53).shortcutName, "escape")
     }
 
     func testSecretFieldsNeverRouteKeys() throws {

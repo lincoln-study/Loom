@@ -58,7 +58,11 @@ pub fn scan(text: &str, mut found: impl FnMut(&str)) {
                 word.clear();
                 chain.clear();
             }
-            word.push(c.to_ascii_lowercase());
+            if c.is_ascii() {
+                word.push(c.to_ascii_lowercase());
+            } else {
+                word.extend(c.to_lowercase());
+            }
             prev_lower = c.is_ascii_lowercase() || c.is_ascii_digit();
         } else {
             if word.is_empty() {
@@ -818,6 +822,45 @@ mod tests {
             index.shown("zzquokka", None, 8, 6000, |id| record(&mut asked, id)).unwrap();
         assert!(long_found.ends_with("\n… continues: link3(example/long)"));
         assert_eq!(asked, ["<id>", "<id>", "example/long"]);
+    }
+
+    #[test]
+    fn unicode_case_folding_matches_in_scan_rank_and_excerpt() {
+        let mut raw = Vec::new();
+        scan("CAFÉ Жизнь", |word| raw.push(word.to_owned()));
+        assert_eq!(raw, ["café", "жизнь"]);
+
+        let cafe = Section {
+            id: "coffee".into(),
+            title: "Café".into(),
+            kind: "guide".into(),
+            names: String::new(),
+            keywords: String::new(),
+            text: "Plain line\nCAFÉ menu".into(),
+            prior: 1.,
+        };
+        let life = Section {
+            id: "story".into(),
+            title: "Жизнь".into(),
+            kind: "guide".into(),
+            names: String::new(),
+            keywords: String::new(),
+            text: "Обычная строка\nЖизнь прекрасна".into(),
+            prior: 1.,
+        };
+        let index = Index::new(vec![cafe.clone(), life.clone()]);
+        assert_eq!(
+            index.rank("CAFÉ", None, 10).iter().map(|h| h.section.id.as_str()).collect::<Vec<_>>(),
+            ["coffee"]
+        );
+        assert_eq!(
+            index.rank("жизнь", None, 10).iter().map(|h| h.section.id.as_str()).collect::<Vec<_>>(),
+            ["story"]
+        );
+        let matched = HashSet::from(["café"]);
+        assert_eq!(excerpt(&cafe.text, &matched, 180), "CAFÉ menu");
+        let matched = HashSet::from(["жизнь"]);
+        assert_eq!(excerpt(&life.text, &matched, 180), "Жизнь прекрасна");
     }
 }
 

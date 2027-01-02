@@ -3,7 +3,6 @@ import LoomGeometry
 public protocol TextMeasurer: AnyObject {
     func measureText(_ element: Element, maxWidth: CGFloat) -> CGSize
     func textBrokeLines(_ element: Element) -> Bool?
-    func forgetShapes() -> Bool
     func isOutdated(_ element: Element) -> Bool
     func imageSize(_ element: Element) -> CGSize
     func measureControl(_ element: Element, maxWidth: CGFloat) -> CGSize?
@@ -14,7 +13,6 @@ public protocol TextMeasurer: AnyObject {
 
 public extension TextMeasurer {
     func textBrokeLines(_ element: Element) -> Bool? { nil }
-    func forgetShapes() -> Bool { false }
     func isOutdated(_ element: Element) -> Bool { true }
     func measureControl(_ element: Element, maxWidth: CGFloat) -> CGSize? { nil }
     func mediaSize(_ element: Element, offered: CGSize) -> CGSize? { measureControl(element, maxWidth: offered.width) }
@@ -42,6 +40,7 @@ package protocol LoomRustMeasurer: TextMeasurer {
 
 package protocol LoomHostLinkMeasurer: TextMeasurer {
     var secrets: [String: String] { get }
+    func hosts(_ element: Element) -> Bool
     func hostedParts(_ element: Element, in area: CGRect, actions: Bool) -> [Value]
     func hostedHit(_ element: Element, at point: CGPoint) -> [Value]
 }
@@ -59,6 +58,7 @@ package extension TextMeasurer {
         let limit = width.isFinite ? CGFloat(width) : .greatestFiniteMagnitude
         defer { withExtendedLifetime(chain) {} }
         if let area { item.frame = area }
+        if [0, 10, 22].contains(kind), item.kind == .text, (self as? LoomHostLinkMeasurer)?.hosts(item) == false { return nil }
         switch kind {
         case 0, 22:
             var out = LoomRustPacket.size(measureText(item, maxWidth: limit))

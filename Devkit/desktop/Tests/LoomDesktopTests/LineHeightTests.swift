@@ -12,8 +12,7 @@ final class LineHeightTests: DesktopTextTestCase {
             return try pictureData(source, CGSize(width: 80, height: 60), ["--scale", "2"])
         }
         let text = "ÅẾgj", normal = ".offset(x: 20, y: 20)"
-        let type = try typesetter()
-        let metrics = type.shaper.metrics(Face(family: Palette.system, size: 15, weight: 400))
+        let metrics = HostTextShaper().metrics(Face(family: Palette.system, size: 15, weight: 400))
         let baseline = LoomLineGrid(ascent: CGFloat(metrics.ascent), descent: CGFloat(metrics.descent), fixedHeight: 40).baseline(0)
         let picture = try shot(text, normal)
         XCTAssertEqual(picture, try shot(text, ".lineHeight(points: 40).offset(x: 20, y: \(33 - baseline))"))
@@ -21,15 +20,14 @@ final class LineHeightTests: DesktopTextTestCase {
     }
 
     func testTheSystemLineGridKeepsTheInkOfEachSizeAtBothScales() throws {
-        let type = try typesetter()
+        let shaper = HostTextShaper()
         let rows = try (11...26).map { size -> (String, String) in
-            let face = Face(family: Palette.system, size: Double(size), weight: 400)
-            let metrics = type.shaper.metrics(face)
+            let metrics = shaper.metrics(Face(family: Palette.system, size: Double(size), weight: 400))
             let fixed = LoomLineGrid(ascent: CGFloat(metrics.ascent), descent: CGFloat(metrics.descent), fixedHeight: 48)
-            let normal = type.line("ÅẾgj Ḧỳ ñ Ḑş", face, Ink(0, 0, 0))
             let top = Double(16 + (size - 11) * 56)
             let lead = "Text(\"ÅẾgj Ḧỳ ñ Ḑş\").font(size: \(size)).color(\"#000000\")"
-            let offset = top + (try XCTUnwrap(normal.baselines.first)) - Double(fixed.baseline(0))
+            let screen = try open("VStack { \(lead) }"), baseline = try screen.baseline(XCTUnwrap(screen.runtime.root.children.first))
+            let offset = top + Double(baseline.rounded() - fixed.baseline(0))
             return (lead + ".offset(x: 12, y: \(top))", lead + ".lineHeight(points: 48).offset(x: 12, y: \(offset))")
         }
         func shot(_ lines: [String], scale: Int) throws -> Data {
@@ -44,10 +42,9 @@ final class LineHeightTests: DesktopTextTestCase {
     }
 
     func testNamedFacesKeepTheHostMetrics() throws {
-        let type = try typesetter()
         for family in [Palette.monospaced, Palette.serif] {
             let raw = loom_text_face(family, 15, 400, 0, "")
-            let metrics = type.shaper.metrics(Face(family: family, size: 15, weight: 400))
+            let metrics = HostTextShaper().metrics(Face(family: family, size: 15, weight: 400))
             XCTAssertEqual(metrics.ascent, Double(raw.ascent))
             XCTAssertEqual(metrics.descent, Double(raw.descent))
         }

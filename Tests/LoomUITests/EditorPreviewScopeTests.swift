@@ -15,8 +15,7 @@ final class EditorPreviewScopeTests: XCTestCase {
         let pane = LoomPreviewPane(configuration: config)
         defer { pane.release() }
         func show(_ source: String) throws {
-            pane.apply(.success(try EditorCompilation(source, prelude: nil, libraries: config.context.libraries,
-                                                      trust: config.trust, modules: nil, sourceID: nil)))
+            pane.apply(.success(try EditorCompilation(source, configuration: config)))
         }
         try show(#"Text("One")"#)
         XCTAssertTrue(try XCTUnwrap(pane.preview).runtime.documentScope === scope)

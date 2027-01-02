@@ -19,13 +19,11 @@ public struct LoomEditorConfiguration {
     public var validate: ((Document) -> String?)?
     public var save: ((String) throws -> Void)?
     public var trust: LoomTrust = .user
-    public var isolatedCompiler: ((String) throws -> Document)?
     public var moduleResolver: LoomModuleResolver?
     public var sourceID: String?
     public var media: LoomNativeControlFactory?
     public var images: LoomImageSource?
     public var documentScope: LoomDocumentScope?
-    public var validatesBeforePreview = false
     public var consentKey: String?
     public var trustedSource: String?
 

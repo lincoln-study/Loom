@@ -1005,13 +1005,12 @@ pub(super) extern "C" fn loom_pixels_blur(
     passes: *const pixels::LoomPixelBlur,
     count: usize,
 ) -> u32 {
-    let Some(size) = size else { return REFUSED };
     change(
         (passes, count),
         (no_input(), 0),
         (no_input(), 0),
         (pixels, length),
-        |passes, _, _, pixels| pixels::blur(pixels, size, stride, passes),
+        |passes, _, _, pixels| size.is_some_and(|size| pixels::blur(pixels, size, stride, passes)),
     )
 }
 

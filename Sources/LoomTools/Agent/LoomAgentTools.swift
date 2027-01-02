@@ -61,11 +61,6 @@ public final class LoomAgentTools {
                 try host.reconciler.retry(id: id)
             }
             return ["changes": try host.pendingChanges()]
-        case "loom_demo":
-            let id = try args["id"] == nil ? nil : screenId(args)
-            guard let source = (args["source"] as? String) ?? id.flatMap({ host.source(of: $0) }) else { throw LoomToolError("pass source or id") }
-            host.demo(source: source, title: (args["title"] as? String) ?? id ?? "Loom demo", id: id)
-            return ["shown": true]
         default:
             return try change(name, args)
         }

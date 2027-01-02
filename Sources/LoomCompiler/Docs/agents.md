@@ -31,7 +31,6 @@ Use `loom_survey` to check multiple documents and cases, and `loom_run_check` to
 | `loom_read_components {}` | The user component library (`components.loom`) and the host prelude's shared constants with their values (`constants`, with `user` when the library changes one). On macOS, `problem` says why the file isn't used, also in the answer of a write. |
 | `loom_write_components {source, request?, dry_run?}` | Replaces the library: constants (`let pageInset = 24`) and components only. A later definition wins over the prelude's in every override and, when the host recompiles its screens with it, in every screen that isn't locked or sensitive, so a shared constant changes spacing everywhere. Returns what a write returns; `dry_run` only diffs. |
 | `loom_revert_components {}` | Goes to version 0 of `components`: the library is removed and every screen uses the host prelude again. The history is kept, so `loom_redo {id: "components"}` brings it back. |
-| `loom_demo {source or id, title?}` | Opens a window with a live preview, so the user can see and try the result. |
 
 `loom_docs` takes a topic (`start`, `state`, `lists`, `testing`, …), a topic and a heading (`"lists sticky"`), a view, modifier or function name (`"Toggle"`, `"reveal"`), or `"search <text>"`. Ranked search builds full matched-term details for the selected results.
 Three topics are generated: `reference` (every view, property, function and component the running engine knows, plus the host's colour tokens, fonts and images), `libraries` (every library function with its kind and access) and `prelude` (the host's components; empty without a host).
@@ -47,7 +46,7 @@ With `--check` instead of steps it plays the page with generated data and report
 2. Read the screen you are changing (`loom_read_screen`). Keep every `state` slot.
 3. Edit and check until there are no errors and no findings: for a small change, `loom_edit_screen` with `dry_run` (or `loom_check` with `id` and `edits`) sends only the change; send the whole source only when most of the screen changes.
 4. Drive the mock with realistic data and replay its steps in both themes. Use PNGs only to review appearance.
-5. Show the user (`loom_demo`) and ask before installing. Then call `loom_edit_screen` without `dry_run`, or `loom_write_screen`. Revert when asked.
+5. Show the user the picture from `loom_render` and ask before installing. Then call `loom_edit_screen` without `dry_run`, or `loom_write_screen`. Revert when asked.
 
 ## Rules
 

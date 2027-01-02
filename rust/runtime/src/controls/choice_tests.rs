@@ -884,7 +884,7 @@ fn a_pending_click_is_superseded_only_by_a_step_that_changes_the_value() {
     use crate::{controls::step_slider::Geometry, identity::InstanceId};
     let id = InstanceId(1);
     let g = Geometry::new(Size { width: 400., height: 70. }, 4, Default::default(), true, &[], 1.);
-    let choice = ChoiceInput { instance: 0, current: 1., shape: Shape::Steps(g) };
+    let choice = ChoiceInput { instance: 0, current: 1., shape: Shape::Steps(g, vec![1, 2, 3, 4]) };
     let effects = Effects { calm: false, glass: false };
     for clicked in [1, 2, 3] {
         let mut steps = Steps::default();
@@ -918,7 +918,7 @@ fn reducing_motion_mid_drag_or_on_release_only_stops_that_thumbs_animation() {
     use crate::{controls::step_slider::Geometry, identity::InstanceId};
     let id = InstanceId(1);
     let g = Geometry::new(Size { width: 400., height: 70. }, 4, Default::default(), true, &[], 1.);
-    let choice = ChoiceInput { instance: 0, current: 0., shape: Shape::Steps(g) };
+    let choice = ChoiceInput { instance: 0, current: 0., shape: Shape::Steps(g, vec![1, 2, 3, 4]) };
     let normal = Effects { calm: false, glass: true };
     let reduced = Effects { calm: true, glass: true };
     let point = |index| Point { x: g.center(index), y: g.thumb(0.).y + 10. };

@@ -144,12 +144,19 @@ impl Editor {
         let Some(spot) = self.document.resolve(position) else { return position };
         match &self.document.at(&spot).kind {
             Kind::Table(table) if !self.document.inside_table(position) => {
-                let (row, column) = if position <= spot.start {
-                    (0, 0)
+                let found = if position <= spot.start {
+                    table.rows.iter().enumerate().find_map(|(row, cells)| {
+                        (0..cells.cells.len())
+                            .find_map(|column| self.document.cell_start(spot.start, table, row, column))
+                    })
                 } else {
-                    (table.rows.len().saturating_sub(1), table.column_widths.len().saturating_sub(1))
+                    table.rows.iter().enumerate().rev().find_map(|(row, cells)| {
+                        (0..cells.cells.len())
+                            .rev()
+                            .find_map(|column| self.document.cell_start(spot.start, table, row, column))
+                    })
                 };
-                self.document.cell_start(spot.start, table, row, column).unwrap_or(position)
+                found.unwrap_or(position)
             }
             Kind::Quote { children, .. } if !self.document.inside_quote(position) => {
                 let mut texts = Vec::new();
@@ -282,6 +289,63 @@ mod caret {
                 assert!(view.renderable(view.head), "{movement:?} from {at}");
                 assert!(view.document.locate(view.head).is_some());
             }
+        }
+    }
+
+    #[test]
+    fn typing_at_the_end_of_a_spanned_table_snaps_into_its_last_cell() {
+        let cell = |id: &str, text: &str, column_span: u32, row_span: u32| Cell {
+            id: BlockId(id.into()),
+            blocks: vec![paragraph(&format!("{id}p"), text)],
+            background: None,
+            alignment: Alignment::Center,
+            vertical_alignment: VerticalAlignment::Top,
+            header: false,
+            column_span,
+            row_span,
+        };
+        let col_spanned = Block {
+            id: BlockId("t1".into()),
+            kind: Kind::Table(Table {
+                column_widths: vec![120., 120.],
+                rows: vec![Row { id: BlockId("r0".into()), height: None, cells: vec![cell("c0", "Wide", 2, 1)] }],
+                compact: false,
+                bordered: true,
+            }),
+        };
+        let row_spanned = Block {
+            id: BlockId("t2".into()),
+            kind: Kind::Table(Table {
+                column_widths: vec![120., 120.],
+                rows: vec![
+                    Row {
+                        id: BlockId("r0".into()),
+                        height: None,
+                        cells: vec![cell("c0", "Left", 1, 2), cell("c1", "Right", 1, 2)],
+                    },
+                    Row { id: BlockId("r1".into()), height: None, cells: Vec::new() },
+                ],
+                compact: false,
+                bordered: true,
+            }),
+        };
+        for (block, expected) in [(col_spanned, "!Wide"), (row_spanned, "!Right")] {
+            let mut view = editor(vec![block]);
+            let end = view.document.size();
+            view.execute(Command::Select { anchor: end, head: end });
+            view.execute(Command::InsertText("!".into()));
+            let last = view.document.regions().pop().unwrap();
+            let text: String = view
+                .document
+                .block(last.id)
+                .and_then(|b| b.runs(last.field))
+                .unwrap()
+                .iter()
+                .map(|r| r.text.as_str())
+                .collect();
+            assert_eq!(text, expected);
+            let snapped = view.snapped_into_container(view.document.size());
+            assert!(view.renderable(snapped), "snapped position {snapped} is not renderable");
         }
     }
 }

@@ -12,13 +12,6 @@ final class LoomActionlessDelegate: NSObject, CALayerDelegate {
     }
 }
 
-func loomSnapPixels(_ r: CGRect, scale s: CGFloat) -> CGRect {
-    guard LoomRuntimeLimits.isSane(r) else { return .zero }
-    let x0 = (r.minX * s).rounded() / s, y0 = (r.minY * s).rounded() / s
-    let x1 = (r.maxX * s).rounded() / s, y1 = (r.maxY * s).rounded() / s
-    return CGRect(x: x0, y: y0, width: max(0, x1 - x0), height: max(0, y1 - y0))
-}
-
 extension CALayer {
     func retireFromSuperlayer() {
         LoomFrameCommit.retire(self)
@@ -64,7 +57,6 @@ final class LoomLayer: LoomActionlessCALayer {
     var playingHostIndex: Int?
 
     var pressTransform: CATransform3D?
-    var modelMaskedCorners: CACornerMask { maskedCorners }
     var shader: LoomShaderState?
 }
 

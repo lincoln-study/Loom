@@ -31,14 +31,10 @@ final class RightToLeftOverlayTests: DesktopTextTestCase {
             for rightToLeft in [false, true] {
                 let source = "ZStack(alignment: .topLeading) { Rect().fill(\"#ffffff\").fillWidth().fillHeight().tooltip(\"\(text)\") }.fillWidth().fillHeight()"
                 let picture = try shot(source, ["--hover", "20,20", "--wait", "1.5"], rightToLeft: rightToLeft)
-                let screen = try open(source, rightToLeft: rightToLeft), type = screen.type
-                var face = screen.painter.palette.face(.init())
-                face.size = 11
-                let block = type.block(Typesetter.Key(spans: [Span(text: text.replacingOccurrences(of: "\\n", with: "\n"), face: face)], width: 300, limit: 20))
-                let last = block.lines - 1
-                XCTAssertGreaterThan(last, 0)
-                let line = CGRect(x: 28, y: 44 + CGFloat(block.baselines[last] - block.ascent),
-                                  width: block.size.width.rounded(.up), height: CGFloat(block.ascent + block.descent))
+                let screen = try open("VStack { HStack { Text(\"\(text)\").font(size: 11).lineLimit(20).id(\"text\") }.frame(maxWidth: 300) }"), label = try XCTUnwrap(screen.element(withId: "text"))
+                let lines = try screen.letters(label, 0..<text.replacingOccurrences(of: "\\n", with: "\n").utf8.count), last = try XCTUnwrap(lines.last)
+                XCTAssertGreaterThan(lines.count, 1)
+                let line = CGRect(x: 28, y: 44 + last.minY, width: label.frame.width, height: last.height)
                 let room = try room(picture, line.insetBy(dx: -4, dy: 1))
                 XCTAssertEqual(startsRight ? room.right : room.left, 4, accuracy: 3, text)
                 XCTAssertGreaterThan(startsRight ? room.left : room.right, 40, text)

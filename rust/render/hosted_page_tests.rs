@@ -161,6 +161,7 @@ struct Page {
     size: [f64; 2],
     scale: f64,
     flags: i64,
+    pictures: i64,
     now: f64,
     next: f64,
     slides: Vec<Vec<u8>>,
@@ -194,6 +195,7 @@ impl Page {
             size,
             scale: 1.,
             flags: HELD,
+            pictures: 1,
             now: 0.,
             next: 0.5,
             slides: Vec::new(),
@@ -216,7 +218,7 @@ impl Page {
     fn surface(&self) -> Vec<u8> {
         let field = list(&[num(8.), flag(false), flag(true)]);
         list(&[
-            num(self.size[0]), num(self.size[1]), num(self.now), num(1.), num(self.scale), int(self.flags), vec![0], int(1),
+            num(self.size[0]), num(self.size[1]), num(self.now), num(1.), num(self.scale), int(self.flags), vec![0], int(self.pictures),
             vec![0], vec![0], list(&[]), field, vec![0],
         ])
     }

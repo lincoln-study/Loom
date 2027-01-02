@@ -17,11 +17,8 @@ extension Screen {
             inspectionColor: { ref in
                 self.type.palette.ink(ref).map { ink in [ink.r, ink.g, ink.b, ink.a].map { CGFloat($0) } }
             },
-            inspectionText: { style, width in
-                let face = self.type.palette.face(style.font)
-                let span = Span(text: style.text, face: face, ink: Ink(0, 0, 0))
-                func block(_ width: Double) -> TextBlock { self.type.block(Typesetter.Key(spans: [span], width: width)) }
-                return ("\(face.family) \(face.size)", block(.infinity).size.width, width.map { block(Double($0)).lines } ?? 0)
+            inspectionText: { element, width in
+                self.hostedPage?.ruler(element, width).map { ("\($0.face.family) \($0.face.size)", $0.width, $0.lines) }
             }
         )
     }

@@ -1893,3 +1893,50 @@ fn table_row_and_column_edits_place_caret_by_visual_column_with_spans() {
     del_row.execute(Command::InsertText("!".into()));
     assert_eq!(shape(&del_row.document().blocks), "table('tall'|'top'|'left'|'!right')");
 }
+
+#[test]
+fn select_table_selects_row_covered_by_row_spans() {
+    let mut ed = editor_at_cell(row_spanning(2), false, 1);
+    ed.execute(Command::DeleteColumns);
+    let table_id = ed.document().blocks[0].id.clone();
+    assert_eq!(grid(&ed), [vec![(1, 2)], vec![], vec![(1, 1)]]);
+
+    ed.execute(Command::SelectTable { table: table_id.clone(), columns: false, first: 1, last: 1 });
+    assert_eq!(
+        ed.table_selection(),
+        Some(&TableSelection { table: table_id.clone(), columns: false, first: 1, last: 1 })
+    );
+    ed.execute(Command::DeleteRows);
+    assert_eq!(shape(&ed.document().blocks), "table('tall'|'left')");
+    assert_eq!(grid(&ed), [vec![(1, 1)], vec![(1, 1)]]);
+
+    let mut inserted = editor_at_cell(row_spanning(2), false, 1);
+    inserted.execute(Command::DeleteColumns);
+    let table_id = inserted.document().blocks[0].id.clone();
+    inserted.execute(Command::SelectTable { table: table_id.clone(), columns: false, first: 1, last: 1 });
+    inserted.execute(Command::InsertRow { above: true });
+    assert_eq!(grid(&inserted), [vec![(1, 3)], vec![], vec![], vec![(1, 1)]]);
+}
+
+#[test]
+fn return_in_pull_quote_author_does_not_leave_or_edit_quote_body() {
+    let enter = Command::Return { leaving_block: false };
+
+    let trailing = block("pull", Kind::PullQuote { runs: run("a\n"), author: run("me") });
+    let mut in_author = editor(vec![trailing.clone()], 6, 6);
+    in_author.execute(enter.clone());
+    assert_state(&in_author, "pull('a/','m/e')", 7);
+
+    let mut empty_author =
+        editor(vec![block("pull", Kind::PullQuote { runs: run("a\n"), author: Vec::new() })], 5, 5);
+    empty_author.execute(enter.clone());
+    assert_state(&empty_author, "pull('a/','/')", 6);
+
+    let mut empty_body = editor(vec![block("pull", Kind::PullQuote { runs: Vec::new(), author: run("me") })], 5, 5);
+    empty_body.execute(enter.clone());
+    assert_state(&empty_body, "pull('','me/')", 6);
+
+    let mut in_body = editor(vec![trailing], 3, 3);
+    in_body.execute(enter);
+    assert_state(&in_body, "pull('a','me') ''", 8);
+}

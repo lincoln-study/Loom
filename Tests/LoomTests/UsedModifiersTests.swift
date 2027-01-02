@@ -43,7 +43,7 @@ final class UsedModifiersTests: XCTestCase {
     func testAppearanceHandlersComeFromTheSharedWalk() throws {
         for (modifier, expected) in [("onAppear { n = 1 }", true), ("onDisappear { n = 1 }", true), ("onTap { n = 1 }", false)] {
             let document = try LoomCompiler.compile("state n = 0\nVStack { Text(\"a\").\(modifier) }")
-            for _ in 0..<3 { XCTAssertEqual(document.hasAppearanceHandlers, expected, modifier) }
+            for _ in 0..<3 { XCTAssertEqual(document.uses(.onAppear, .onDisappear), expected, modifier) }
             XCTAssertFalse(document.hasRowPins)
         }
     }
@@ -79,7 +79,7 @@ final class UsedModifiersTests: XCTestCase {
     """
 
     func testNoAnswerWaitsForAnother() throws {
-        let questions: [(Document) -> Void] = [{ _ = $0.nodes(flagged: LOOM_NODE_HOLDS_TOOLTIP) }, { _ = $0.hasAppearanceHandlers }, { _ = $0.uses(.tooltip) }]
+        let questions: [(Document) -> Void] = [{ _ = $0.nodes(flagged: LOOM_NODE_HOLDS_TOOLTIP) }, { _ = $0.uses(.onAppear, .onDisappear) }, { _ = $0.uses(.tooltip) }]
         for question in questions {
             let document = try LoomCompiler.compile(Self.handled), answered = expectation(description: "answered")
             DispatchQueue.global().async {

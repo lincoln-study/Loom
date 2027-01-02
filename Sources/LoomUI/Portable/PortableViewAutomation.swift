@@ -13,8 +13,8 @@ extension LoomElementInspector {
             drawnFrameInRoot: view.rect,
             isInteractive: view.isInteractive,
             inspectionColor: { LoomTheme.srgbComponents(view.theme.color($0, default: "text"))?.map { CGFloat($0) } },
-            inspectionText: { style, width in
-                let font = view.theme.font(style.font)
+            inspectionText: { element, width in
+                let style = element.style.snapshot, font = view.theme.font(style.font)
                 let label = LoomCoreTextBackend.Label(style.text, font: font, kern: style.kerning)
                 func shaped(_ width: CGFloat) -> LoomCoreTextBackend.Shaped? { label.stacked(width: width, lineLimit: nil, mode: .standard) }
                 return ("\(font.fontName) \(font.pointSize)", shaped(1_000_000)?.size.width, width.flatMap(shaped)?.lines.count ?? 0)

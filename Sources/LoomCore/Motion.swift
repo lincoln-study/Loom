@@ -111,7 +111,6 @@ extension LoomRustReader {
 
 public struct LoomKeyframes: Hashable {
     public static let maskTracks: Set<String> = ["maskWidth", "maskHeight", "maskRadius", "maskX", "maskY"]
-    public static let shapeTracks: Set<String> = ["strokeStart", "strokeEnd", "lineDashPhase", "lineWidth"]
     public static let maxFrames = 512
 
     public var values: [String: [Double]]
@@ -148,8 +147,6 @@ public struct LoomKeyframes: Hashable {
         if let own = track.flatMap({ trackCurves[$0] }) { return [own] }
         return curves.flatMap { $0.isEmpty ? nil : $0 } ?? [timing]
     }
-
-    public var trackCount: Int { values.count + colors.count + lists.count + params.count }
 
     private static let memoLock = NSLock()
     private static var memo: (Value, LoomKeyframes?)?

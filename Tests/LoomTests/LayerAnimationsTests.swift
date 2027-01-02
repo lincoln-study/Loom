@@ -15,14 +15,4 @@ final class LayerAnimationsTests: XCTestCase {
         for (value, expected) in cases { XCTAssertEqual(LoomAnimatedValue(value), expected) }
         XCTAssertNil(LoomAnimatedValue("text"))
     }
-
-    func testSpringsSettleAsInCoreAnimation() {
-        let measured: [(Double, Double, Double, Double)] = [
-            (1, 100, 10, 1.4727003346780927), (1, 157.9, 25.13, 0.9062537844901495), (3, 1000, 500, 0.6), (1, 100, 1, 13.91321015404625), (1, 100, 20, 1), (1, 100, 40, 1),
-            (2, 50, 5, 5.709949219777522), (1, 1000, 5, 2.7936290965492487), (1, 1, 2, 9.3), (1, 157.9, 20, 0.7746818360646033), (10000, 1, 1, 138254.8576536679), (1, 100, 0, 3.4028234663852886e38),
-        ]
-        for (mass, stiffness, damping, duration) in measured {
-            XCTAssertEqual(LoomCurve.settlingDuration(mass: mass, stiffness: stiffness, damping: damping) / duration, 1, accuracy: 1e-9, "\(mass) \(stiffness) \(damping)")
-        }
-    }
 }

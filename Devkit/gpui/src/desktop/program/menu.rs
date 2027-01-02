@@ -137,6 +137,11 @@ impl Page {
                 menus.wear(tokens);
                 menus.bind(Some(self.0.id), field);
             });
+        } else if is_of_field {
+            self.with(|page| {
+                let field = page.menu_field(None);
+                page.edit_menus().bind(None, field);
+            });
         }
         host.changed();
     }
@@ -157,7 +162,7 @@ impl Page {
     }
 
     pub(super) fn point_at_menu(&self, kind: u32, at: [f64; 2]) {
-        let choice = self.menus(|menus| match kind {
+        self.choose(|menus| match kind {
             MOVED => {
                 menus.point_at(spot(at));
                 None
@@ -170,14 +175,10 @@ impl Page {
             RELEASED => menus.release(spot(at)),
             _ => None,
         });
-        self.changed();
-        self.choose(choice.flatten());
     }
 
     pub(super) fn press_menu_key(&self, name: &str) {
-        let choice = self.menus(|menus| menus.key(&UnicodeMenuText, documented(name)));
-        self.changed();
-        self.choose(choice.and_then(Result::ok).flatten());
+        self.choose(|menus| menus.key(&UnicodeMenuText, documented(name)).ok().flatten());
     }
 
     pub(super) fn type_in_menu(&self, text: &str) {
@@ -191,20 +192,26 @@ impl Page {
     }
 
     pub(super) fn choose_row(&self, row: usize) {
-        let choice = self.menus(|menus| menus.choose(row));
-        self.changed();
-        self.choose(choice.flatten());
+        self.choose(|menus| menus.choose(row));
     }
 
-    fn choose(&self, choice: Option<EditChoice>) {
+    fn choose(&self, pick: impl FnOnce(&mut EditMenus) -> Option<EditChoice>) {
         const EDITS: u32 = CONTROL | COMMAND;
-        let Some(EditChoice { command, .. }) = choice else { return };
+        let choice = self.menus(|menus| {
+            let target = menus.open().map(|menu| (menu.hosted.unwrap_or(self.0.id), menu.field));
+            Some((pick(menus)?.command, target?))
+        });
+        self.changed();
+        let Some((command, (owner, field))) = choice.flatten() else { return };
         if matches!(command, EditCommand::Copy | EditCommand::CopyLink) && let Some((source, made_of, text)) = self.0.hands.copied.take() {
             if with_page(source, |page| made_of.iter().all(|&identity| !page.keeps_private(identity))) == Some(true) {
                 self.copy(&text);
             }
             return;
         }
+        let Some(field) = field else { return };
+        let Some(target) = self.typist().filter(|page| page.0.id == owner) else { return };
+        if target.with(|page| page.menu_field(None)) != Some(Some(field)) { return }
         match command {
             EditCommand::Undo => self.key("z", EDITS),
             EditCommand::Redo => self.key("z", EDITS | SHIFT),

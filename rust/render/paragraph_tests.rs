@@ -230,7 +230,7 @@ fn a_shaped_text_is_kept_until_another_shaper_opens_or_a_font_arrives() {
         assert!(!Rc::ptr_eq(&before, &again));
         assert_eq!(first, again);
     }
-    let result = loom_paragraphs_shape(
+    let width = loom_paragraphs_shape(
         c"hello".into(),
         c".SystemUIFont".into(),
         14.,
@@ -239,10 +239,7 @@ fn a_shaped_text_is_kept_until_another_shaper_opens_or_a_font_arrives() {
         0.,
         c"".into(),
     );
-    assert_eq!(
-        (result.width, result.retained),
-        (first.iter().map(|c| f64::from(c.advance)).sum(), true)
-    );
+    assert_eq!(width, first.iter().map(|c| f64::from(c.advance)).sum::<f64>());
     assert_eq!(shape("a\0b"), shape("a b"));
     let kerned = shaped("hello", face(), 2., "");
     assert_eq!(

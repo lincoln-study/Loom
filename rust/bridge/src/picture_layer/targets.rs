@@ -98,10 +98,10 @@ impl Pool {
                     target.reuse = index + 1;
                 } else {
                     let active = self.bytes - self.idle_bytes;
-                    target.discard = self.trim(target.limit.saturating_sub(active).saturating_sub(cost));
-                    if cost > target.limit.checked_sub(self.bytes)? {
+                    if cost > target.limit.checked_sub(active)? {
                         return None;
                     }
+                    target.discard = self.trim(target.limit - active - cost);
                     self.bytes += cost;
                     self.created += 1;
                 }
@@ -290,6 +290,28 @@ mod tests {
             assert_eq!(remaining[t.reuse - 1], "b");
             assert!(crate::free(t.pool));
         }
+    }
+
+    #[test]
+    fn texture_pool_keeps_idle_textures_when_acquire_cannot_fit() {
+        let tile = 10 * 10 * 4;
+        let mut t = Target { limit: 2 * tile, idle_limit: 2 * tile, width: 10, height: 10, ..target() };
+        apply(&mut t, ACQUIRE);
+        assert!(t.accepted && t.reuse == 0);
+        apply(&mut t, ACQUIRE);
+        assert!(t.accepted && t.reuse == 0);
+        apply(&mut t, RETURN);
+        assert!(t.accepted && t.discard == 0);
+        (t.width, t.height) = (20, 10);
+        apply(&mut t, ACQUIRE);
+        assert!(!t.accepted);
+        assert_eq!((t.discard, t.bytes, t.created), (0, 2 * tile, 2));
+        assert_eq!(find::<Mutex<Pool>>(t.pool).unwrap().lock().unwrap().idle.len(), 1);
+        (t.width, t.height) = (10, 10);
+        apply(&mut t, ACQUIRE);
+        assert!(t.accepted && t.reuse == 1 && t.discard == 0);
+        assert_eq!((t.bytes, t.created), (2 * tile, 2));
+        assert!(crate::free(t.pool));
     }
 
     #[test]

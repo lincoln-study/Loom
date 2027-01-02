@@ -57,40 +57,23 @@ public enum LoomStandardLibrary {
             case .async: break
             }
         }
-        l.implementSource("theme.key") { _, call, emit in
-            guard let reader = call.renderer as? LoomThemeReader else {
-                emit(.null)
-                return {}
+        func themeSource(_ name: String, fallback: Value? = nil, _ read: @escaping (LoomThemeReader, [Value]) -> Value) {
+            l.implementSource(name) { args, call, emit in
+                guard let reader = call.renderer as? LoomThemeReader else {
+                    if let fallback { emit(fallback) }
+                    return {}
+                }
+                let cancel = reader.loomObserveTheme { [weak reader] in
+                    guard let reader else { return }
+                    emit(read(reader, args))
+                }
+                emit(read(reader, args))
+                return cancel
             }
-            let cancel = reader.loomObserveTheme { [weak reader] in
-                guard let reader else { return }
-                emit(reader.loomThemeKey)
-            }
-            emit(reader.loomThemeKey)
-            return cancel
         }
-        l.implementSource("theme.scale") { _, call, emit in
-            guard let reader = call.renderer as? LoomThemeReader else { return {} }
-            let cancel = reader.loomObserveTheme { [weak reader] in
-                guard let reader else { return }
-                emit(reader.loomBackingScale)
-            }
-            emit(reader.loomBackingScale)
-            return cancel
-        }
-        l.implementSource("theme.components") { args, call, emit in
-            let color = args.first ?? .null
-            guard let reader = call.renderer as? LoomThemeReader else {
-                emit(.null)
-                return {}
-            }
-            let cancel = reader.loomObserveTheme { [weak reader] in
-                guard let reader else { return }
-                emit(reader.loomColorComponents(color))
-            }
-            emit(reader.loomColorComponents(color))
-            return cancel
-        }
+        themeSource("theme.key", fallback: .null) { reader, _ in reader.loomThemeKey }
+        themeSource("theme.scale") { reader, _ in reader.loomBackingScale }
+        themeSource("theme.components", fallback: .null) { reader, args in reader.loomColorComponents(args.first ?? .null) }
         l.implementSource("motion.reduced") { _, _, emit in
             emit(.bool(reduceMotion))
             return reduceMotionSource?.observe { emit(.bool(reduceMotion)) } ?? {}

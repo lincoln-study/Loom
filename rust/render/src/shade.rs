@@ -18,6 +18,15 @@ fn premultiplied([r, g, b, a]: Color, fallback: Color) -> Color {
 
 const WHITE: Color = [1.; 4];
 const CLEAR: Color = [0.; 4];
+const U8_INV255: [f32; 256] = {
+    let mut t = [0.0f32; 256];
+    let mut i = 0;
+    while i < 256 {
+        t[i] = i as f32 * (1.0_f32 / 255.0_f32);
+        i += 1;
+    }
+    t
+};
 const GRAY: [f32; 3] = [0.2126, 0.7152, 0.0722];
 const RINGS: usize = 3;
 const RAYS: usize = 12;
@@ -142,11 +151,17 @@ struct Piece {
 
 struct Scatter {
     grid: [u32; 2],
+    grid_f: [f32; 2],
     block: f32,
     salt: u32,
     time: f32,
     arguments: Arguments,
     direction: [f32; 2],
+    abs_dir: [f32; 2],
+    dir_norm: f32,
+    age_denom: f32,
+    max_life: f32,
+    radial: bool,
     far: f32,
 }
 
@@ -166,14 +181,38 @@ impl Scatter {
         let [x, y, ..] = a[2];
         let given = length([x, y]);
         let direction = if given > 0. { [x / given, y / given] } else { [1., 0.] };
+        let abs_dir = [direction[0].abs(), direction[1].abs()];
+        let dir_norm = 0.5 * (abs_dir[0] + abs_dir[1]);
+        let age_denom = 0.64 + a[1][1] + a[1][2];
+        let max_life = (a[5][0] + (a[5][1] - a[5][0])).max(a[7][1] * (0.7 + 0.6));
+        let radial = a[2][2] > 0.;
         let [w, h] = shade.size;
         let far = length([x.abs().max((x - w).abs()), y.abs().max((y - h).abs())]).max(1.);
-        Self { grid, block, salt, time: shade.time, arguments: a, direction, far }
+        Self {
+            grid,
+            grid_f: [grid[0] as f32, grid[1] as f32],
+            block,
+            salt,
+            time: shade.time,
+            arguments: a,
+            direction,
+            abs_dir,
+            dir_norm,
+            age_denom,
+            max_life,
+            radial,
+            far,
+        }
     }
 
+    #[cfg(test)]
     fn piece(&self, index: u32, origin: [f32; 2]) -> Option<Piece> {
+        self.piece_at(index % self.grid[0], index / self.grid[0], index, origin)
+    }
+
+    fn piece_at(&self, column: u32, row: u32, index: u32, origin: [f32; 2]) -> Option<Piece> {
         let a = &self.arguments;
-        let cell = [(index % self.grid[0]) as f32, (index / self.grid[0]) as f32];
+        let cell = [column as f32, row as f32];
         let key = index.wrapping_mul(8).wrapping_add(self.salt);
         let r = |i| scatter_hash(key.wrapping_add(i));
         let [sweep, ragged, jitter, sway] = a[1];
@@ -181,10 +220,10 @@ impl Scatter {
         let [_, _, spread, drag] = a[4];
         let [low, high, fade_from, ramp] = a[5];
         let [scale_from, scale_to, glow_amount, glow_until] = a[6];
-        let mut center = origin.map(|v| v + 0.5 * self.block);
+        let mut center = [origin[0] + 0.5 * self.block, origin[1] + 0.5 * self.block];
         let still = || Some(Piece { center, scale: 1., alpha: 1., glow: 0. });
         let age_at = |front: f32, noise: f32, delay: f32| {
-            let moment = ((0.64 * front + ragged * noise + jitter * delay) / (0.64 + ragged + jitter)).clamp(0., 1.);
+            let moment = ((0.64 * front + ragged * noise + jitter * delay) / self.age_denom).clamp(0., 1.);
             self.time - sweep * moment
         };
         let settled = |front| {
@@ -192,29 +231,28 @@ impl Scatter {
                 return Some(still());
             }
             let latest = age_at(front, 1.001, 1.);
-            let life = (low + (high - low)).max(a[7][1] * (0.7 + 0.6));
-            (latest >= ramp && latest - ramp * 0.5 >= life).then_some(None)
+            (latest >= ramp && latest - ramp * 0.5 >= self.max_life).then_some(None)
         };
-        let (front, wave, wind, bias) = if a[2][2] > 0. {
+        let (front, wave, wind, bias) = if self.radial {
             let middle = [a[2][0], a[2][1]];
-            let rel: [f32; 2] = from_fn(|i| (cell[i] + 0.5) * self.block - middle[i]);
+            let rel = [(cell[0] + 0.5) * self.block - middle[0], (cell[1] + 0.5) * self.block - middle[1]];
             let distance = length(rel);
             let front = distance / self.far;
             if let Some(piece) = settled(front) {
                 return piece;
             }
-            let outward = if distance > 0.001 { rel.map(|v| v / distance) } else { [0., 1.] };
+            let outward = if distance > 0.001 { [rel[0] / distance, rel[1] / distance] } else { [0., 1.] };
             let turn = rel[1].atan2(rel[0]) / TAU + 0.5;
             let wave = scatter_noise(turn * 11., self.salt.wrapping_add(41)) * 0.6 + scatter_noise(turn * 37. + front * 4., self.salt.wrapping_add(53)) * 0.4 - 0.5;
-            (front, wave, outward.map(|v| v * a[4][0]), outward.map(|v| v * a[3][2]))
+            (front, wave, [outward[0] * a[4][0], outward[1] * a[4][0]], [outward[0] * a[3][2], outward[1] * a[3][2]])
         } else {
             let direction = self.direction;
-            let n: [f32; 2] = from_fn(|i| (cell[i] + 0.5) / self.grid[i] as f32);
-            let front = (((n[0] - 0.5) * direction[0] + (n[1] - 0.5) * direction[1]) / (0.5 * (direction[0].abs() + direction[1].abs())) + 1.) * 0.5;
+            let n = [(cell[0] + 0.5) / self.grid_f[0], (cell[1] + 0.5) / self.grid_f[1]];
+            let front = (((n[0] - 0.5) * direction[0] + (n[1] - 0.5) * direction[1]) / self.dir_norm + 1.) * 0.5;
             if let Some(piece) = settled(front) {
                 return piece;
             }
-            let (across, along) = (1. - front, n[0] * direction[1].abs() + n[1] * direction[0].abs());
+            let (across, along) = (1. - front, n[0] * self.abs_dir[1] + n[1] * self.abs_dir[0]);
             let wave = scatter_noise((along + across * 0.35) * 5., self.salt.wrapping_add(11)) * 0.65 + scatter_noise(along * 19. - across * 3., self.salt.wrapping_add(29)) * 0.35 - 0.5;
             (front, wave, [a[4][0], a[4][1]], [a[3][2], a[3][3]])
         };
@@ -231,9 +269,8 @@ impl Scatter {
             }
             let pull = length(wind);
             if pull > 0. {
-                for i in 0..2 {
-                    center[i] += wind[i] / pull * 4. * progress * progress;
-                }
+                center[0] += wind[0] / pull * 4. * progress * progress;
+                center[1] += wind[1] / pull * 4. * progress * progress;
             }
             return Some(Piece { center, scale: 1. - progress * progress, alpha: 1. - progress, glow: (1. - progress) * glow_amount * 0.55 });
         }
@@ -241,19 +278,30 @@ impl Scatter {
         if progress >= 1. {
             return None;
         }
-        let (sin, cos) = (r(2) * TAU).sin_cos();
-        let strength = kick * (floor_share + (1. - floor_share) * r(3));
-        let push = [cos * strength + bias[0] * kick, sin * strength + bias[1] * kick];
-        let pull = wind.map(|v| v * (1. - spread * 0.5 + spread * r(4)));
-        let swing = sway * progress * progress;
-        let swing = [(own * 5.3 + r(5) * TAU).sin() * swing, (own * 4.1 + life * TAU).cos() * swing];
-        for i in 0..2 {
-            center[i] += swing[i] + if drag > 0.0001 {
-                let terminal = pull[i] / drag;
-                terminal * own + (push[i] - terminal) * ((1. - (-drag * own).exp()) / drag)
-            } else {
-                push[i] * own + 0.5 * pull[i] * own * own
-            };
+        let push = if kick == 0. {
+            [0., 0.]
+        } else {
+            let (sin, cos) = (r(2) * TAU).sin_cos();
+            let strength = kick * (floor_share + (1. - floor_share) * r(3));
+            [cos * strength + bias[0] * kick, sin * strength + bias[1] * kick]
+        };
+        let wscale = 1. - spread * 0.5 + spread * r(4);
+        let pull = [wind[0] * wscale, wind[1] * wscale];
+        let swing_amp = sway * progress * progress;
+        let swing = if swing_amp == 0. && own.is_finite() {
+            [0., 0.]
+        } else {
+            [(own * 5.3 + r(5) * TAU).sin() * swing_amp, (own * 4.1 + life * TAU).cos() * swing_amp]
+        };
+        if drag > 0.0001 {
+            let decay = (1. - (-drag * own).exp()) / drag;
+            let t0 = pull[0] / drag;
+            let t1 = pull[1] / drag;
+            center[0] += swing[0] + (t0 * own + (push[0] - t0) * decay);
+            center[1] += swing[1] + (t1 * own + (push[1] - t1) * decay);
+        } else {
+            center[0] += swing[0] + (push[0] * own + 0.5 * pull[0] * own * own);
+            center[1] += swing[1] + (push[1] * own + 0.5 * pull[1] * own * own);
         }
         let scale = scale_from + (scale_to - scale_from) * smoothstep(0., 1., progress);
         Some(Piece { center, scale, alpha: 1. - smoothstep(fade_from, 1., progress), glow: (1. - smoothstep(0., glow_until, progress)) * glow_amount })
@@ -267,6 +315,7 @@ fn lit([r, g, b, a]: Color, change: impl Fn(usize) -> f32) -> Color {
     [r, g, b, a]
 }
 
+#[derive(Clone, Copy)]
 struct ScatterRow<'a> {
     first: &'a [[u8; 4]],
     second: &'a [[u8; 4]],
@@ -276,6 +325,12 @@ struct ScatterRow<'a> {
 }
 
 impl ScatterRow<'_> {
+    #[inline(always)]
+    fn is_empty(&self) -> bool {
+        self.first.is_empty() && self.second.is_empty()
+    }
+
+    #[inline(always)]
     fn covered(&self, x: f32) -> bool {
         if !(x > -1. && x < self.columns as f32) {
             return false;
@@ -287,26 +342,106 @@ impl ScatterRow<'_> {
         {
             return true;
         }
-        self.sample::<1>(x)[0] > 0.
+        self.sample_alpha(x, left, right) > 0.
     }
 
-    fn sample<const N: usize>(&self, x: f32) -> [f32; N] {
+    #[inline(always)]
+    fn sample_alpha(&self, x: f32, left: i32, right: f32) -> f32 {
+        if right == 0. && self.below == 0. {
+            return self.first.get(left as usize).map_or(0., |p| f32::from(p[3]) * self.above);
+        }
+        let mut a = 0.0_f32;
+        if self.first.len() == self.columns && self.second.len() == self.columns && left >= 0 && left + 1 < self.columns as i32 {
+            let li = left as usize;
+            let p00 = self.first[li][3];
+            let p10 = self.first[li + 1][3];
+            let p01 = self.second[li][3];
+            let p11 = self.second[li + 1][3];
+            let ir = 1. - right;
+            a += f32::from(p00) * (ir * self.above);
+            a += f32::from(p10) * (right * self.above);
+            a += f32::from(p01) * (ir * self.below);
+            a += f32::from(p11) * (right * self.below);
+            return a;
+        }
+        let _ = x;
+        let ir = 1. - right;
+        if let Some(p) = self.first.get(left as usize) {
+            a += f32::from(p[3]) * (ir * self.above);
+        }
+        if let Some(p) = self.first.get((left + 1) as usize) {
+            a += f32::from(p[3]) * (right * self.above);
+        }
+        if let Some(p) = self.second.get(left as usize) {
+            a += f32::from(p[3]) * (ir * self.below);
+        }
+        if let Some(p) = self.second.get((left + 1) as usize) {
+            a += f32::from(p[3]) * (right * self.below);
+        }
+        a
+    }
+
+    #[inline(always)]
+    fn alpha_at(&self, x: f32) -> f32 {
         if !(x > -1. && x < self.columns as f32) {
-            return [0.; N];
+            return 0.;
         }
         let left = (x + 1.) as i32 - 1;
         let right = x - left as f32;
-        let read = |pixel: &[u8; 4], i: usize| f32::from(pixel[4 - N + i]);
-        if right == 0. && self.below == 0. {
-            return self.first.get(left as usize).map_or([0.; N], |p| from_fn(|i| read(p, i) * self.above));
+        self.sample_alpha(x, left, right)
+    }
+
+    #[inline(always)]
+    fn sample_rgba(&self, x: f32) -> Color {
+        if !(x > -1. && x < self.columns as f32) {
+            return CLEAR;
         }
-        let mut color = [0.; N];
+        let left = (x + 1.) as i32 - 1;
+        let right = x - left as f32;
+        if right == 0. && self.below == 0. {
+            return self.first.get(left as usize).map_or(CLEAR, |p| [
+                f32::from(p[0]) * self.above,
+                f32::from(p[1]) * self.above,
+                f32::from(p[2]) * self.above,
+                f32::from(p[3]) * self.above,
+            ]);
+        }
+        if left >= 0
+            && left + 1 < self.columns as i32
+            && self.first.len() == self.columns
+            && self.second.len() == self.columns
+        {
+            let li = left as usize;
+            let ir = 1. - right;
+            let w00 = ir * self.above;
+            let w10 = right * self.above;
+            let w01 = ir * self.below;
+            let w11 = right * self.below;
+            let p00 = self.first[li];
+            let p10 = self.first[li + 1];
+            let p01 = self.second[li];
+            let p11 = self.second[li + 1];
+            return [
+                (((f32::from(p00[0]) * w00) + f32::from(p10[0]) * w10) + f32::from(p01[0]) * w01) + f32::from(p11[0]) * w11,
+                (((f32::from(p00[1]) * w00) + f32::from(p10[1]) * w10) + f32::from(p01[1]) * w01) + f32::from(p11[1]) * w11,
+                (((f32::from(p00[2]) * w00) + f32::from(p10[2]) * w10) + f32::from(p01[2]) * w01) + f32::from(p11[2]) * w11,
+                (((f32::from(p00[3]) * w00) + f32::from(p10[3]) * w10) + f32::from(p01[3]) * w01) + f32::from(p11[3]) * w11,
+            ];
+        }
+        self.sample_rgba_edge(left, right)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn sample_rgba_edge(&self, left: i32, right: f32) -> Color {
+        let mut color = CLEAR;
         for (row, weight) in [(self.first, self.above), (self.second, self.below)] {
             for (column, share) in [(left, (1. - right) * weight), (left + 1, right * weight)] {
                 if let Some(pixel) = row.get(column as usize) {
-                    for (i, sum) in color.iter_mut().enumerate() {
-                        *sum += read(pixel, i) * share;
-                    }
+                    color[0] += f32::from(pixel[0]) * share;
+                    color[1] += f32::from(pixel[1]) * share;
+                    color[2] += f32::from(pixel[2]) * share;
+                    color[3] += f32::from(pixel[3]) * share;
                 }
             }
         }
@@ -467,9 +602,7 @@ impl BuiltinShade<'_> {
             }
             Builtin::Pixellate => {
                 let cell = self.number(0, 6.);
-                if content.columns >= 4 && content.rows >= 4 && cell.is_finite() && cell > 0.
-                    && content.density.iter().all(|density| cell * density >= 3.)
-                {
+                if cell.is_finite() && cell > 0. {
                     Self::pixellate_blocks(content, cell)
                 } else {
                     content.each(|position, _| content.sample(position.map(|v| (floor(v / cell) + 0.5) * cell)))
@@ -1071,32 +1204,211 @@ impl BuiltinShade<'_> {
 
     #[inline(never)]
     fn pixellate_blocks(content: &Content<'_>, cell: f32) -> Vec<u8> {
-        let center = |v: f32| (floor(v / cell) + 0.5) * cell;
-        let at = |index: usize, axis: usize| center((index as f32 + 0.5 - content.origin[axis]) / content.density[axis]);
-        let mut out = vec![0; content.pixels.len() * 4];
-        let pixels = out.as_chunks_mut::<4>().0;
-        let mut previous = None;
-        for row in 0..content.rows {
-            let y = at(row, 1);
-            let start = row * content.columns;
-            if previous == Some(y.to_bits()) {
-                pixels.copy_within(start - content.columns..start, start);
-            } else {
-                let line = &mut pixels[start..start + content.columns];
-                let mut from = 0;
-                while from < line.len() {
-                    let x = at(from, 0);
-                    let mut to = from + 1;
-                    while to < line.len() && at(to, 0).to_bits() == x.to_bits() {
-                        to += 1;
-                    }
-                    let [r, g, b, a] = content.sample([x, y]).map(|v| (v * 255. + 0.5) as u8);
-                    line[from..to].fill([r.min(a), g.min(a), b.min(a), a]);
-                    from = to;
-                }
-                previous = Some(y.to_bits());
-            }
+        #[derive(Clone, Copy)]
+        enum Axis {
+            Clear,
+            Inside { idx: usize, inv: f32, frac: f32 },
+            Edge,
         }
+        #[derive(Clone, Copy)]
+        struct Span {
+            len: usize,
+            pos: f32,
+            axis: Axis,
+        }
+        let cols = content.columns;
+        let rows = content.rows;
+        let cols_f = cols as f32;
+        let rows_f = rows as f32;
+        let [ox, oy] = content.origin;
+        let [dx, dy] = content.density;
+        let build_spans = |count: usize, origin: f32, density: f32, limit: f32| -> (Vec<Span>, bool) {
+            let mut spans: Vec<Span> = Vec::with_capacity(count.min(256));
+            let mut any_visible = false;
+            let mut prev_bits = 0u32;
+            let mut i = 0usize;
+            while i < count {
+                let pos = (floor(((i as f32 + 0.5 - origin) / density) / cell) + 0.5) * cell;
+                let bits = pos.to_bits();
+                if i > 0 && bits == prev_bits {
+                    spans.last_mut().unwrap().len += 1;
+                } else {
+                    let s = pos * density + origin - 0.5;
+                    let axis = if !(s > -1. && s < limit) {
+                        Axis::Clear
+                    } else {
+                        any_visible = true;
+                        let idx = (s + 1.) as i32 - 1;
+                        if idx >= 0 && (idx as usize) + 1 < count {
+                            let frac = s - idx as f32;
+                            Axis::Inside { idx: idx as usize, inv: 1. - frac, frac }
+                        } else {
+                            Axis::Edge
+                        }
+                    };
+                    spans.push(Span { len: 1, pos, axis });
+                    prev_bits = bits;
+                }
+                i += 1;
+            }
+            (spans, any_visible)
+        };
+        let mut out = vec![0u8; content.pixels.len() * 4];
+        let (x_spans, any_x) = build_spans(cols, ox, dx, cols_f);
+        if !any_x {
+            return out;
+        }
+        let (y_spans, any_y) = build_spans(rows, oy, dy, rows_f);
+        if !any_y {
+            return out;
+        }
+        let sample_at = |x: f32, y: f32| -> [u8; 4] {
+            let [r, g, b, a] = content.sample([x, y]).map(|v| (v * 255. + 0.5) as u8);
+            [r.min(a), g.min(a), b.min(a), a]
+        };
+        let src = content.pixels;
+        let render_y_span = |strip: &mut [[u8; 4]], ys: Span| {
+            match ys.axis {
+                Axis::Clear => {}
+                Axis::Inside { idx: top, inv: inv_y, frac: frac_y } => {
+                    let above = inv_y / 255.;
+                    let below = frac_y / 255.;
+                    let r0_base = top * cols;
+                    let r1_base = r0_base + cols;
+                    let exact_y = frac_y == 0.;
+                    let mut tail = &mut strip[..cols];
+                    let put = |seg: &mut [[u8; 4]], px: [u8; 4]| match seg {
+                        [a] => *a = px,
+                        [a, b] => {
+                            *a = px;
+                            *b = px;
+                        }
+                        _ => seg.fill(px),
+                    };
+                    if exact_y {
+                        for &xs in &x_spans {
+                            let (seg, rest) = tail.split_at_mut(xs.len);
+                            tail = rest;
+                            let px = match xs.axis {
+                                Axis::Clear => continue,
+                                Axis::Edge => sample_at(xs.pos, ys.pos),
+                                Axis::Inside { idx: left, inv: inv_x, frac: frac_x } => {
+                                    let p00 = src[r0_base + left];
+                                    if frac_x == 0. {
+                                        let a = p00[3];
+                                        [p00[0].min(a), p00[1].min(a), p00[2].min(a), a]
+                                    } else {
+                                        let p10 = src[r0_base + left + 1];
+                                        if (p00[3] | p10[3]) == 0 {
+                                            continue;
+                                        }
+                                        let w00 = inv_x * above;
+                                        let w10 = frac_x * above;
+                                        let oa = (((f32::from(p00[3]) * w00) + f32::from(p10[3]) * w10) * 255. + 0.5) as u8;
+                                        if oa == 0 {
+                                            continue;
+                                        }
+                                        let or = (((f32::from(p00[0]) * w00) + f32::from(p10[0]) * w10) * 255. + 0.5) as u8;
+                                        let og = (((f32::from(p00[1]) * w00) + f32::from(p10[1]) * w10) * 255. + 0.5) as u8;
+                                        let ob = (((f32::from(p00[2]) * w00) + f32::from(p10[2]) * w10) * 255. + 0.5) as u8;
+                                        [or.min(oa), og.min(oa), ob.min(oa), oa]
+                                    }
+                                }
+                            };
+                            put(seg, px);
+                        }
+                    } else {
+                        for &xs in &x_spans {
+                            let (seg, rest) = tail.split_at_mut(xs.len);
+                            tail = rest;
+                            let px = match xs.axis {
+                                Axis::Clear => continue,
+                                Axis::Edge => sample_at(xs.pos, ys.pos),
+                                Axis::Inside { idx: left, inv: inv_x, frac: frac_x } => {
+                                    let p00 = src[r0_base + left];
+                                    let p10 = src[r0_base + left + 1];
+                                    let p01 = src[r1_base + left];
+                                    let p11 = src[r1_base + left + 1];
+                                    if (p00[3] | p10[3] | p01[3] | p11[3]) == 0 {
+                                        continue;
+                                    }
+                                    let w00 = inv_x * above;
+                                    let w10 = frac_x * above;
+                                    let w01 = inv_x * below;
+                                    let w11 = frac_x * below;
+                                    let oa = (((((f32::from(p00[3]) * w00) + f32::from(p10[3]) * w10) + f32::from(p01[3]) * w01) + f32::from(p11[3]) * w11) * 255. + 0.5) as u8;
+                                    if oa == 0 {
+                                        continue;
+                                    }
+                                    let or = (((((f32::from(p00[0]) * w00) + f32::from(p10[0]) * w10) + f32::from(p01[0]) * w01) + f32::from(p11[0]) * w11) * 255. + 0.5) as u8;
+                                    let og = (((((f32::from(p00[1]) * w00) + f32::from(p10[1]) * w10) + f32::from(p01[1]) * w01) + f32::from(p11[1]) * w11) * 255. + 0.5) as u8;
+                                    let ob = (((((f32::from(p00[2]) * w00) + f32::from(p10[2]) * w10) + f32::from(p01[2]) * w01) + f32::from(p11[2]) * w11) * 255. + 0.5) as u8;
+                                    [or.min(oa), og.min(oa), ob.min(oa), oa]
+                                }
+                            };
+                            put(seg, px);
+                        }
+                    }
+                    for r in 1..ys.len {
+                        strip.copy_within(0..cols, r * cols);
+                    }
+                }
+                Axis::Edge => {
+                    let mut tail = &mut strip[..cols];
+                    for &xs in &x_spans {
+                        let (seg, rest) = tail.split_at_mut(xs.len);
+                        tail = rest;
+                        if matches!(xs.axis, Axis::Clear) {
+                            continue;
+                        }
+                        seg.fill(sample_at(xs.pos, ys.pos));
+                    }
+                    for r in 1..ys.len {
+                        strip.copy_within(0..cols, r * cols);
+                    }
+                }
+            }
+        };
+        let work = content
+            .pixels
+            .len()
+            .saturating_mul(4)
+            .saturating_add(x_spans.len().saturating_mul(y_spans.len()).saturating_mul(48));
+        let n_workers = par_workers(work, y_spans.len(), 262_144, 750_000).min(10);
+        let pixels = out.as_chunks_mut::<4>().0;
+        if n_workers < 2 {
+            let mut rem = pixels;
+            for &ys in &y_spans {
+                let (strip, rest) = rem.split_at_mut(ys.len * cols);
+                render_y_span(strip, ys);
+                rem = rest;
+            }
+            return out;
+        }
+        let target_rows = strip_rows(rows, n_workers);
+        let mut bands = Vec::with_capacity(y_spans.len());
+        let mut rem = pixels;
+        let mut start = 0usize;
+        while start < y_spans.len() {
+            let mut end = start;
+            let mut band_rows = 0usize;
+            while end < y_spans.len() && (band_rows == 0 || band_rows + y_spans[end].len <= target_rows) {
+                band_rows += y_spans[end].len;
+                end += 1;
+            }
+            let (band, rest) = rem.split_at_mut(band_rows * cols);
+            bands.push((&y_spans[start..end], band));
+            rem = rest;
+            start = end;
+        }
+        par_strips(bands.into_iter(), n_workers, |(band_spans, band)| {
+            let mut local = band;
+            for &ys in band_spans {
+                let (strip, rest) = local.split_at_mut(ys.len * cols);
+                render_y_span(strip, ys);
+                local = rest;
+            }
+        });
         out
     }
 
@@ -1512,29 +1824,65 @@ impl BuiltinShade<'_> {
         let cell: [f32; 2] = from_fn(|i| self.size[i] / grid[i]);
         let rows = self.starts.len().checked_div(self.columns).unwrap_or(0);
         let width = content.columns;
+        let height = content.rows;
         let point = |index: usize, axis: usize| (index as f32 + 0.5 - content.origin[axis]) / content.density[axis];
         let mut out = vec![0; content.pixels.len() * 4];
         let pixels = out.as_chunks_mut::<4>().0;
         let clamp = |[r, g, b, a]: [u8; 4]| [r.min(a), g.min(a), b.min(a), a];
-        let reveal = |line: &mut [[u8; 4]], start: usize| {
-            for (pixel, &source) in line.iter_mut().zip(&content.pixels[start..]) {
+        let reveal_slice = |dst: &mut [[u8; 4]], src: &[[u8; 4]]| {
+            let (out_blocks, out_rest) = dst.as_chunks_mut::<16>();
+            let (src_blocks, src_rest) = src.as_chunks::<16>();
+            for (ob, sb) in out_blocks.iter_mut().zip(src_blocks) {
+                let a0 = sb[0][3];
+                if a0 == 0 && sb.iter().all(|p| p[3] == 0) {
+                    continue;
+                }
+                if a0 == 255 && sb.iter().all(|p| p[3] == 255) {
+                    ob.copy_from_slice(sb);
+                } else {
+                    for (pixel, &source) in ob.iter_mut().zip(sb) {
+                        *pixel = clamp(source);
+                    }
+                }
+            }
+            for (pixel, &source) in out_rest.iter_mut().zip(src_rest) {
                 *pixel = clamp(source);
             }
         };
+        let stage = self.time / step;
+        let stage_mode = |s: f32| -> u8 {
+            if s < 0. {
+                0
+            } else if s >= 2. {
+                3
+            } else if s < 1. {
+                1
+            } else {
+                2
+            }
+        };
+        if rows == 0 {
+            let mode = stage_mode(stage);
+            if mode == 0 {
+                return out;
+            }
+            if mode == 3 {
+                let n_workers = par_workers(content.pixels.len().saturating_mul(4), height, 262_144, 350_000).min(8);
+                let band = strip_rows(height, n_workers);
+                par_strips(
+                    pixels.chunks_mut(band * width).zip(content.pixels.chunks(band * width)),
+                    n_workers,
+                    |(dst, src)| reveal_slice(dst, src),
+                );
+                return out;
+            }
+        }
         let at = |v: f32, i: usize, count: usize| {
             let index = floor(v / cell[i]).max(0.).min(grid[i] - 1.);
             (((index + 0.5) / grid[i] * count as f32) as usize).min(count - 1)
         };
-        let stage = self.time / step;
         let mut runs = Vec::new();
         if rows == 0 {
-            if stage < 0. {
-                return out;
-            }
-            if stage >= 2. {
-                reveal(pixels, 0);
-                return out;
-            }
             runs.push((0, width, 0));
         } else {
             let mut from = 0;
@@ -1549,46 +1897,112 @@ impl BuiltinShade<'_> {
             }
             runs.push((from, width, column));
         }
+        let grid_rows = rows.max(1);
+        let n_runs = runs.len();
+        let mut modes = vec![0u8; grid_rows * n_runs];
+        let mut need_kind = [false; 2];
+        let mut any_visible = false;
+        for row in 0..grid_rows {
+            let row_modes = &mut modes[row * n_runs..(row + 1) * n_runs];
+            for (ri, &(_, _, column)) in runs.iter().enumerate() {
+                let s = if rows == 0 { stage } else { (self.time - self.starts[row * self.columns + column]) / step };
+                let mode = stage_mode(s);
+                row_modes[ri] = mode;
+                any_visible |= mode != 0;
+                if mode == 1 {
+                    need_kind[0] = true;
+                } else if mode == 2 {
+                    need_kind[1] = true;
+                }
+            }
+        }
+        if !any_visible {
+            return out;
+        }
         let center = |v: f32, i: usize, parts: f32| {
             let block = cell[i] / parts;
             let shift = self.arguments[3][i] * block;
             (floor((v - shift) / block) + 0.5) * block + shift
         };
-        let mut centers: [Option<Vec<f32>>; 2] = [None, None];
-        let mut previous: Option<(usize, [u32; 2])> = None;
-        for y in 0..content.rows {
+        let build_spans = |kind: usize| -> (Vec<(f32, usize, usize)>, Vec<Range<usize>>) {
+            let parts = [coarse, fine][kind];
+            let xs: Vec<f32> = (0..width).map(|x| center(point(x, 0), 0, parts)).collect();
+            let mut spans = Vec::new();
+            let mut ranges = Vec::with_capacity(n_runs);
+            for &(from, to, _) in &runs {
+                let start_idx = spans.len();
+                let mut offset = from;
+                for span in xs[from..to].chunk_by(|a, b| a.to_bits() == b.to_bits()) {
+                    spans.push((span[0], offset, span.len()));
+                    offset += span.len();
+                }
+                ranges.push(start_idx..spans.len());
+            }
+            (spans, ranges)
+        };
+        let kind_data: [Option<(Vec<(f32, usize, usize)>, Vec<Range<usize>>)>; 2] = [
+            need_kind[0].then(|| build_spans(0)),
+            need_kind[1].then(|| build_spans(1)),
+        ];
+        let mut row_plan = Vec::with_capacity(height);
+        for y in 0..height {
             let py = point(y, 1);
             let row = if rows == 0 { 0 } else { at(py, 1, rows) };
-            let cy = [coarse, fine].map(|parts| center(py, 1, parts));
-            for &(from, to, column) in &runs {
-                let stage = if rows == 0 { stage } else { (self.time - self.starts[row * self.columns + column]) / step };
-                if stage < 0. {
-                    continue;
-                }
-                let start = y * width + from;
-                let end = y * width + to;
-                if stage >= 2. {
-                    reveal(&mut pixels[start..end], start);
-                    continue;
-                }
-                let kind = if stage < 1. { 0 } else { 1 };
-                if let Some((last, ys)) = previous && last == row && ys[kind] == cy[kind].to_bits() {
-                    pixels.copy_within(start - width..end - width, start);
-                } else {
-                    let xs = centers[kind].get_or_insert_with(|| {
-                        let parts = [coarse, fine][kind];
-                        (0..width).map(|x| center(point(x, 0), 0, parts)).collect()
-                    });
-                    let mut offset = start;
-                    for span in xs[from..to].chunk_by(|a, b| a.to_bits() == b.to_bits()) {
-                        let sample = content.sample([span[0], cy[kind]]).map(|v| (v * 255. + 0.5) as u8);
-                        pixels[offset..offset + span.len()].fill(clamp(sample));
-                        offset += span.len();
-                    }
-                }
-            }
-            previous = Some((row, cy.map(f32::to_bits)));
+            let cy0 = if need_kind[0] { center(py, 1, coarse) } else { 0. };
+            let cy1 = if need_kind[1] { center(py, 1, fine) } else { 0. };
+            row_plan.push((row, [cy0, cy1]));
         }
+        let sample_cost = usize::from(need_kind[0] || need_kind[1]) * 4 + 4;
+        let n_workers = par_workers(content.pixels.len().saturating_mul(sample_cost), height, 262_144, 350_000).min(8);
+        let band = strip_rows(height, n_workers);
+        par_strips(
+            pixels.chunks_mut(band * width).zip(content.pixels.chunks(band * width)).enumerate(),
+            n_workers,
+            |(bi, (out_chunk, src_chunk))| {
+                let y0 = bi * band;
+                let band_rows = out_chunk.len() / width;
+                let mut previous: Option<(usize, [u32; 2])> = None;
+                for ly in 0..band_rows {
+                    let (row, cy) = row_plan[y0 + ly];
+                    let row_modes = &modes[row * n_runs..(row + 1) * n_runs];
+                    let row_off = ly * width;
+                    let cy_bits = cy.map(f32::to_bits);
+                    let mut ri = 0;
+                    while ri < n_runs {
+                        let mode = row_modes[ri];
+                        if mode == 0 {
+                            ri += 1;
+                            continue;
+                        }
+                        let (from, mut to, _) = runs[ri];
+                        if mode == 3 {
+                            while ri + 1 < n_runs && row_modes[ri + 1] == 3 {
+                                ri += 1;
+                                to = runs[ri].1;
+                            }
+                            reveal_slice(&mut out_chunk[row_off + from..row_off + to], &src_chunk[row_off + from..row_off + to]);
+                            ri += 1;
+                            continue;
+                        }
+                        let kind = (mode - 1) as usize;
+                        if let Some((last, ys)) = previous
+                            && last == row
+                            && ys[kind] == cy_bits[kind]
+                        {
+                            out_chunk.copy_within(row_off - width + from..row_off - width + to, row_off + from);
+                        } else if let Some((spans, ranges)) = &kind_data[kind] {
+                            let cy_k = cy[kind];
+                            for &(sx, x_off, len) in &spans[ranges[ri].clone()] {
+                                let sample = content.sample([sx, cy_k]).map(|v| (v * 255. + 0.5) as u8);
+                                out_chunk[row_off + x_off..row_off + x_off + len].fill(clamp(sample));
+                            }
+                        }
+                        ri += 1;
+                    }
+                    previous = Some((row, cy_bits));
+                }
+            },
+        );
         out
     }
 
@@ -1624,6 +2038,9 @@ impl BuiltinShade<'_> {
     }
 
     fn scatter_pieces(&self, content: &Content<'_>) -> Vec<u8> {
+        const FLAG_PLAIN: u8 = 1;
+        const FLAG_EXACT_STILL: u8 = 2;
+
         #[derive(Clone, Copy)]
         struct ActivePiece {
             origin: [f32; 2],
@@ -1635,6 +2052,7 @@ impl BuiltinShade<'_> {
             right: u32,
             top: u32,
             bottom: u32,
+            flags: u8,
         }
 
         let &[columns, rows, block, ..] = self.starts else { return vec![0; content.pixels.len() * 4] };
@@ -1646,7 +2064,24 @@ impl BuiltinShade<'_> {
         let given = self.arguments[0][1];
         let salt = if given != 0. { given.max(0.) as u32 } else { columns.wrapping_mul(257).wrapping_add(rows.wrapping_mul(131)) % 60_000 };
         let scatter = Scatter::new(self, [columns, rows], block, salt);
-        let pixels = [content.columns as f32, content.rows as f32];
+        let cols = content.columns;
+        let pixels = [cols as f32, content.rows as f32];
+        let dx = content.density[0];
+        let dy = content.density[1];
+        let ox = content.origin[0];
+        let oy = content.origin[1];
+        let is_pow2 = |v: f32| v.is_finite() && v > 0. && (v.to_bits() & 0x007f_ffff) == 0;
+        let exact_grid_ok = ox == 0.
+            && oy == 0.
+            && is_pow2(block)
+            && is_pow2(dx)
+            && is_pow2(dy)
+            && dx >= 1.
+            && dy >= 1.
+            && block * dx >= 1.
+            && block * dy >= 1.
+            && (columns as f64) * (block as f64) * (dx as f64) <= 4_194_304.
+            && (rows as f64) * (block as f64) * (dy as f64) <= 4_194_304.;
         let covered = content.covered();
         let near = |count: u32, axis: usize| {
             let (side, Range { start, end }) = (block * content.density[axis], &covered[axis]);
@@ -1661,22 +2096,150 @@ impl BuiltinShade<'_> {
         if ny_len == 0 || nx_len == 0 {
             return vec![0; content.pixels.len() * 4];
         }
+        let half_block = 0.5 * block;
+        let all_still = exact_grid_ok
+            && self.time <= 0.
+            && scatter.arguments[1][0] >= 0.
+            && scatter.arguments[1][0].is_finite()
+            && scatter.arguments[1][1].is_finite()
+            && scatter.arguments[1][2].is_finite()
+            && scatter.arguments[2][0].is_finite()
+            && scatter.arguments[2][1].is_finite()
+            && scatter.direction[0].is_finite()
+            && scatter.direction[1].is_finite()
+            && scatter.age_denom.is_finite()
+            && scatter.age_denom > 0.
+            && scatter.far.is_finite()
+            && scatter.far > 0.
+            && scatter.dir_norm.is_finite()
+            && scatter.dir_norm > 0.;
+        if all_still {
+            let cell_h = (block * dy) as usize;
+            let cell_w = (block * dx) as usize;
+            let mut out = vec![0u8; content.pixels.len() * 4];
+            let out_px = out.as_chunks_mut::<4>().0;
+            let workers = par_workers(nx_len.saturating_mul(ny_len).saturating_mul(16), ny_len, 200_000, 80_000).min(8);
+            let y_first = near_y.start;
+            let y_end = near_y.end;
+            let first_px_row = (y_first as usize).saturating_mul(cell_h);
+            let end_px_row = ((y_end as usize).saturating_mul(cell_h)).min(content.rows);
+            if first_px_row < end_px_row {
+                let batch = (ny_len / (workers * 4)).clamp(1, 16);
+                let band_bytes = batch * cell_h * cols;
+                let active_slice = &mut out_px[first_px_row * cols..end_px_row * cols];
+                par_strips(active_slice.chunks_mut(band_bytes).enumerate(), workers, |(bi, out_band)| {
+                    let r_start = y_first + (bi * batch) as u32;
+                    let r_end = (r_start + batch as u32).min(y_end);
+                    let total_band_rows = out_band.len() / cols;
+                    for row in r_start..r_end {
+                        let local_row = (row - r_start) as usize * cell_h;
+                        let band_rows = cell_h.min(total_band_rows - local_row);
+                        let py0 = (row as usize) * cell_h;
+                        let orig_y = row as f32 * block;
+                        let y_mid = (orig_y + 0.5 * block) * dy - 0.5;
+                        let y0 = (orig_y + 0.25 * block) * dy - 0.5;
+                        let y1 = (orig_y + 0.75 * block) * dy - 0.5;
+                        let row_mid = content.scatter_row(y_mid);
+                        let y_outside = y1 <= -1. || y0 >= pixels[1];
+                        let mut row_0_cache: Option<Option<ScatterRow<'_>>> = None;
+                        let mut row_1_cache: Option<Option<ScatterRow<'_>>> = None;
+                        if row_mid.is_none() {
+                            if y_outside {
+                                continue;
+                            }
+                            let r0 = content.scatter_row(y0);
+                            let r1 = content.scatter_row(y1);
+                            if r0.is_none_or(|r| r.is_empty()) && r1.is_none_or(|r| r.is_empty()) {
+                                continue;
+                            }
+                            row_0_cache = Some(r0);
+                            row_1_cache = Some(r1);
+                        }
+                        for column in near_x.clone() {
+                            let orig_x = column as f32 * block;
+                            let x_mid = (orig_x + 0.5 * block) * dx - 0.5;
+                            if !row_mid.is_some_and(|r| r.covered(x_mid)) {
+                                if y_outside {
+                                    continue;
+                                }
+                                let x0 = (orig_x + 0.25 * block) * dx - 0.5;
+                                let x1 = (orig_x + 0.75 * block) * dx - 0.5;
+                                if x1 <= -1. || x0 >= pixels[0] {
+                                    continue;
+                                }
+                                let r0 = *row_0_cache.get_or_insert_with(|| content.scatter_row(y0));
+                                if r0.is_none_or(|r| r.alpha_at(x0) <= 0. && r.alpha_at(x1) <= 0.) {
+                                    let r1 = *row_1_cache.get_or_insert_with(|| content.scatter_row(y1));
+                                    if r1.is_none_or(|r| r.alpha_at(x0) <= 0. && r.alpha_at(x1) <= 0.) {
+                                        continue;
+                                    }
+                                }
+                            }
+                            let left = (column as usize) * cell_w;
+                            let right = (left + cell_w).min(cols);
+                            if left >= right {
+                                continue;
+                            }
+                            for ly in 0..band_rows {
+                                let y = py0 + ly;
+                                let src = &content.pixels[y * cols + left..y * cols + right];
+                                let dst = &mut out_band[(local_row + ly) * cols + left..(local_row + ly) * cols + right];
+                                for (pixel, &[r, g, b, a]) in dst.iter_mut().zip(src) {
+                                    *pixel = [r.min(a), g.min(a), b.min(a), a];
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+            return out;
+        }
         let eval_row = |row: u32, out_pieces: &mut Vec<ActivePiece>| {
+            let orig_y = row as f32 * block;
+            let y_mid = (orig_y + 0.5 * block) * dy + oy - 0.5;
+            let y0 = (orig_y + 0.25 * block) * dy + oy - 0.5;
+            let y1 = (orig_y + 0.75 * block) * dy + oy - 0.5;
+            let row_mid = content.scatter_row(y_mid);
+            let y_outside = y1 <= -1. || y0 >= pixels[1];
+            let mut row_0_cache: Option<Option<ScatterRow<'_>>> = None;
+            let mut row_1_cache: Option<Option<ScatterRow<'_>>> = None;
+            if row_mid.is_none() {
+                if y_outside {
+                    return;
+                }
+                let r0 = content.scatter_row(y0);
+                let r1 = content.scatter_row(y1);
+                if r0.is_none_or(|r| r.is_empty()) && r1.is_none_or(|r| r.is_empty()) {
+                    return;
+                }
+                row_0_cache = Some(r0);
+                row_1_cache = Some(r1);
+            }
+            let row_base = row * columns;
             for column in near_x.clone() {
-                let index = row * columns + column;
-                let origin = [column as f32 * block, row as f32 * block];
-                let sample = |axis: usize, offset: f32| (origin[axis] + offset * block) * content.density[axis] + content.origin[axis] - 0.5;
-                if !content.scatter_row(sample(1, 0.5)).is_some_and(|r| r.covered(sample(0, 0.5))) {
-                    let (x0, x1, y0, y1) = (sample(0, 0.25), sample(0, 0.75), sample(1, 0.25), sample(1, 0.75));
-                    if x1 <= -1. || x0 >= pixels[0] || y1 <= -1. || y0 >= pixels[1] {
+                let index = row_base + column;
+                let orig_x = column as f32 * block;
+                let x_mid = (orig_x + 0.5 * block) * dx + ox - 0.5;
+                if !row_mid.is_some_and(|r| r.covered(x_mid)) {
+                    if y_outside {
                         continue;
                     }
-                    let empty = |y| content.scatter_row(y).is_none_or(|r| r.sample::<1>(x0)[0] <= 0. && r.sample::<1>(x1)[0] <= 0.);
-                    if empty(y0) && empty(y1) {
+                    let x0 = (orig_x + 0.25 * block) * dx + ox - 0.5;
+                    let x1 = (orig_x + 0.75 * block) * dx + ox - 0.5;
+                    if x1 <= -1. || x0 >= pixels[0] {
                         continue;
+                    }
+                    let r0 = *row_0_cache.get_or_insert_with(|| content.scatter_row(y0));
+                    let e0 = r0.is_none_or(|r| r.alpha_at(x0) <= 0. && r.alpha_at(x1) <= 0.);
+                    if e0 {
+                        let r1 = *row_1_cache.get_or_insert_with(|| content.scatter_row(y1));
+                        if r1.is_none_or(|r| r.alpha_at(x0) <= 0. && r.alpha_at(x1) <= 0.) {
+                            continue;
+                        }
                     }
                 }
-                let Some(piece) = scatter.piece(index, origin) else { continue };
+                let origin = [orig_x, orig_y];
+                let Some(piece) = scatter.piece_at(column, row, index, origin) else { continue };
                 let half = block * piece.scale * 0.5;
                 if half.is_nan() || half <= 0. || piece.alpha <= 0. {
                     continue;
@@ -1690,6 +2253,13 @@ impl BuiltinShade<'_> {
                 if left == right || top == bottom {
                     continue;
                 }
+                let plain = piece.alpha == 1. && piece.glow == 0.;
+                let exact_still = plain
+                    && exact_grid_ok
+                    && half == half_block
+                    && piece.center[0] == orig_x + half_block
+                    && piece.center[1] == orig_y + half_block;
+                let flags = u8::from(plain) | (u8::from(exact_still) << 1);
                 out_pieces.push(ActivePiece {
                     origin,
                     center: piece.center,
@@ -1700,6 +2270,7 @@ impl BuiltinShade<'_> {
                     right,
                     top,
                     bottom,
+                    flags,
                 });
             }
         };
@@ -1736,11 +2307,16 @@ impl BuiltinShade<'_> {
         const BAND_H: usize = 8;
         let n_bands = content.rows.div_ceil(BAND_H);
         let mut counts = vec![0usize; n_bands];
+        let mut band_all_exact = vec![true; n_bands];
         for p in &pieces {
             let b0 = p.top as usize / BAND_H;
             let b1 = (p.bottom as usize - 1) / BAND_H;
-            for c in &mut counts[b0..=b1] {
-                *c += 1;
+            let is_exact = p.flags & FLAG_EXACT_STILL != 0;
+            for b in b0..=b1 {
+                counts[b] += 1;
+                if !is_exact {
+                    band_all_exact[b] = false;
+                }
             }
         }
         let mut offsets = vec![0usize; n_bands + 1];
@@ -1757,7 +2333,6 @@ impl BuiltinShade<'_> {
                 *cur += 1;
             }
         }
-        let cols = content.columns;
         let mut out = vec![0u8; content.pixels.len() * 4];
         let total_piece_area: usize = pieces
             .iter()
@@ -1776,48 +2351,119 @@ impl BuiltinShade<'_> {
                 let y_start = bi * BAND_H;
                 let band_rows = out_chunk.len() / cols;
                 let y_end = y_start + band_rows;
+                if band_all_exact[bi] {
+                    for &pi in list {
+                        let p = &pieces[pi as usize];
+                        let left = p.left as usize;
+                        let right = p.right as usize;
+                        let top = (p.top as usize).max(y_start);
+                        let bottom = (p.bottom as usize).min(y_end);
+                        for y in top..bottom {
+                            let src = &content.pixels[y * cols + left..y * cols + right];
+                            let dst = &mut out_chunk[(y - y_start) * cols + left..(y - y_start) * cols + right];
+                            for (pixel, &[r, g, b, a]) in dst.iter_mut().zip(src) {
+                                *pixel = [r.min(a), g.min(a), b.min(a), a];
+                            }
+                        }
+                    }
+                    return;
+                }
                 let sum = &mut band_sum[..band_rows * cols];
                 sum.fill(CLEAR);
                 for &pi in list {
                     let p = &pieces[pi as usize];
                     let left = p.left as usize;
                     let right = p.right as usize;
+                    let width = right - left;
                     let top = (p.top as usize).max(y_start);
                     let bottom = (p.bottom as usize).min(y_end);
-                    let sample_at = |axis: usize, offset: f32| {
-                        (p.origin[axis] + offset * block) * content.density[axis] + content.origin[axis] - 0.5
-                    };
-                    let source = |axis: usize, pixel: usize| {
-                        let point = (pixel as f32 + 0.5 - content.origin[axis]) / content.density[axis];
-                        sample_at(axis, ((point - p.center[axis] + p.half) / (2. * p.half)).clamp(0., 1.))
-                    };
+                    if p.flags & FLAG_EXACT_STILL != 0 {
+                        for y in top..bottom {
+                            let src = &content.pixels[y * cols + left..y * cols + right];
+                            let start = (y - y_start) * cols + left;
+                            let dst = &mut sum[start..start + width];
+                            for (under, &[rb, gb, bb, ab]) in dst.iter_mut().zip(src) {
+                                if (rb | gb | bb | ab) == 0 {
+                                    continue;
+                                }
+                                let a = U8_INV255[usize::from(ab)];
+                                let r = U8_INV255[usize::from(rb.min(ab))];
+                                let g = U8_INV255[usize::from(gb.min(ab))];
+                                let b = U8_INV255[usize::from(bb.min(ab))];
+                                if ab == 255 || *under == CLEAR {
+                                    *under = [r, g, b, a];
+                                } else {
+                                    let inv = 1. - a;
+                                    *under = [
+                                        r + under[0] * inv,
+                                        g + under[1] * inv,
+                                        b + under[2] * inv,
+                                        a + under[3] * inv,
+                                    ];
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    let span = 2. * p.half;
+                    let orig0 = p.origin[0];
+                    let orig1 = p.origin[1];
+                    let c0 = p.center[0];
+                    let c1 = p.center[1];
+                    let half = p.half;
                     let h_slice = &mut horizontal[left..right];
                     for (i, value) in h_slice.iter_mut().enumerate() {
-                        *value = source(0, left + i);
+                        let point = ((left + i) as f32 + 0.5 - ox) / dx;
+                        *value = (orig0 + ((point - c0 + half) / span).clamp(0., 1.) * block) * dx + ox - 0.5;
                     }
-                    let plain = p.alpha == 1. && p.glow == 0.;
+                    let plain = p.flags & FLAG_PLAIN != 0;
+                    let pa = p.alpha;
+                    let pg = p.glow;
                     for y in top..bottom {
-                        let Some(row) = content.scatter_row(source(1, y)) else { continue };
+                        let point_y = (y as f32 + 0.5 - oy) / dy;
+                        let sy = (orig1 + ((point_y - c1 + half) / span).clamp(0., 1.) * block) * dy + oy - 0.5;
+                        let Some(row) = content.scatter_row(sy) else { continue };
                         let start = (y - y_start) * cols + left;
-                        for (under, &x) in sum[start..].iter_mut().zip(h_slice.iter()) {
-                            let mut color = row.sample::<4>(x);
-                            let alpha = color[3];
-                            if plain {
+                        let dst = &mut sum[start..start + width];
+                        if plain {
+                            for (under, &x) in dst.iter_mut().zip(h_slice.iter()) {
+                                let color = row.sample_rgba(x);
                                 if color == CLEAR {
                                     continue;
                                 }
-                                for v in &mut color[..3] {
-                                    *v = v.min(alpha);
-                                }
+                                let alpha = color[3];
+                                let cr = color[0].min(alpha);
+                                let cg = color[1].min(alpha);
+                                let cb = color[2].min(alpha);
                                 if alpha == 1. || *under == CLEAR {
-                                    *under = color;
-                                    continue;
+                                    *under = [cr, cg, cb, alpha];
+                                } else {
+                                    let inv = 1. - alpha;
+                                    *under = [
+                                        cr + under[0] * inv,
+                                        cg + under[1] * inv,
+                                        cb + under[2] * inv,
+                                        alpha + under[3] * inv,
+                                    ];
                                 }
-                            } else {
-                                let glow = p.glow * alpha;
-                                color = from_fn(|i| if i < 3 { (color[i] + glow).min(alpha) * p.alpha } else { alpha * p.alpha });
                             }
-                            *under = from_fn(|i| color[i] + under[i] * (1. - color[3]));
+                        } else {
+                            for (under, &x) in dst.iter_mut().zip(h_slice.iter()) {
+                                let color = row.sample_rgba(x);
+                                let alpha = color[3];
+                                let glow = pg * alpha;
+                                let cr = (color[0] + glow).min(alpha) * pa;
+                                let cg = (color[1] + glow).min(alpha) * pa;
+                                let cb = (color[2] + glow).min(alpha) * pa;
+                                let ca = alpha * pa;
+                                let inv = 1. - ca;
+                                *under = [
+                                    cr + under[0] * inv,
+                                    cg + under[1] * inv,
+                                    cb + under[2] * inv,
+                                    ca + under[3] * inv,
+                                ];
+                            }
                         }
                     }
                 }
@@ -1825,8 +2471,11 @@ impl BuiltinShade<'_> {
                     if color[3] == 0. {
                         continue;
                     }
-                    let [r, g, b, a] = color.map(|v| (v.clamp(0., 1.) * 255. + 0.5) as u8);
-                    *pixel = [r.min(a), g.min(a), b.min(a), a];
+                    let a = (color[3].max(0.).min(1.) * 255. + 0.5) as u8;
+                    let r = ((color[0].max(0.).min(1.) * 255. + 0.5) as u8).min(a);
+                    let g = ((color[1].max(0.).min(1.) * 255. + 0.5) as u8).min(a);
+                    let b = ((color[2].max(0.).min(1.) * 255. + 0.5) as u8).min(a);
+                    *pixel = [r, g, b, a];
                 }
             },
         );
@@ -1848,6 +2497,12 @@ impl BuiltinShade<'_> {
         let mut total = 0.;
         let mut min_dy = isize::MAX;
         let mut max_dy = isize::MIN;
+        let mut min_dx = isize::MAX;
+        let mut max_dx = isize::MIN;
+        let mut rays_ok = radius.is_finite()
+            && strength.is_finite()
+            && strength >= 0.
+            && light.iter().all(|v| v.is_finite() && (0. ..=1.).contains(v));
         for ring in 1..=RINGS {
             let (reach, weight) = (radius * ring as f32 / RINGS as f32, 1. - (ring - 1) as f32 * 0.3);
             for ray in 0..RAYS {
@@ -1859,7 +2514,35 @@ impl BuiltinShade<'_> {
                 let w10 = across * (1. - down) * weight;
                 let w01 = (1. - across) * down * weight;
                 let w11 = across * down * weight;
+                if !(x.is_finite()
+                    && y.is_finite()
+                    && x.abs() <= 4096.
+                    && y.abs() <= 4096.
+                    && w00.is_finite()
+                    && w10.is_finite()
+                    && w01.is_finite()
+                    && w11.is_finite()
+                    && w00 >= 0.
+                    && w10 >= 0.
+                    && w01 >= 0.
+                    && w11 >= 0.
+                    && w00 <= 1.
+                    && w10 <= 1.
+                    && w01 <= 1.
+                    && w11 <= 1.)
+                {
+                    rays_ok = false;
+                }
+                let dx = left as isize;
                 let dy = top as isize;
+                if w00 != 0. || w01 != 0. {
+                    min_dx = min_dx.min(dx);
+                    max_dx = max_dx.max(dx);
+                }
+                if w10 != 0. || w11 != 0. {
+                    min_dx = min_dx.min(dx + 1);
+                    max_dx = max_dx.max(dx + 1);
+                }
                 if w00 != 0. || w10 != 0. {
                     min_dy = min_dy.min(dy);
                     max_dy = max_dy.max(dy);
@@ -1868,8 +2551,376 @@ impl BuiltinShade<'_> {
                     min_dy = min_dy.min(dy + 1);
                     max_dy = max_dy.max(dy + 1);
                 }
-                rays.push(RayTap { dx: left as isize, dy, w00, w10, w01, w11 });
+                rays.push(RayTap { dx, dy, w00, w10, w01, w11 });
                 total += weight;
+            }
+        }
+        if rays_ok && total.is_finite() && total > 0. && min_dx <= max_dx && min_dy <= max_dy {
+            let is_zero_light = strength == 0. || (light[0] == 0. && light[1] == 0. && light[2] == 0. && light[3] == 0.);
+            if is_zero_light {
+                let mut out = vec![0u8; content.pixels.len() * 4];
+                for (dst_p, &[r, g, b, a]) in out.as_chunks_mut::<4>().0.iter_mut().zip(content.pixels) {
+                    *dst_p = [r.min(a), g.min(a), b.min(a), a];
+                }
+                return out;
+            }
+            if max_dx - min_dx <= 512 && max_dy - min_dy <= 512 {
+                let mut raw_taps: Vec<(isize, isize, f32)> = Vec::with_capacity(RINGS * RAYS * 4);
+                let mut raw_count = 0usize;
+                for &ray in &rays {
+                    for (dy, dx, w) in [
+                        (ray.dy, ray.dx, ray.w00),
+                        (ray.dy, ray.dx + 1, ray.w10),
+                        (ray.dy + 1, ray.dx, ray.w01),
+                        (ray.dy + 1, ray.dx + 1, ray.w11),
+                    ] {
+                        if w == 0. {
+                            continue;
+                        }
+                        raw_count += 1;
+                        raw_taps.push((dy, dx, w));
+                    }
+                }
+                if !raw_taps.is_empty() {
+                    let cols = content.columns;
+                    let rows = content.rows;
+                    let pad_l = (-min_dx).max(0) as usize;
+                    let pad_r = max_dx.max(0) as usize;
+                    let stride = cols.saturating_add(pad_l).saturating_add(pad_r);
+                    let ring_h = (max_dy - min_dy + 1) as usize;
+                    if stride <= cols.saturating_add(512) && ring_h.saturating_mul(stride) <= 2_000_000 {
+                        raw_taps.sort_unstable_by_key(|&(dy, dx, _)| (dy, dx));
+                        let mut merged: Vec<(isize, isize, f64)> = Vec::with_capacity(raw_taps.len());
+                        for (dy, dx, w) in raw_taps {
+                            if let Some(last) = merged.last_mut() && last.0 == dy && last.1 == dx {
+                                last.2 += f64::from(w);
+                            } else {
+                                merged.push((dy, dx, f64::from(w)));
+                            }
+                        }
+                        let pad_l_i = pad_l as isize;
+                        let mut taps: Vec<(usize, f32)> = Vec::with_capacity(merged.len());
+                        let mut row_groups: Vec<(isize, usize, usize)> = Vec::new();
+                        let mut rel_pos = 0.0f64;
+                        let mut rel_neg = 0.0f64;
+                        let mut merged_count = 0usize;
+                        let mut merged_ok = true;
+                        for (dy, dx, w_f64) in merged {
+                            let wm = w_f64 as f32;
+                            if !wm.is_finite() || wm <= 0. {
+                                merged_ok = false;
+                                break;
+                            }
+                            let diff = w_f64 - f64::from(wm);
+                            if diff > 0. {
+                                rel_pos = rel_pos.max(diff / w_f64);
+                            } else if diff < 0. {
+                                rel_neg = rel_neg.max((-diff) / w_f64);
+                            }
+                            let rel_x = (pad_l_i + dx) as usize;
+                            merged_count += 1;
+                            if let Some(last_g) = row_groups.last_mut() && last_g.0 == dy {
+                                taps.push((rel_x, wm));
+                                last_g.2 = taps.len();
+                            } else {
+                                let start = taps.len();
+                                taps.push((rel_x, wm));
+                                row_groups.push((dy, start, start + 1));
+                            }
+                        }
+                        if merged_ok && merged_count > 0 {
+                        let u = f64::from(f32::EPSILON) * 0.5;
+                        let m = raw_count as f64 + 1.0;
+                        let k_cnt = merged_count as f64 + 1.0;
+                        let gamma_m = (m * u) / (1.0 - m * u);
+                        let gamma_k = (k_cnt * u) / (1.0 - k_cnt * u);
+                        let ratio_lo = (1.0 - gamma_m) / ((1.0 + gamma_k) * (1.0 + rel_neg));
+                        let ratio_hi = (1.0 + gamma_m) / ((1.0 - gamma_k) * (1.0 - rel_pos));
+                        let k_f = f64::from(strength) * 1.5 / f64::from(total);
+                        let s_lo = (k_f * ratio_lo * (1.0 - 2.0e-6)) as f32;
+                        let s_hi = (k_f * ratio_hi * (1.0 + 2.0e-6)) as f32;
+                        let e_pad = ((m + k_cnt) * f64::from(f32::MIN_POSITIVE) * k_f + 1.0e-5) as f32;
+                        let sat_sq = if s_lo > 0. {
+                            ((255.0 + f64::from(e_pad)) / f64::from(s_lo) * (1.0 + 1.0e-5)) as f32
+                        } else {
+                            f32::INFINITY
+                        };
+                        let rows_i = rows as isize;
+                        let cols_i = cols as isize;
+                        let ring_h_i = ring_h as isize;
+                        let work = content.pixels.len().saturating_mul(merged_count.max(1));
+                        let n_workers = par_workers(work, rows, 500_000, 1_500_000).min(10);
+                        let band = if n_workers < 2 {
+                            rows.max(1)
+                        } else {
+                            rows.div_ceil(n_workers).max(32)
+                        };
+                        let mut out = vec![0u8; content.pixels.len() * 4];
+                        let dst = out.as_chunks_mut::<4>().0;
+                        let ref_pixel = |y: usize, x: usize| -> f32 {
+                            let yi = y as isize;
+                            let xi = x as isize;
+                            let mut sum = 0.0f32;
+                            for &ray in &rays {
+                                let y0 = yi + ray.dy;
+                                if y0 >= 0 && y0 < rows_i {
+                                    let row = &content.pixels[y0 as usize * cols..y0 as usize * cols + cols];
+                                    if ray.w00 != 0. {
+                                        let sx = xi + ray.dx;
+                                        if sx >= 0 && sx < cols_i {
+                                            sum += f32::from(row[sx as usize][3]) * ray.w00;
+                                        }
+                                    }
+                                    if ray.w10 != 0. {
+                                        let sx = xi + ray.dx + 1;
+                                        if sx >= 0 && sx < cols_i {
+                                            sum += f32::from(row[sx as usize][3]) * ray.w10;
+                                        }
+                                    }
+                                }
+                                let y1 = y0 + 1;
+                                if y1 >= 0 && y1 < rows_i {
+                                    let row = &content.pixels[y1 as usize * cols..y1 as usize * cols + cols];
+                                    if ray.w01 != 0. {
+                                        let sx = xi + ray.dx;
+                                        if sx >= 0 && sx < cols_i {
+                                            sum += f32::from(row[sx as usize][3]) * ray.w01;
+                                        }
+                                    }
+                                    if ray.w11 != 0. {
+                                        let sx = xi + ray.dx + 1;
+                                        if sx >= 0 && sx < cols_i {
+                                            sum += f32::from(row[sx as usize][3]) * ray.w11;
+                                        }
+                                    }
+                                }
+                            }
+                            sum
+                        };
+                        struct Slab {
+                            data: Vec<f32>,
+                            row_y: Vec<isize>,
+                            row_span: Vec<Option<(usize, usize)>>,
+                            flat_taps: Vec<(usize, f32)>,
+                            near: Vec<f32>,
+                        }
+                        let tap_cap = taps.len();
+                        par_strips_with(
+                            dst.chunks_mut(band * cols).zip(content.pixels.chunks(band * cols)).enumerate(),
+                            n_workers,
+                            || Slab {
+                                data: vec![0.0f32; ring_h * stride],
+                                row_y: vec![isize::MIN; ring_h],
+                                row_span: vec![None; ring_h],
+                                flat_taps: Vec::with_capacity(tap_cap),
+                                near: vec![0.0f32; cols],
+                            },
+                            |slab: &mut Slab, (bi, (out_chunk, src_chunk))| {
+                                let y0 = bi * band;
+                                for (ly, (out_row, src_row)) in out_chunk
+                                    .chunks_exact_mut(cols)
+                                    .zip(src_chunk.chunks_exact(cols))
+                                    .enumerate()
+                                {
+                                    let y = y0 + ly;
+                                    let yi = y as isize;
+                                    slab.flat_taps.clear();
+                                    let mut span_lo = cols;
+                                    let mut span_hi = 0usize;
+                                    for &(dy, start, end) in &row_groups {
+                                        let sy = yi + dy;
+                                        if sy < 0 || sy >= rows_i {
+                                            continue;
+                                        }
+                                        let slot = sy.rem_euclid(ring_h_i) as usize;
+                                        if slab.row_y[slot] != sy {
+                                            slab.row_y[slot] = sy;
+                                            let srow = &content.pixels[sy as usize * cols..sy as usize * cols + cols];
+                                            if let Some(first) = srow.iter().position(|p| p[3] != 0) {
+                                                let last = srow.iter().rposition(|p| p[3] != 0).unwrap_or(first);
+                                                let base = slot * stride + pad_l;
+                                                slab.data[base..base + first].fill(0.);
+                                                for (dst_a, p) in slab.data[base + first..base + last + 1]
+                                                    .iter_mut()
+                                                    .zip(&srow[first..=last])
+                                                {
+                                                    *dst_a = f32::from(p[3]);
+                                                }
+                                                slab.data[base + last + 1..base + cols].fill(0.);
+                                                slab.row_span[slot] = Some((first, last));
+                                            } else {
+                                                slab.row_span[slot] = None;
+                                            }
+                                        }
+                                        if let Some((first, last)) = slab.row_span[slot] {
+                                            let row_off = slot * stride;
+                                            for &(rel_x, wm) in &taps[start..end] {
+                                                slab.flat_taps.push((row_off + rel_x, wm));
+                                            }
+                                            span_lo = span_lo.min(first);
+                                            span_hi = span_hi.max(last);
+                                        }
+                                    }
+                                    if slab.flat_taps.is_empty() {
+                                        for (dst_p, &[r, g, b, a]) in out_row.iter_mut().zip(src_row) {
+                                            *dst_p = [r.min(a), g.min(a), b.min(a), a];
+                                        }
+                                        continue;
+                                    }
+                                    let active_x0 = (span_lo as isize - max_dx).max(0) as usize;
+                                    let active_x1 = ((span_hi as isize - min_dx + 1).max(0) as usize).min(cols);
+                                    for (dst_p, &[r, g, b, a]) in out_row[..active_x0].iter_mut().zip(&src_row[..active_x0]) {
+                                        *dst_p = [r.min(a), g.min(a), b.min(a), a];
+                                    }
+                                    for (dst_p, &[r, g, b, a]) in out_row[active_x1..].iter_mut().zip(&src_row[active_x1..]) {
+                                        *dst_p = [r.min(a), g.min(a), b.min(a), a];
+                                    }
+                                    if active_x0 >= active_x1 {
+                                        continue;
+                                    }
+                                    let data = &slab.data;
+                                    let flat = &slab.flat_taps;
+                                    let mut cur = active_x0;
+                                    while cur < active_x1 {
+                                        let mut rx0 = cur;
+                                        while rx0 < active_x1 && src_row[rx0][3] == 255 {
+                                            rx0 += 1;
+                                        }
+                                        if rx0 > cur {
+                                            out_row[cur..rx0].copy_from_slice(&src_row[cur..rx0]);
+                                        }
+                                        if rx0 >= active_x1 {
+                                            break;
+                                        }
+                                        let mut rx1 = rx0 + 1;
+                                        let mut op_run = 0usize;
+                                        while rx1 < active_x1 {
+                                            if src_row[rx1][3] == 255 {
+                                                op_run += 1;
+                                                if op_run == 16 {
+                                                    rx1 -= 15;
+                                                    break;
+                                                }
+                                            } else {
+                                                op_run = 0;
+                                            }
+                                            rx1 += 1;
+                                        }
+                                        let rlen = rx1 - rx0;
+                                        let near_s = &mut slab.near[..rlen];
+                                        near_s.fill(0.);
+                                        let mut it8 = flat.chunks_exact(8);
+                                        for chunk in &mut it8 {
+                                            let (o0, w0) = chunk[0];
+                                            let (o1, w1) = chunk[1];
+                                            let (o2, w2) = chunk[2];
+                                            let (o3, w3) = chunk[3];
+                                            let (o4, w4) = chunk[4];
+                                            let (o5, w5) = chunk[5];
+                                            let (o6, w6) = chunk[6];
+                                            let (o7, w7) = chunk[7];
+                                            let s0 = &data[o0 + rx0..o0 + rx1];
+                                            let s1 = &data[o1 + rx0..o1 + rx1];
+                                            let s2 = &data[o2 + rx0..o2 + rx1];
+                                            let s3 = &data[o3 + rx0..o3 + rx1];
+                                            let s4 = &data[o4 + rx0..o4 + rx1];
+                                            let s5 = &data[o5 + rx0..o5 + rx1];
+                                            let s6 = &data[o6 + rx0..o6 + rx1];
+                                            let s7 = &data[o7 + rx0..o7 + rx1];
+                                            for (sum, (((&v0, &v1), (&v2, &v3)), ((&v4, &v5), (&v6, &v7)))) in near_s
+                                                .iter_mut()
+                                                .zip(
+                                                    s0.iter()
+                                                        .zip(s1)
+                                                        .zip(s2.iter().zip(s3))
+                                                        .zip(s4.iter().zip(s5).zip(s6.iter().zip(s7))),
+                                                )
+                                            {
+                                                let a = (v0 * w0 + v1 * w1) + (v2 * w2 + v3 * w3);
+                                                let b = (v4 * w4 + v5 * w5) + (v6 * w6 + v7 * w7);
+                                                *sum += a + b;
+                                            }
+                                        }
+                                        let mut it4 = it8.remainder().chunks_exact(4);
+                                        for chunk in &mut it4 {
+                                            let (o0, w0) = chunk[0];
+                                            let (o1, w1) = chunk[1];
+                                            let (o2, w2) = chunk[2];
+                                            let (o3, w3) = chunk[3];
+                                            let s0 = &data[o0 + rx0..o0 + rx1];
+                                            let s1 = &data[o1 + rx0..o1 + rx1];
+                                            let s2 = &data[o2 + rx0..o2 + rx1];
+                                            let s3 = &data[o3 + rx0..o3 + rx1];
+                                            for (sum, ((&v0, &v1), (&v2, &v3))) in near_s
+                                                .iter_mut()
+                                                .zip(s0.iter().zip(s1).zip(s2.iter().zip(s3)))
+                                            {
+                                                *sum += (v0 * w0 + v1 * w1) + (v2 * w2 + v3 * w3);
+                                            }
+                                        }
+                                        for &(o, w) in it4.remainder() {
+                                            let s = &data[o + rx0..o + rx1];
+                                            for (sum, &v) in near_s.iter_mut().zip(s) {
+                                                *sum += v * w;
+                                            }
+                                        }
+                                        let out_run = &mut out_row[rx0..rx1];
+                                        let src_run = &src_row[rx0..rx1];
+                                        for (i, (dst_p, (pixel, &sq))) in
+                                            out_run.iter_mut().zip(src_run.iter().zip(near_s.iter())).enumerate()
+                                        {
+                                            let [rb, gb, bb, ab] = *pixel;
+                                            if ab == 255 || sq == 0. {
+                                                *dst_p = [rb.min(ab), gb.min(ab), bb.min(ab), ab];
+                                                continue;
+                                            }
+                                            let oma = 1. - U8_NORM[usize::from(ab)];
+                                            if sq >= sat_sq {
+                                                let halo = 255. * oma;
+                                                let r = (f32::from(rb) + light[0] * halo + 0.5) as u8;
+                                                let g = (f32::from(gb) + light[1] * halo + 0.5) as u8;
+                                                let b = (f32::from(bb) + light[2] * halo + 0.5) as u8;
+                                                let a = (f32::from(ab) + light[3] * halo + 0.5) as u8;
+                                                *dst_p = [r.min(a), g.min(a), b.min(a), a];
+                                                continue;
+                                            }
+                                            let h0_lo = (sq * s_lo - e_pad).max(0.).min(255.);
+                                            let h0_hi = (sq * s_hi + e_pad).min(255.);
+                                            let halo_lo = h0_lo * oma;
+                                            let halo_hi = h0_hi * oma;
+                                            let pr = f32::from(rb);
+                                            let pg = f32::from(gb);
+                                            let pb = f32::from(bb);
+                                            let pa = f32::from(ab);
+                                            let ri = (pr + light[0] * halo_lo + 0.5) as u8;
+                                            let gi = (pg + light[1] * halo_lo + 0.5) as u8;
+                                            let bi = (pb + light[2] * halo_lo + 0.5) as u8;
+                                            let ai = (pa + light[3] * halo_lo + 0.5) as u8;
+                                            if ri == (pr + light[0] * halo_hi + 0.5) as u8
+                                                && gi == (pg + light[1] * halo_hi + 0.5) as u8
+                                                && bi == (pb + light[2] * halo_hi + 0.5) as u8
+                                                && ai == (pa + light[3] * halo_hi + 0.5) as u8
+                                            {
+                                                *dst_p = [ri.min(ai), gi.min(ai), bi.min(ai), ai];
+                                            } else {
+                                                let n = ref_pixel(y, rx0 + i);
+                                                let halo = (n / total * strength * 1.5).min(255.) * oma;
+                                                let r = (pr + light[0] * halo + 0.5) as u8;
+                                                let g = (pg + light[1] * halo + 0.5) as u8;
+                                                let b = (pb + light[2] * halo + 0.5) as u8;
+                                                let a = (pa + light[3] * halo + 0.5) as u8;
+                                                *dst_p = [r.min(a), g.min(a), b.min(a), a];
+                                            }
+                                        }
+                                        cur = rx1;
+                                    }
+                                }
+                            },
+                        );
+                        return out;
+                        }
+                    }
+                }
             }
         }
         let cols = content.columns;
@@ -3081,5 +4132,524 @@ mod tests {
             passes: &[],
         };
         assert_eq!(qa_shade.shimmer(&qa_content), baseline_shimmer(&qa_shade, &qa_content));
+    }
+
+    #[test]
+    fn glow_matches_reference_bit_for_bit() {
+        let glow_ref = |shade: &BuiltinShade<'_>, content: &Content<'_>| -> Vec<u8> {
+            let (light, radius, strength) = (
+                premultiplied(shade.arguments[0], WHITE),
+                shade.number(1, 6.).clamp(1., 24.),
+                shade.number(2, 0.8).clamp(0., 2.),
+            );
+            let mut rays = Vec::with_capacity(RINGS * RAYS);
+            let mut total = 0.0f32;
+            for ring in 1..=RINGS {
+                let (reach, weight) = (radius * ring as f32 / RINGS as f32, 1. - (ring - 1) as f32 * 0.3);
+                for ray in 0..RAYS {
+                    let (sin, cos) = ((ray as f32 + ring as f32 * 0.5) * TAU / RAYS as f32).sin_cos();
+                    let (x, y) = (cos * reach * content.density[0], sin * reach * content.density[1]);
+                    let (left, top) = (floor(x), floor(y));
+                    let (across, down) = (x - left, y - top);
+                    rays.push((
+                        left as isize,
+                        top as isize,
+                        (1. - across) * (1. - down) * weight,
+                        across * (1. - down) * weight,
+                        (1. - across) * down * weight,
+                        across * down * weight,
+                    ));
+                    total += weight;
+                }
+            }
+            let cols = content.columns;
+            let rows = content.rows;
+            let mut out = vec![0u8; content.pixels.len() * 4];
+            if content.pixels.iter().all(|p| p[3] == 0) {
+                return out;
+            }
+            let alpha = |y: isize, x: isize| -> f32 {
+                if y < 0 || x < 0 || y >= rows as isize || x >= cols as isize {
+                    0.
+                } else {
+                    f32::from(content.pixels[y as usize * cols + x as usize][3])
+                }
+            };
+            let row_spans: Vec<Option<(isize, isize)>> = content
+                .pixels
+                .chunks_exact(cols)
+                .map(|row| {
+                    let first = row.iter().position(|p| p[3] != 0)? as isize;
+                    let last = row.iter().rposition(|p| p[3] != 0).unwrap_or(first as usize) as isize;
+                    Some((first, last))
+                })
+                .collect();
+            for y in 0..rows {
+                let yi = y as isize;
+                let mut touched = false;
+                for &(dx, dy, w00, w10, w01, w11) in &rays {
+                    let check = |ry: isize, sx: isize, w: f32| -> bool {
+                        if w == 0. || ry < 0 || ry >= rows as isize {
+                            return false;
+                        }
+                        if let Some((f, l)) = row_spans[ry as usize] {
+                            let lo = f - sx;
+                            let hi = l - sx;
+                            hi >= 0 && lo < cols as isize
+                        } else {
+                            false
+                        }
+                    };
+                    touched |= check(yi + dy, dx, w00)
+                        || check(yi + dy, dx + 1, w10)
+                        || check(yi + dy + 1, dx, w01)
+                        || check(yi + dy + 1, dx + 1, w11);
+                }
+                if !touched {
+                    for x in 0..cols {
+                        let [r, g, b, a] = content.pixels[y * cols + x];
+                        let i = (y * cols + x) * 4;
+                        out[i..i + 4].copy_from_slice(&[r.min(a), g.min(a), b.min(a), a]);
+                    }
+                    continue;
+                }
+                for x in 0..cols {
+                    let xi = x as isize;
+                    let mut n = 0.0f32;
+                    for &(dx, dy, w00, w10, w01, w11) in &rays {
+                        let add = |n: &mut f32, ry: isize, sx: isize, w: f32| {
+                            if w == 0. || ry < 0 || ry >= rows as isize {
+                                return;
+                            }
+                            if let Some((f, l)) = row_spans[ry as usize] {
+                                let tx = xi + sx;
+                                if tx >= f && tx <= l {
+                                    *n += alpha(ry, tx) * w;
+                                }
+                            }
+                        };
+                        add(&mut n, yi + dy, dx, w00);
+                        add(&mut n, yi + dy, dx + 1, w10);
+                        add(&mut n, yi + dy + 1, dx, w01);
+                        add(&mut n, yi + dy + 1, dx + 1, w11);
+                    }
+                    let pixel = content.pixels[y * cols + x];
+                    let i = (y * cols + x) * 4;
+                    let halo = (n / total * strength * 1.5).min(255.) * (1. - f32::from(pixel[3]) / 255.);
+                    let r = (f32::from(pixel[0]) + light[0] * halo + 0.5) as u8;
+                    let g = (f32::from(pixel[1]) + light[1] * halo + 0.5) as u8;
+                    let b = (f32::from(pixel[2]) + light[2] * halo + 0.5) as u8;
+                    let a = (f32::from(pixel[3]) + light[3] * halo + 0.5) as u8;
+                    out[i..i + 4].copy_from_slice(&[r.min(a), g.min(a), b.min(a), a]);
+                }
+            }
+            out
+        };
+        let lights: &[[f32; 4]] = &[
+            [1., 1., 1., 1.],
+            [0., 0., 0., 0.],
+            [0., 0., 0., 1.],
+            [1., 0.7, 0.2, 0.9],
+            [0.33, 0.67, 0.91, 0.45],
+            [-0.0, -0.0, -0.0, 0.5],
+            [-0.5, 0.5, 1.5, 0.8],
+            [2., 2., 2., 1.],
+            [1e-20, 1e-20, 1e-20, 1e-20],
+            [f32::NAN, 0., 0., 1.],
+            [f32::INFINITY, 0., 0., 1.],
+        ];
+        let configs: &[(f32, f32, [f32; 2], [f32; 2])] = &[
+            (6., 0.8, [1., 1.], [0., 0.]),
+            (0., 0., [1., 1.], [0., 0.]),
+            (1., -0.0, [1., 1.], [-0., -0.]),
+            (2.5, 1e-30, [1.5, 2.0], [-100.5, 200.25]),
+            (12., 1.2, [2., 2.], [1e20, -1e20]),
+            (24., 2.0, [1., 1.], [0., 0.]),
+            (24., 5.0, [3., 1.], [0., 0.]),
+            (6., 0.001, [1e-6, 1e-6], [0., 0.]),
+            (6., 0.8, [1e-30, 1.], [0., 0.]),
+            (6., 0.8, [500., 500.], [0., 0.]),
+            (f32::NAN, 1., [1., 1.], [0., 0.]),
+            (6., f32::NAN, [1., 1.], [0., 0.]),
+            (f32::INFINITY, 1., [1., 1.], [0., 0.]),
+            (6., f32::INFINITY, [1., 1.], [0., 0.]),
+            (6., f32::NEG_INFINITY, [1., 1.], [0., 0.]),
+            (6., -1., [1., 1.], [0., 0.]),
+        ];
+        for &(w, h) in &[(1usize, 1usize), (1, 64), (64, 1), (3, 7), (31, 33), (63, 65), (65, 65), (129, 67)] {
+            for mode in 0..4 {
+                let mut pixels = Vec::with_capacity(w * h);
+                let mut s = 0x1234_5678_9abc_def0u64 ^ ((w as u64) << 32) ^ (h as u64) ^ (mode as u64 * 7);
+                let mut next_u8 = || -> u8 {
+                    s ^= s << 13;
+                    s ^= s >> 7;
+                    s ^= s << 17;
+                    (s >> 24) as u8
+                };
+                for i in 0..w * h {
+                    let a = match mode {
+                        0 => 0,
+                        1 => 255,
+                        2 => if (i / w) == h / 2 && (i % w) == w / 2 { 255 } else if i % 7 == 0 { next_u8() } else { 0 },
+                        _ => next_u8(),
+                    };
+                    pixels.push([next_u8(), next_u8(), next_u8(), a]);
+                }
+                for (ci, &(radius, strength, density, origin)) in configs.iter().enumerate() {
+                    let content = Content {
+                        pixels: &pixels,
+                        columns: w,
+                        rows: h,
+                        origin,
+                        density,
+                    };
+                    let light = lights[ci % lights.len()];
+                    let shade = BuiltinShade {
+                        kind: Builtin::Glow,
+                        time: 0.,
+                        size: [w as f32 / density[0], h as f32 / density[1]],
+                        arguments: arguments(&[light, [radius, 0., 0., 0.], [strength, 0., 0., 0.]]),
+                        starts: &[],
+                        columns: 0,
+                        passes: &[],
+                    };
+                    let got = shade.draw_base(&content).unwrap();
+                    let expected = glow_ref(&shade, &content);
+                    assert_eq!(got, expected, "glow mismatch {w}x{h} mode={mode} ci={ci} r={radius} s={strength} d={density:?}");
+                }
+            }
+        }
+        let mut edge_pixels = vec![[0u8; 4]; 64 * 64];
+        for y in 0..64 {
+            for x in 0..64 {
+                let a = if (y + x) % 2 == 0 { 255 } else { ((y * 17 + x * 31) % 256) as u8 };
+                edge_pixels[y * 64 + x] = [255, 128, 0, a];
+            }
+        }
+        let edge_content = Content {
+            pixels: &edge_pixels,
+            columns: 64,
+            rows: 64,
+            origin: [0., 0.],
+            density: [1., 1.],
+        };
+        for &light in lights {
+            for &strength in &[0.0, 0.25, 0.5, 0.75, 0.8, 1.0, 1.5, 2.0] {
+                let shade = BuiltinShade {
+                    kind: Builtin::Glow,
+                    time: 0.,
+                    size: [64., 64.],
+                    arguments: arguments(&[light, [6., 0., 0., 0.], [strength, 0., 0., 0.]]),
+                    starts: &[],
+                    columns: 0,
+                    passes: &[],
+                };
+                assert_eq!(shade.draw_base(&edge_content).unwrap(), glow_ref(&shade, &edge_content));
+            }
+        }
+    }
+
+    #[test]
+    fn mosaic_fast_path_matches_reference_across_sizes_and_edges() {
+        let baseline_mosaic = |shade: &BuiltinShade<'_>, content: &Content<'_>| -> Vec<u8> {
+            let grid: [f32; 2] = from_fn(|i| shade.arguments[0][i].floor().max(1.));
+            let (step, coarse, fine) = (shade.number(1, 0.08), positive(shade.arguments[2][0], 2.), positive(shade.arguments[2][1], 4.));
+            let cell: [f32; 2] = from_fn(|i| shade.size[i] / grid[i]);
+            let rows = shade.starts.len().checked_div(shade.columns).unwrap_or(0);
+            let width = content.columns;
+            let point = |index: usize, axis: usize| (index as f32 + 0.5 - content.origin[axis]) / content.density[axis];
+            let mut out = vec![0; content.pixels.len() * 4];
+            let pixels = out.as_chunks_mut::<4>().0;
+            let clamp = |[r, g, b, a]: [u8; 4]| [r.min(a), g.min(a), b.min(a), a];
+            let reveal = |line: &mut [[u8; 4]], start: usize| {
+                for (pixel, &source) in line.iter_mut().zip(&content.pixels[start..]) {
+                    *pixel = clamp(source);
+                }
+            };
+            let at = |v: f32, i: usize, count: usize| {
+                let index = floor(v / cell[i]).max(0.).min(grid[i] - 1.);
+                (((index + 0.5) / grid[i] * count as f32) as usize).min(count - 1)
+            };
+            let stage = shade.time / step;
+            let mut runs = Vec::new();
+            if rows == 0 {
+                if stage < 0. {
+                    return out;
+                }
+                if stage >= 2. {
+                    reveal(pixels, 0);
+                    return out;
+                }
+                runs.push((0, width, 0));
+            } else {
+                let mut from = 0;
+                let mut column = at(point(0, 0), 0, shade.columns);
+                for x in 1..width {
+                    let next = at(point(x, 0), 0, shade.columns);
+                    if next != column {
+                        runs.push((from, x, column));
+                        from = x;
+                        column = next;
+                    }
+                }
+                runs.push((from, width, column));
+            }
+            let center = |v: f32, i: usize, parts: f32| {
+                let block = cell[i] / parts;
+                let shift = shade.arguments[3][i] * block;
+                (floor((v - shift) / block) + 0.5) * block + shift
+            };
+            let mut centers: [Option<Vec<f32>>; 2] = [None, None];
+            let mut previous: Option<(usize, [u32; 2])> = None;
+            for y in 0..content.rows {
+                let py = point(y, 1);
+                let row = if rows == 0 { 0 } else { at(py, 1, rows) };
+                let cy = [coarse, fine].map(|parts| center(py, 1, parts));
+                for &(from, to, column) in &runs {
+                    let stage = if rows == 0 { stage } else { (shade.time - shade.starts[row * shade.columns + column]) / step };
+                    if stage < 0. {
+                        continue;
+                    }
+                    let start = y * width + from;
+                    let end = y * width + to;
+                    if stage >= 2. {
+                        reveal(&mut pixels[start..end], start);
+                        continue;
+                    }
+                    let kind = if stage < 1. { 0 } else { 1 };
+                    if let Some((last, ys)) = previous && last == row && ys[kind] == cy[kind].to_bits() {
+                        pixels.copy_within(start - width..end - width, start);
+                    } else {
+                        let xs = centers[kind].get_or_insert_with(|| {
+                            let parts = [coarse, fine][kind];
+                            (0..width).map(|x| center(point(x, 0), 0, parts)).collect()
+                        });
+                        let mut offset = start;
+                        for span in xs[from..to].chunk_by(|a, b| a.to_bits() == b.to_bits()) {
+                            let sample = content.sample([span[0], cy[kind]]).map(|v| (v * 255. + 0.5) as u8);
+                            pixels[offset..offset + span.len()].fill(clamp(sample));
+                            offset += span.len();
+                        }
+                    }
+                }
+                previous = Some((row, cy.map(f32::to_bits)));
+            }
+            out
+        };
+        let mut seed = 0xd6e8_feb8_6659_fd93u64;
+        let mut next = || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            seed
+        };
+        let times = [-0.2, -0.0, 0.0, 0.04, 0.08, 0.12, 0.16, 0.25, 0.5, 1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY];
+        let starts_4x3: [f32; 12] = [-0.5, 0.0, 0.06, 0.14, 0.22, 0.30, 0.02, 0.18, 0.40, 0.10, f32::NAN, f32::INFINITY];
+        let starts_hidden: [f32; 12] = [10.0; 12];
+        for &(w, h) in &[(1usize, 1usize), (17, 3), (32, 31), (64, 65), (97, 53)] {
+            for mode in 0..3 {
+                let pixels: Vec<[u8; 4]> = (0..w * h)
+                    .map(|i| {
+                        let v = next().to_le_bytes();
+                        let a = match mode {
+                            0 => 255,
+                            1 => 0,
+                            _ => match (i / 16) % 4 {
+                                0 => 0,
+                                1 => 255,
+                                _ => v[3],
+                            },
+                        };
+                        [v[0], v[1], v[2], a]
+                    })
+                    .collect();
+                for &(density, origin) in &[
+                    ([1.0, 1.0], [0.0, 0.0]),
+                    ([2.0, 2.0], [0.3, -1.7]),
+                    ([0.75, 1.25], [-0.0, 5.25]),
+                ] {
+                    let content = Content { pixels: &pixels, columns: w, rows: h, origin, density };
+                    let size = [w as f32 / density[0], h as f32 / density[1]];
+                    for &(starts, cols) in &[(&[][..], 0usize), (&starts_4x3[..], 4usize), (&starts_hidden[..], 4usize)] {
+                        for &shift in &[[0.0, 0.0, 0.0, 0.0], [0.25, -0.5, 0.0, 0.0]] {
+                            for &step in &[0.08, 0.0, f32::NAN] {
+                                for &time in &times {
+                                    let shade = BuiltinShade {
+                                        kind: Builtin::Mosaic,
+                                        time,
+                                        size,
+                                        arguments: arguments(&[[4.0, 3.0, 0.0, 0.0], [step, 0.0, 0.0, 0.0], [2.0, 4.0, 0.0, 0.0], shift]),
+                                        starts,
+                                        columns: cols,
+                                        passes: &[],
+                                    };
+                                    assert_eq!(
+                                        shade.draw_base(&content).unwrap(),
+                                        baseline_mosaic(&shade, &content),
+                                        "mosaic mismatch {w}x{h} mode={mode} d={density:?} o={origin:?} cols={cols} shift={shift:?} step={step} time={time}"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let edge_pixels: Vec<[u8; 4]> = (0..64 * 32).map(|i| [(i * 17) as u8, (i * 31) as u8, (i * 53) as u8, (i * 7) as u8]).collect();
+        for &(density, origin) in &[([1.0, -1.0], [0.0, 100.0]), ([-1.5, 0.5], [10.0, -5.0]), ([f32::MIN_POSITIVE, 2.0], [0.0, 0.0])] {
+            let content = Content { pixels: &edge_pixels, columns: 64, rows: 32, origin, density };
+            let shade = BuiltinShade {
+                kind: Builtin::Mosaic,
+                time: 0.12,
+                size: [64.0, 32.0],
+                arguments: arguments(&[[4.0, 2.0, 0.0, 0.0], [0.08, 0.0, 0.0, 0.0], [2.0, 4.0, 0.0, 0.0]]),
+                starts: &starts_4x3,
+                columns: 4,
+                passes: &[],
+            };
+            assert_eq!(shade.mosaic(&content), baseline_mosaic(&shade, &content));
+        }
+        let large_pixels: Vec<[u8; 4]> = (0..640 * 480)
+            .map(|i| {
+                let a = match (i / 16) % 4 {
+                    0 => 0,
+                    1 => 255,
+                    _ => (i * 29) as u8,
+                };
+                [(i * 13) as u8, (i * 37) as u8, (i * 71) as u8, a]
+            })
+            .collect();
+        let large_content = Content { pixels: &large_pixels, columns: 640, rows: 480, origin: [0.0, 0.0], density: [1.0, 1.0] };
+        for &(starts, cols, time) in &[
+            (&[][..], 0usize, 0.5),
+            (&[][..], 0usize, 0.04),
+            (&[][..], 0usize, 0.12),
+            (&starts_4x3[..], 4usize, 0.18),
+        ] {
+            let shade = BuiltinShade {
+                kind: Builtin::Mosaic,
+                time,
+                size: [640.0, 480.0],
+                arguments: arguments(&[[16.0, 12.0, 0.0, 0.0], [0.08, 0.0, 0.0, 0.0], [2.0, 4.0, 0.0, 0.0]]),
+                starts,
+                columns: cols,
+                passes: &[],
+            };
+            assert_eq!(shade.draw_base(&large_content).unwrap(), baseline_mosaic(&shade, &large_content));
+        }
+    }
+
+    #[test]
+    fn pixellate_fast_path_matches_reference_across_sizes_alphas_and_edges() {
+        let reference = |content: &Content<'_>, cell: f32| -> Vec<u8> {
+            let point = |index: usize, axis: usize| (index as f32 + 0.5 - content.origin[axis]) / content.density[axis];
+            let mut out = vec![0u8; content.pixels.len() * 4];
+            for (y, row) in out.as_chunks_mut::<4>().0.chunks_exact_mut(content.columns).enumerate() {
+                let py = point(y, 1);
+                for (x, out_px) in row.iter_mut().enumerate() {
+                    let px = point(x, 0);
+                    let sx = (floor(px / cell) + 0.5) * cell;
+                    let sy = (floor(py / cell) + 0.5) * cell;
+                    let [r, g, b, a] = content.sample([sx, sy]).map(|v| (v * 255. + 0.5) as u8);
+                    *out_px = [r.min(a), g.min(a), b.min(a), a];
+                }
+            }
+            out
+        };
+        let mut rng = 0x517c_c1b7u32;
+        let mut next = || {
+            rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+            rng
+        };
+        let mut checked = 0usize;
+        for &(columns, rows) in &[(1, 1), (1, 17), (17, 1), (2, 2), (3, 5), (4, 4), (7, 9), (33, 19), (127, 63)] {
+            for alpha_mode in 0..4u8 {
+                let pixels: Vec<[u8; 4]> = (0..columns * rows)
+                    .map(|_| {
+                        let [r, g, b, ra] = next().to_le_bytes();
+                        match alpha_mode {
+                            0 => [0, 0, 0, 0],
+                            1 => [r, g, b, 255],
+                            2 => [r.min(ra), g.min(ra), b.min(ra), ra],
+                            _ => [r, g, b, if ra & 7 == 0 { 0 } else { ra }],
+                        }
+                    })
+                    .collect();
+                for &density in &[[1., 1.], [2., 2.], [0.75, 1.25], [0.5, 3.], [f32::MIN_POSITIVE, 2.], [f32::MAX, f32::MAX]] {
+                    for &origin in &[[0., 0.], [-0.0, 0.0], [0.3, -1.7], [-5.5, 12.25], [1000., -1000.], [f32::MAX, -f32::MAX]] {
+                        let content = Content { pixels: &pixels, columns, rows, origin, density };
+                        for &given in &[
+                            -0.0,
+                            0.0,
+                            0.25,
+                            0.5,
+                            1.0,
+                            2.0,
+                            3.0,
+                            5.5,
+                            6.0,
+                            16.0,
+                            64.0,
+                            -4.0,
+                            f32::MIN_POSITIVE,
+                            f32::MAX,
+                            f32::INFINITY,
+                            f32::NEG_INFINITY,
+                            f32::NAN,
+                        ] {
+                            let shade = BuiltinShade {
+                                kind: Builtin::Pixellate,
+                                time: 0.0,
+                                size: [columns as f32, rows as f32],
+                                arguments: arguments(&[[given, 0., 0., 0.]]),
+                                starts: &[],
+                                columns: 0,
+                                passes: &[],
+                            };
+                            let cell = shade.number(0, 6.);
+                            assert_eq!(
+                                shade.draw_base(&content).unwrap(),
+                                reference(&content, cell),
+                                "{columns}x{rows} a={alpha_mode} d={density:?} o={origin:?} cell={given}"
+                            );
+                            checked += 1;
+                        }
+                    }
+                }
+            }
+        }
+        let (lw, lh) = (640, 480);
+        let large_pixels: Vec<[u8; 4]> = (0..lw * lh)
+            .map(|i| {
+                let [r, g, b, ra] = next().to_le_bytes();
+                let a = if (i / 16) % 4 == 0 { 0 } else if (i / 16) % 4 == 1 { 255 } else { ra };
+                [r, g, b, a]
+            })
+            .collect();
+        for &(density, origin, given) in &[
+            ([1., 1.], [0., 0.], 0.5),
+            ([1., 1.], [0., 0.], 1.0),
+            ([1., 1.], [0., 0.], 2.0),
+            ([1., 1.], [0., 0.], 3.0),
+            ([1., 1.], [0.3, -0.7], 5.5),
+            ([2., 2.], [0., 0.], 6.0),
+            ([2., 1.5], [-2.25, 1.75], 4.0),
+            ([1., 1.], [0., 0.], f32::NAN),
+            ([1., 1.], [0., 0.], f32::INFINITY),
+            ([1., 1.], [0., 0.], -0.0),
+        ] {
+            let content = Content { pixels: &large_pixels, columns: lw, rows: lh, origin, density };
+            let shade = BuiltinShade {
+                kind: Builtin::Pixellate,
+                time: 0.0,
+                size: [lw as f32 / density[0], lh as f32 / density[1]],
+                arguments: arguments(&[[given, 0., 0., 0.]]),
+                starts: &[],
+                columns: 0,
+                passes: &[],
+            };
+            let cell = shade.number(0, 6.);
+            assert_eq!(shade.draw_base(&content).unwrap(), reference(&content, cell));
+            checked += 1;
+        }
+        assert!(checked > 22_000);
     }
 }

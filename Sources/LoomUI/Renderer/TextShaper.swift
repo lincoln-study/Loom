@@ -32,9 +32,6 @@ final class HostTextShaper {
     private var cuts: [Cut] = []
     private var metrics: [Metrics] = []
     private var indices: [Cut: Int] = [:]
-    #if LOOM_CAPTURE
-    var onRetainedParagraph: ((String) -> Void)?
-    #endif
 
     init() { loom_paragraphs_open() }
 
@@ -63,12 +60,8 @@ final class HostTextShaper {
 
     func width(of text: String, style: (cut: Cut, kern: Double)) -> Double {
         let face = style.cut.face
-        let result = loom_paragraphs_shape(Self.plain(text), face.family, Float(face.size), Float(face.weight), Self.flags(style.cut), Float(style.kern),
-                                           LoomFontFeatures.tags(of: face.features) ?? "")
-        #if LOOM_CAPTURE
-        if result.retained { onRetainedParagraph?(text) }
-        #endif
-        return result.width
+        return loom_paragraphs_shape(Self.plain(text), face.family, Float(face.size), Float(face.weight), Self.flags(style.cut), Float(style.kern),
+                                     LoomFontFeatures.tags(of: face.features) ?? "")
     }
 
     func readingParts(of text: String) -> [LoomReadingPart] {

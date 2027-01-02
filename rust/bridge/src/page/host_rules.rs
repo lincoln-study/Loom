@@ -191,13 +191,11 @@ fn rect_is_empty(r: [f64; 4]) -> bool {
     r[2] <= 0.0 || r[3] <= 0.0
 }
 
+/// A side without a length counts as the point where it starts, as in `CGRect.intersects`.
 fn rect_intersects(a: [f64; 4], b: [f64; 4]) -> bool {
-    !rect_is_empty(a)
-        && !rect_is_empty(b)
-        && a[0] < b[0] + b[2]
-        && b[0] < a[0] + a[2]
-        && a[1] < b[1] + b[3]
-        && b[1] < a[1] + a[3]
+    let starts_before_the_end =
+        |a: [f64; 4], b: [f64; 4], axis: usize| a[axis] < b[axis] + b[axis + 2] || b[axis + 2] == 0.0 && a[axis] == b[axis];
+    (0..2).all(|axis| starts_before_the_end(a, b, axis) && starts_before_the_end(b, a, axis))
 }
 
 fn whole_coord(v: f64) -> i64 {
@@ -1850,6 +1848,25 @@ mod tests {
         }
         for bad in ["", "ru--RU"] {
             assert_eq!(parse_windows_locale(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_rectangle_without_a_size_lies_inside_or_outside_like_a_point() {
+        let bounds = [0.0, 0.0, 100.0, 80.0];
+        for (rect, inside) in [
+            ([10.0, 10.0, 0.0, 20.0], true),
+            ([0.0, 10.0, 0.0, 20.0], true),
+            ([10.0, 0.0, 20.0, 0.0], true),
+            ([100.0, 10.0, 0.0, 20.0], false),
+            ([10.0, 80.0, 10.0, 0.0], false),
+            ([130.0, 10.0, 0.0, 20.0], false),
+            ([100.0, 10.0, 5.0, 20.0], false),
+            ([-5.0, 10.0, 5.0, 20.0], false),
+            ([-5.0, 10.0, 6.0, 20.0], true),
+        ] {
+            assert_eq!(rect_intersects(bounds, rect), inside, "{rect:?}");
+            assert_eq!(rect_intersects(rect, bounds), inside, "{rect:?}");
         }
     }
 

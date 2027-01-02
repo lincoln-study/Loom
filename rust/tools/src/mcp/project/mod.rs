@@ -247,7 +247,7 @@ impl Project {
                 };
                 let (text, failed) = self
                     .invoke(params.string("name").unwrap_or(""), args)
-                    .unwrap_or_else(|e| (quoted(&e), true));
+                    .unwrap_or_else(|e| (e, true));
                 format!(
                     r#"{{"content": [{{"type": "text", "text": {}}}], "isError": {failed}}}"#,
                     quoted(&text)

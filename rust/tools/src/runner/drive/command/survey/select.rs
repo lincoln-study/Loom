@@ -3,11 +3,38 @@ use loom_compiler::{Lexer, Token, TokenKind};
 use std::{
     collections::{BTreeMap, HashSet},
     fs,
+    io::ErrorKind,
     path::{Path, PathBuf},
     process::Command,
 };
 
 pub type Page = (String, PathBuf);
+
+fn import_target(path: &Path, root: &Path) -> Option<PathBuf> {
+    let mut prefix = path;
+    let mut missing = Vec::new();
+    loop {
+        match prefix.canonicalize() {
+            Ok(mut target) => {
+                if !missing.is_empty() && !target.starts_with(root) {
+                    return None;
+                }
+                target.extend(missing.into_iter().rev());
+                return Some(target);
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(_) => return None,
+        }
+        if prefix != path {
+            match prefix.symlink_metadata() {
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                _ => return None,
+            }
+        }
+        missing.push(prefix.file_name()?);
+        prefix = prefix.parent()?;
+    }
+}
 
 fn imported_path(tokens: &[Token]) -> Option<&str> {
     let (keyword, arguments) = tokens.split_first()?;
@@ -134,14 +161,8 @@ fn changes(
         let (tokens, _) = Lexer::new(&source, 0, 1).tokens_without_invalid();
         for name in (0..tokens.len()).filter_map(|index| imported_path(&tokens[index..])) {
             let path = file.parent().unwrap().join(name);
-            let target = path.canonicalize().ok().or_else(|| {
-                let folder = path.parent()?.canonicalize().ok()?;
-                Some(folder.join(path.file_name()?))
-            });
-            imports
-                .entry(target.unwrap_or(path))
-                .or_default()
-                .push(file);
+            let target = import_target(&path, root).unwrap_or(path);
+            imports.entry(target).or_default().push(file);
         }
     }
     while let Some(path) = pending.pop() {
@@ -195,6 +216,23 @@ pub fn select(
 mod tests {
     use super::*;
 
+    struct ImportFixture(PathBuf);
+
+    impl ImportFixture {
+        fn new(case: &str) -> Self {
+            let directory = std::env::temp_dir()
+                .join(format!("loom-survey-import-{case}-{}", std::process::id()));
+            fs::create_dir(&directory).unwrap();
+            Self(directory.canonicalize().unwrap())
+        }
+    }
+
+    impl Drop for ImportFixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
     fn paths(source: &str) -> Vec<String> {
         let (tokens, _) = Lexer::new(source, 0, 1).tokens_without_invalid();
         (0..tokens.len())
@@ -219,5 +257,67 @@ Text(replace("import", "keep.loom", "text"))
     fn keeps_an_import_before_an_unterminated_string() {
         let source = "import alias from \"./real.loom\"\nText(\"unfinished";
         assert_eq!(paths(source), ["./real.loom"]);
+    }
+
+    #[test]
+    fn resolves_only_missing_normal_components_inside_the_project() {
+        let fixture = ImportFixture::new("paths");
+        let project = fixture.0.join("Loom");
+        let pages = project.join("pages");
+        fs::create_dir_all(&pages).unwrap();
+        fs::write(pages.join("file.loom"), "").unwrap();
+
+        assert_eq!(
+            import_target(&pages.join("../missing/nested/page.loom"), &project),
+            Some(project.join("missing/nested/page.loom"))
+        );
+        assert_eq!(
+            import_target(&pages.join("../../outside/page.loom"), &project),
+            None
+        );
+        assert_eq!(
+            import_target(&pages.join("../missing/../page.loom"), &project),
+            None
+        );
+        assert_eq!(
+            import_target(&pages.join("file.loom/page.loom"), &project),
+            None
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn preserves_links_and_rejects_dangling_parent_links() {
+        use std::os::unix::fs::symlink;
+
+        let fixture = ImportFixture::new("links");
+        let project = fixture.0.join("Loom");
+        fs::create_dir_all(project.join("real/child")).unwrap();
+        fs::create_dir(fixture.0.join("outside")).unwrap();
+        fs::write(project.join("real/child/live.loom"), "").unwrap();
+        symlink("real/child", project.join("link")).unwrap();
+        symlink("absent", project.join("dangling")).unwrap();
+        symlink("../outside", project.join("outside")).unwrap();
+
+        assert_eq!(
+            import_target(&project.join("link/live.loom"), &project),
+            Some(project.join("real/child/live.loom"))
+        );
+        assert_eq!(
+            import_target(&project.join("link/../gone/page.loom"), &project),
+            Some(project.join("real/gone/page.loom"))
+        );
+        assert_eq!(
+            import_target(&project.join("dangling"), &project),
+            Some(project.join("dangling"))
+        );
+        assert_eq!(
+            import_target(&project.join("dangling/page.loom"), &project),
+            None
+        );
+        assert_eq!(
+            import_target(&project.join("outside/page.loom"), &project),
+            None
+        );
     }
 }

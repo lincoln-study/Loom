@@ -203,8 +203,6 @@ final class LoomFrameClock {
         stopObserving = window.flatMap { window in view?.observeFrameWindow(window) { [weak self] in self?.refresh() } }
     }
 
-    var ratePreference: LoomFrameRatePreference? { schedule.choice.preference }
-
     private var schedule: LoomClockSchedule {
         let screen = Float(view?.frameScreenRate.map { LoomFrameClock.benchRate ?? $0 } ?? 60)
         let rate: Double?

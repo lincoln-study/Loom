@@ -5,7 +5,6 @@ public struct LoomFrameRatePreference: Equatable, Sendable {
 
     public init(minimum: Float, maximum: Float, preferred: Float) { (self.minimum, self.maximum, self.preferred) = (minimum, maximum, preferred) }
     public static func steady(_ rate: Float) -> LoomFrameRatePreference { LoomFrameRatePreference(minimum: rate, maximum: rate, preferred: rate) }
-    public static func fast(screenRate: Float, lowPower: Bool) -> LoomFrameRatePreference? { loom_clock_schedule(screenRate, screenRate, screenRate, true, 0, false, 1, true, [], 0, lowPower, false).choice.preference }
 }
 
 extension LoomRateChoice {

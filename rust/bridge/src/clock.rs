@@ -52,7 +52,7 @@ impl ParsedCurve {
     }
 
     pub(crate) fn continuing(self, distance: f64, remaining: f64, next: f64) -> Self {
-        if self.kind == 0 || distance == 0. || next == 0. || remaining == 0. || ![distance, remaining, next].iter().all(|v| v.is_finite()) {
+        if !matches!(self.kind, 1..=6) || distance == 0. || next == 0. || remaining == 0. || ![distance, remaining, next].iter().all(|v| v.is_finite()) {
             return Self::default();
         }
         let [x1, y1, x2, y2] = self.points;
@@ -398,6 +398,31 @@ mod tests {
             distance = next;
         }
         assert_eq!(curve.continuing(distance, 0., 16.).kind, 0);
+    }
+
+    #[test]
+    fn continuing_rejects_spring_and_unknown_curve_kinds() {
+        let spring = ParsedCurve::curve((
+            0.4,
+            Some(loom_motion::Curve::new(
+                loom_motion::CurveKind::Spring {
+                    mass: 1.,
+                    stiffness: 200.,
+                    damping: 20.,
+                    spring_duration: 0.,
+                },
+                0.4,
+                0.,
+            )),
+        ));
+        assert_eq!(spring.kind, 7);
+        assert_eq!(spring.continuing(16., 8., 24.).kind, 0);
+        let unknown = ParsedCurve {
+            points: [0.2, 0.4, 0.6, 0.8],
+            kind: 99,
+            ..ParsedCurve::default()
+        };
+        assert_eq!(unknown.continuing(16., 8., 24.).kind, 0);
     }
 
     fn bits(numbers: &[f64]) -> Vec<u64> {

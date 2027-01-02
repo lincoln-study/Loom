@@ -26,7 +26,7 @@ final class ElementInspectionTests: XCTestCase {
         func drawnFrameInRoot(_ element: Element) -> CGRect { frames[element.style.id] ?? element.frame }
         func isInteractive(_ element: Element) -> Bool { element.style.onTap != nil }
         func inspectionColor(_ ref: ColorRef) -> [CGFloat]? { ref == .token("text") ? [0, 0.5, 1, 1] : nil }
-        func inspectionText(_ style: Style, _ width: CGFloat?) -> (font: String, fullWidth: CGFloat?, lines: Int) {
+        func inspectionText(_ element: Element, _ width: CGFloat?) -> (font: String, fullWidth: CGFloat?, lines: Int) {
             measured.append(width)
             return ("Test 12.0", fullWidth, lines)
         }

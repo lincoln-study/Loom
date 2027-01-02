@@ -519,7 +519,6 @@ impl Editor {
 
     pub(crate) fn select_table(&mut self, table: BlockId, columns: bool, first: usize, last: usize) {
         let Some(index) = self.document.blocks.iter().position(|block| block.id == table) else { return };
-        let cell = |first: usize| if columns { (0, first) } else { (first, 0) };
         let Some((start, _)) = self.document.starts_of(&Stack::new(), index) else { return };
         let Some(model) = self.table_at(index) else { return };
         let count = if columns { model.column_widths.len() } else { model.rows.len() };
@@ -528,8 +527,11 @@ impl Editor {
         let (row, column) = if columns {
             let map = Map::new(model);
             map.anchor(0, first).map_or((0, first), |anchor| anchor.at)
+        } else if model.rows[first].cells.is_empty() {
+            let map = Map::new(model);
+            map.anchor(first, 0).map_or((first, 0), |anchor| anchor.at)
         } else {
-            cell(first)
+            (first, 0)
         };
         let Some(position) = self.document.cell_start(start, model, row, column) else { return };
         self.set_caret(position);

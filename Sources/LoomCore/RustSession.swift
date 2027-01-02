@@ -358,7 +358,6 @@ public final class LoomRustSession {
     public package(set) var stats = Stats()
     public private(set) var liveElements = 0
     public var hoverHandlers: Bool { facts & UInt32(LOOM_FACT_HEARS_HOVER) != 0 }
-    public var pressHandlers: Bool { facts & UInt32(LOOM_FACT_HEARS_PRESS) != 0 }
     public var pinchHandlers: Bool { facts & UInt32(LOOM_FACT_HEARS_PINCH) != 0 }
     public var scrollHandlers: Bool { facts & UInt32(LOOM_FACT_HEARS_SCROLL) != 0 }
     public var lookHandlers: Bool { facts & UInt32(LOOM_FACT_HEARS_LOOK) != 0 }

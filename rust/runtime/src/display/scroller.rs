@@ -165,7 +165,8 @@ impl PageLayout {
                     if faded.is_some_and(|(leaving, _)| leaving == id) { bars.scrolled = None; }
                     continue;
                 }
-                *shown = self.scroller_insets(session, element)?.map(|insets| Shown { insets, turn: self.bar_turn(bar, time), ..bar });
+                let (visible, insets) = self.scroller_visibility_and_insets(session, element)?;
+                *shown = visible.then(|| Shown { insets, turn: self.bar_turn(bar, time), ..bar });
             }
         }
         self.passes += u64::from(!self.scrollers.hosted && shown != self.scrollers.shown);
@@ -173,18 +174,18 @@ impl PageLayout {
         Ok(())
     }
 
-    fn scroller_insets(&self, session: &Session<'_>, e: u32) -> Result<Option<[f64; 2]>> {
+    pub fn scroller_visibility_and_insets(&self, session: &Session<'_>, e: u32) -> Result<(bool, [f64; 2])> {
         let item = session.instances().get(self.instance_of(e) as usize);
         let props = item.and_then(|item| item.properties.slice(session.properties())).unwrap_or_default();
-        let mut found = self.scrollers.insets;
+        let (mut visible, mut found) = (true, self.scrollers.insets);
         for prop in props {
             match prop.key {
-                key::INDICATORS if prop.value != Value::Null && !session.values().truth(prop.value)? => return Ok(None),
+                key::INDICATORS => visible = prop.value == Value::Null || session.values().truth(prop.value)?,
                 key::INSETS => found = insets(session.values(), prop.value)?,
                 _ => {}
             }
         }
-        Ok(Some(found))
+        Ok((visible, found))
     }
 
     fn shown_scroller(&self, element: u32) -> Option<Shown> {

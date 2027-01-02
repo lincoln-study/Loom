@@ -6,7 +6,6 @@ import LoomGeometry
 public protocol LoomViewPlugin: AnyObject {
     func didRender(_ view: LoomView)
     func transform(for element: Element) -> LoomPluginTransform?
-    func wantsPress(_ view: LoomView, at point: CGPoint) -> Bool
     func mouseDown(_ view: LoomView, at point: CGPoint, event: LoomInputEvent) -> Bool
     func mouseDragged(_ view: LoomView, at point: CGPoint) -> Bool
     func mouseUp(_ view: LoomView, at point: CGPoint) -> Bool
@@ -17,14 +16,11 @@ public protocol LoomViewPlugin: AnyObject {
     func keyDown(_ view: LoomView, event: LoomInputEvent) -> Bool
     func keyUp(_ view: LoomView, event: LoomInputEvent) -> Bool
     func didScroll(_ view: LoomView, _ scroll: Element)
-    func hitTransform(for element: Element) -> LoomPluginTransform?
     var renderOrder: Int { get }
-    var blocksScrollFastPath: Bool { get }
 }
 
 extension LoomViewPlugin {
     public func transform(for element: Element) -> LoomPluginTransform? { nil }
-    public func wantsPress(_ view: LoomView, at point: CGPoint) -> Bool { true }
     public func mouseDown(_ view: LoomView, at point: CGPoint, event: LoomInputEvent) -> Bool { false }
     public func mouseDragged(_ view: LoomView, at point: CGPoint) -> Bool { false }
     public func mouseUp(_ view: LoomView, at point: CGPoint) -> Bool { false }
@@ -34,9 +30,7 @@ extension LoomViewPlugin {
     public func keyUp(_ view: LoomView, event: LoomInputEvent) -> Bool { false }
     public func didScroll(_ view: LoomView, _ scroll: Element) {}
     public func windowChanged(_ view: LoomView) {}
-    public func hitTransform(for element: Element) -> LoomPluginTransform? { nil }
     public var renderOrder: Int { 100 }
-    public var blocksScrollFastPath: Bool { true }
 }
 #endif
 

@@ -10,7 +10,7 @@ public struct LoomElementInspector {
     public let drawnFrameInRoot: (Element) -> CGRect
     public let isInteractive: (Element) -> Bool
     public let inspectionColor: (ColorRef) -> [CGFloat]?
-    public let inspectionText: (Style, CGFloat?) -> (font: String, fullWidth: CGFloat?, lines: Int)
+    public let inspectionText: (Element, CGFloat?) -> (font: String, fullWidth: CGFloat?, lines: Int)?
 
     public init(
         runtime: LoomRustSession,
@@ -21,7 +21,7 @@ public struct LoomElementInspector {
         drawnFrameInRoot: @escaping (Element) -> CGRect,
         isInteractive: @escaping (Element) -> Bool,
         inspectionColor: @escaping (ColorRef) -> [CGFloat]?,
-        inspectionText: @escaping (Style, CGFloat?) -> (font: String, fullWidth: CGFloat?, lines: Int)
+        inspectionText: @escaping (Element, CGFloat?) -> (font: String, fullWidth: CGFloat?, lines: Int)?
     ) {
         self.runtime = runtime
         self.bounds = bounds
@@ -74,9 +74,8 @@ public struct LoomElementInspector {
             }
         }
         var textMetrics: [Value] = []
-        if !color, e.kind == .text, item["secure"] == nil, !s.text.isEmpty {
-            let available = max(0, e.frame.width - s.padding.horizontal)
-            let m = inspectionText(s, s.lineLimit > 0 ? max(1, available) : nil)
+        let available = max(0, e.frame.width - s.padding.horizontal)
+        if !color, e.kind == .text, item["secure"] == nil, !s.text.isEmpty, let m = inspectionText(e, s.lineLimit > 0 ? max(1, available) : nil) {
             textMetrics = [.string(m.font), .string(s.font.style ?? (s.fontSet ? ".font" : "default")), .double(Double(available)), .int(s.lineLimit), opt(m.fullWidth), .int(m.lines)]
         }
         let ownLayout: [Value] = [

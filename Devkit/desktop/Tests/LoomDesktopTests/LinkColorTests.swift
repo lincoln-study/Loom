@@ -3,36 +3,34 @@ import LoomCompiler
 import LoomCore
 import XCTest
 
-final class LinkColorTests: XCTestCase {
-    private func inks(_ text: String, theme: [String: String]?) throws -> [Ink] {
-        var file: URL?
-        if let theme {
-            let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
-            try JSONSerialization.data(withJSONObject: ["Night": ["colors": theme, "fonts": [String: Any](), "isDark": true] as [String: Any]]).write(to: url)
-            file = url
-        }
-        defer { if let file { try? FileManager.default.removeItem(at: file) } }
-        let palette = try Palette(file: file, name: file == nil ? "Day" : "Night")
-        let type = Typesetter(palette: palette, images: try Images(icons: nil, media: nil))
-        let session = LoomLayoutSession(document: try LoomCompiler.compile("VStack { \(text) }"), measurer: type)
-        func find(_ e: Element) -> Element? { e.kind == .text ? e : e.children.lazy.compactMap(find).first }
-        return type.content(try XCTUnwrap(find(session.layout(in: CGSize(width: 400, height: 100))))).spans.map(\.ink)
+final class LinkColorTests: DesktopTextTestCase {
+    private func shows(_ ink: Ink, _ text: String, theme: [String: String]) throws -> Bool {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try JSONSerialization.data(withJSONObject: ["Night": ["colors": theme, "fonts": [String: Any](), "isDark": true] as [String: Any]]).write(to: file)
+        let document = try LoomCompiler.compile("VStack { \(text).font(size: 60, weight: .heavy) }")
+        let screen = try Screen(document: document, title: "", size: CGSize(width: 300, height: 100), state: [:], palette: Palette(file: file, name: "Night"))
+        return try XCTUnwrap(TestPNG.decode(pictureData(screen, ["--scale", "1"]))).holds(ink)
     }
 
     func testLinksTakeTheLinkColorOfTheTheme() throws {
-        let night = ["accent": "#2ea6ff", "link": "#62bcf9"], link = Ink(rgb: 0x62bcf9)
-        XCTAssertEqual(try inks("Text(\"a [b](c)\").markdown()", theme: night).last, link)
-        XCTAssertEqual(try inks("Text(spans: [[\"text\": \"b\", \"link\": \"c\"]])", theme: night), [link])
+        let night = ["accent": "#2ea6ff", "link": "#62bcf9"]
+        for text in ["Text(\"a [M](c)\").markdown()", "Text(spans: [[\"text\": \"M\", \"link\": \"c\"]])"] {
+            XCTAssertTrue(try shows(Ink(rgb: 0x62bcf9), text, theme: night), text)
+            XCTAssertFalse(try shows(Ink(rgb: 0x2ea6ff), text, theme: night), text)
+        }
     }
 
     func testAnOwnColorWins() throws {
         let night = ["accent": "#2ea6ff", "link": "#62bcf9"]
-        XCTAssertEqual(try inks("Text(\"a [b](c)\").markdown([\"links\": true, \"linkColor\": \"#ff0000\"])", theme: night).last, Ink(rgb: 0xff0000))
-        XCTAssertEqual(try inks("Text(spans: [[\"text\": \"b\", \"link\": \"c\", \"color\": \"#00ff00\"]])", theme: night), [Ink(rgb: 0x00ff00)])
+        for (text, color) in [("Text(\"a [M](c)\").markdown([\"links\": true, \"linkColor\": \"#ff0000\"])", 0xff0000), ("Text(spans: [[\"text\": \"M\", \"link\": \"c\", \"color\": \"#00ff00\"]])", 0x00ff00)] {
+            XCTAssertTrue(try shows(Ink(rgb: UInt32(color)), text, theme: night), text)
+            XCTAssertFalse(try shows(Ink(rgb: 0x62bcf9), text, theme: night), text)
+        }
     }
 
     func testAThemeWithoutALinkColorUsesTheAccent() throws {
-        XCTAssertEqual(try inks("Text(\"a [b](c)\").markdown()", theme: ["accent": "#2ea6ff"]).last, Ink(rgb: 0x2ea6ff))
+        XCTAssertTrue(try shows(Ink(rgb: 0x2ea6ff), "Text(\"a [M](c)\").markdown()", theme: ["accent": "#2ea6ff"]))
         let day = try Palette(file: nil, name: "Day")
         XCTAssertEqual(day.ink(.token("link")), day.ink(.token("accent")))
     }

@@ -32,14 +32,6 @@ public struct LoomAnimationTiming: Hashable {
         return decay > 0 ? min(4, max(0.1, log(1000) / decay)) : 2
     }
 
-    public static func settlingDuration(mass: Double, stiffness: Double, damping: Double) -> Double {
-        let m = mass <= 0 ? 1 : mass, k = stiffness <= 0 ? 100 : stiffness, d = damping < 0 ? 10 : damping
-        let natural = (k / m).squareRoot(), ratio = d / (2 * (k * m).squareRoot())
-        guard ratio > 0 else { return Double(Float.greatestFiniteMagnitude) }
-        return ratio < 1 ? log((1 + ratio / (1 - ratio * ratio).squareRoot()) / 0.001) / (ratio * natural)
-            : ceil(9.233413476451 / (natural * 0.1)) * 0.1
-    }
-
     package static let presetPoints: [(Double, Double, Double, Double)] = [(0, 0, 1, 1), (0.42, 0, 1, 1), (0, 0, 0.58, 1), (0.42, 0, 0.58, 1), (0.25, 0.1, 0.25, 1)]
 
     package static func springRemaining(omega: Double, damping: Double, velocity: Double = 0, at time: Double) -> Double {

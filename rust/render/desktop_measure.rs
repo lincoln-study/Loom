@@ -5,11 +5,11 @@ use loom_render::{
     runtime::{Align, Size, Theme},
     text::{
         AccessHost, DrawsSymbol, EvaluatedProperty, ImageItem, InstanceId, PictureSource, Session, ShownText, TextAnswer, TextHost,
-        TextItem, TextLink, TextPress, TextQueries, TextSpot, TextStyles, Value, Values, content,
+        TextItem, TextLink, TextPress, TextQueries, TextSpot, TextStyles, Value, content,
     },
 };
 use crate::desktop::text::{loom_ink_begin, loom_ink_end};
-use loom_bridge::{PageLetters, PagePoint, PageText};
+use loom_bridge::{PageLetters, PagePoint, PageRuler, PageStyles, PageText};
 use std::{cell::RefCell, collections::HashMap};
 
 const KEPT: usize = 1 << 16;
@@ -227,6 +227,31 @@ fn on_page<T>(
 
 pub(super) fn page_shown(host: &loom_bridge::Hosted, spot: TextSpot, session: &Session<'_>) -> Option<ShownText> {
     on_page(host, spot, session, |laid, request| Ok(ShownText { letters: laid.shown_letters(request)?, text: request.text.to_string() }))
+}
+
+pub(super) fn page_styles(host: &loom_bridge::Hosted, spot: TextSpot, session: &Session<'_>) -> Option<PageStyles> {
+    on_page(host, spot, session, |laid, request| Ok(laid.page_styles(request.text.clone())))
+}
+
+pub(super) fn page_ruler(host: &loom_bridge::Hosted, spot: TextSpot, session: &Session<'_>, width: Option<f64>) -> Option<PageRuler> {
+    let props = session.instances().get(spot.instance as usize)?.properties.slice(session.properties())?;
+    let mut props = shaping_properties(session, spot.instance, props).into_owned();
+    props.retain(|p| !matches!(p.key, 27 | 139));
+    measuring(|paragraphs, fallback| {
+        let mut lay = |width| {
+            requested(session, spot.instance, &props, spot.text.clone(), spot.spans, place(width), |request| {
+                let laid = with_spot_palette(session, &request, fallback, |theme, _| {
+                    let unknown = |_: &str, _: &str| Err(super::Error::Resource);
+                    desktop_rows::measure(paragraphs, Flow::Page(Some(host)), &request, theme, None, |_| Err(super::Error::Resource), unknown, false)
+                }).ok()?;
+                let lines = if request.text.is_empty() { 0 } else { laid.rows.len() };
+                let width = laid.quotes.as_ref().map_or(laid.narrowest.ceil(), |quotes| quotes.size.width);
+                Some(PageRuler { face: desktop_rows::page_face(laid.font), width, lines })
+            }).ok()?
+        };
+        let lines = match width { Some(width) => lay(width)?.lines, None => 0 };
+        Some(PageRuler { lines, ..lay(f64::INFINITY)? })
+    })
 }
 
 pub(super) fn page_letters(host: &loom_bridge::Hosted, spot: TextSpot, session: &Session<'_>) -> Option<PageLetters> {

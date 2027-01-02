@@ -473,7 +473,20 @@ impl Editor {
                 return false;
             }
             table.rows.splice(at..at, pasted.rows.iter().cloned());
-            (at, anchor_col)
+            let mut target_cell = 0;
+            let mut c = 0;
+            for (i, cell) in table.rows[at].cells.iter().enumerate() {
+                if c >= columns {
+                    break;
+                }
+                let span = (cell.column_span.max(1) as usize).min(columns - c);
+                target_cell = i;
+                c += span;
+                if anchor_col < c {
+                    break;
+                }
+            }
+            (at, target_cell)
         } else if pasted.rows.len() == rows && !pasted.column_widths.is_empty() {
             let at = (anchor_col + col_span).min(columns);
             if anchors.iter().any(|&(_, c, span, _, _)| c < at && at < c + span) {

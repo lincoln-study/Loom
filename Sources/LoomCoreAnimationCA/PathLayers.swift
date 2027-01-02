@@ -89,6 +89,3 @@ package extension LoomPathOutlineSpec {
         return combined
     }
 }
-
-public final class LoomPathMask: LoomActionlessShape {
-}

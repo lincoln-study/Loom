@@ -593,6 +593,41 @@ fn a_held_step_that_disappears_cannot_select_another_step_on_release() {
 }
 
 #[test]
+fn a_replacement_at_the_same_step_cannot_inherit_a_press_or_a_delayed_pick() {
+    for rtl in [false, true] {
+        for held in [false, true] {
+            for replacement in ["5", "10"] {
+                let setup = Setup { steps: "options", meta: r#"state options = ["1", "3", "5", "10"]"#, ..Setup::default() };
+                let mut screen = if rtl { setup.mirrored().open() } else { setup.open() };
+                let x = if rtl { 137. } else { 263. };
+                if held {
+                    screen.hold(&[if rtl { 386. } else { 14. }, x]);
+                } else {
+                    screen.click(x, 47.);
+                }
+                screen.frame_at(0.1);
+                screen.set("options", Input::List(&[
+                    Input::Text("1"), Input::Text("3"), Input::Text(replacement), Input::Text("25"),
+                ]));
+                screen.frame_at(0.2);
+                if held {
+                    screen.up(x, 10.);
+                }
+                screen.frame_at(0.7);
+                screen.frame_at(1.);
+                if replacement == "5" {
+                    assert_eq!(screen.picked(), ["2"], "rtl={rtl} held={held}");
+                } else {
+                    assert!(screen.picked().is_empty(), "rtl={rtl} held={held}");
+                    assert_eq!(screen.spoken_step(), "1");
+                    assert_eq!(screen.pick(x, 47.).as_deref(), Some("2"));
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn a_held_step_that_still_exists_can_finish_when_other_steps_disappear() {
     for rtl in [false, true] {
         let setup = Setup { steps: "options", meta: r#"state options = ["1h", "1d", "1w", "Never"]"#, ..Setup::default() };

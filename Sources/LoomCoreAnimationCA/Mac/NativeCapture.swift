@@ -73,8 +73,6 @@ package enum LoomNativeWindowChanges {
     }
 }
 
-package typealias LoomNativeView = NSView
-
 package final class LoomGlassHostLayer: CALayer {}
 
 package final class LoomGlassHostView: NSView {

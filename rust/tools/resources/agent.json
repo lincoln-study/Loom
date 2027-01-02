@@ -646,27 +646,5 @@
     "description": "Goes back to no user component library (version 0 of components, the same as loom_goto with version 0), so every screen uses the host prelude again. The history is kept, so loom_redo brings the library back.",
     "parameters": [],
     "required": []
-  },
-  {
-    "name": "loom_demo",
-    "description": "Opens a window with a live preview so the user can see and try the source.",
-    "parameters": [
-      [
-        "source",
-        "string",
-        "Loom source"
-      ],
-      [
-        "id",
-        "string",
-        "screen id (instead of source)"
-      ],
-      [
-        "title",
-        "string",
-        "window title"
-      ]
-    ],
-    "required": []
   }
 ]

@@ -80,6 +80,16 @@ pub(super) fn check_keys(s: &Value) -> Result<(), String> {
             return Err(INVALID.into());
         }
     }
+    for section in ["palette", "menu"] {
+        for side in ["day", "night"] {
+            if !matches!(
+                s.field(section).field(side),
+                Value::Null | Value::Record(_)
+            ) {
+                return Err(INVALID.into());
+            }
+        }
+    }
     for side in ["day", "night"] {
         let paper = s.field("wallpaper").field(side);
         if !matches!(paper.field("pattern"), Value::Null | Value::Bool(_)) {
@@ -391,5 +401,33 @@ mod tests {
             r#"{"formatVersion":2,"manifest":{"name":"Skin","id":"test","author":"Proof","version":"1.0.0","minimumBuild":0,"maximumBuild":20,"minimumLoom":9,"maximumLoom":10},"theme":{"icon":{}}}"#,
         );
         assert_eq!(parse(&skin).err(), Some(message("theme.icon")));
+    }
+
+    #[test]
+    fn non_record_palette_and_menu_sides_are_rejected() {
+        let read = |text: &str| crate::json::read(text.as_bytes(), 65536, 24, true).unwrap();
+        let catalog = read(include_str!("../../resources/skin.json"));
+        for section in ["palette", "menu"] {
+            for side in ["day", "night"] {
+                for bad in [r#""bad""#, "123", "[]", "true"] {
+                    let style = read(&format!(r#"{{"{section}":{{"{side}":{bad}}}}}"#));
+                    assert_eq!(
+                        check_keys(&style),
+                        Err(INVALID.into()),
+                        "{section}.{side}={bad}"
+                    );
+                }
+                let allowed_null = read(&format!(r#"{{"{section}":{{"{side}":null}}}}"#));
+                assert_eq!(check_keys(&allowed_null), Ok(()));
+                assert_eq!(validate(&allowed_null, &catalog), Ok(()));
+                let allowed_empty = read(&format!(r#"{{"{section}":{{"{side}":{{}}}}}}"#));
+                assert_eq!(check_keys(&allowed_empty), Ok(()));
+                assert_eq!(validate(&allowed_empty, &catalog), Ok(()));
+            }
+        }
+        let skin = read(
+            r#"{"formatVersion":2,"manifest":{"name":"Skin","id":"test","author":"Proof","version":"1.0.0","minimumBuild":0,"maximumBuild":20,"minimumLoom":9,"maximumLoom":10},"style":{"menu":{"night":"bad"}}}"#,
+        );
+        assert_eq!(parse(&skin).err(), Some(INVALID.into()));
     }
 }

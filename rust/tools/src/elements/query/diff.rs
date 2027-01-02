@@ -42,7 +42,9 @@ fn label(key: &str, occurrence: usize) -> Value {
 fn same(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::String(a), Value::String(b)) => loom_strings::equal(a, b),
-        (Value::Int(a), Value::Double(b)) | (Value::Double(b), Value::Int(a)) => *a as f64 == *b,
+        (Value::Int(_), Value::Double(_)) | (Value::Double(_), Value::Int(_)) => {
+            loom_compiler::vm::equal(a, b)
+        }
         (Value::List(a), Value::List(b)) => {
             a.len() == b.len() && a.iter().zip(b.iter()).all(|(a, b)| same(a, b))
         }
@@ -185,5 +187,46 @@ mod equality_tests {
         let a = Value::Record(Record::from_pairs([("é".into(), a)]));
         let b = Value::Record(Record::from_pairs([("e\u{301}".into(), b)]));
         assert!(same(&a, &b));
+    }
+
+    #[test]
+    fn large_ints_and_rounded_doubles_are_not_equal() {
+        let two_53 = 1i64 << 53;
+        let two_63_f = 9_223_372_036_854_775_808.0;
+        assert!(!same(&Value::Int(two_53 + 1), &Value::Double(two_53 as f64)));
+        assert!(!same(&Value::Double(two_53 as f64), &Value::Int(two_53 + 1)));
+        assert!(!same(&Value::Int(i64::MAX), &Value::Double(two_63_f)));
+        assert!(!same(&Value::Double(two_63_f), &Value::Int(i64::MAX)));
+        assert!(!same(&Value::Int(i64::MIN + 1), &Value::Double(-two_63_f)));
+        assert!(same(&Value::Int(two_53), &Value::Double(two_53 as f64)));
+        assert!(same(&Value::Int(i64::MIN), &Value::Double(-two_63_f)));
+        assert!(same(&Value::Int(0), &Value::Double(-0.0)));
+        assert!(!same(&Value::Int(1), &Value::Double(f64::NAN)));
+
+        let row = |value: Value| {
+            object([
+                ("id", Value::string("item")),
+                (
+                    "style",
+                    object([("value", value)]),
+                ),
+            ])
+        };
+        let delta = compare(
+            &[row(Value::Int(two_53 + 1))],
+            &[row(Value::Double(two_53 as f64))],
+            0.0,
+            0,
+            80,
+        );
+        assert_eq!(delta.as_list().map(<[_]>::len), Some(1));
+        let unchanged = compare(
+            &[row(Value::Int(two_53))],
+            &[row(Value::Double(two_53 as f64))],
+            0.0,
+            0,
+            80,
+        );
+        assert_eq!(unchanged.as_list().map(<[_]>::len), Some(0));
     }
 }

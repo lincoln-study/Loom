@@ -37,6 +37,7 @@ fn grayscale_preserves_padding_and_rejects_incomplete_rows_before_writing() {
         assert_eq!(run(&mut bytes, w, h, stride, &[gray]), REFUSED);
         assert_eq!(bytes, input);
     }
+    assert_eq!(loom_pixels_blur(bytes.as_mut_ptr(), bytes.len(), None, 8, &gray, 1), REFUSED);
     assert_eq!(run(&mut bytes, 1, 2, 8, &[gray, gray]), REFUSED);
     assert_eq!(bytes, input);
     assert_eq!(run(&mut bytes, 1, 2, 8, &[gray]), DONE);

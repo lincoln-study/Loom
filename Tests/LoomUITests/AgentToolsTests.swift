@@ -343,7 +343,6 @@ final class AgentToolsTests: XCTestCase {
         refuses(tools, "loom_render", [:], "pass source or id")
         refuses(tools, "loom_render", ["id": "shop.home", "theme": "Dusk"], "unknown theme Dusk; themes: Day, Night")
         refuses(tools, "loom_tree", ["screen": "shop.home", "element": "nowhere"], "No element nowhere within the budget")
-        refuses(tools, "loom_demo", [:], "pass source or id")
         refuses(tools, "loom_docs", ["topic": "qqqq"], "nothing named qqqq in the docs; \"search qqqq\" finds lines that mention it. Topics: \(LoomDocs.topics.joined(separator: ", ")); also a view, modifier or function name, \"<topic> <heading>\" or \"search <words>\"")
     }
 

@@ -67,6 +67,28 @@ fn padding_moves_the_text_with_its_links() {
 }
 
 #[test]
+fn a_pill_stands_around_what_a_cut_line_shows() {
+    let widths = ["", ".lineLimit(1).frame(width: 60)"].map(|modifiers| {
+        let mut screen = styled(&format!(r#"Text {{ Span("Hiking club").pill(.red) }}{modifiers}"#));
+        let (left, right, _) = screen.lines()[0].clone();
+        let (letters, baseline) = screen.read(|laid, request| {
+            let (ascent, descent) = laid.line_metrics()?[0];
+            Ok(((ascent + descent).floor(), laid.page_letters(request)?.top + laid.grid.baseline(0)))
+        });
+        let (backgrounds, _) = screen.painted();
+        let width = (right - left).ceil() + 20.;
+        let wanted = [(left + right - width) / 2., baseline - letters + (letters * 0.12).floor() * 2. - 2., width, letters + 5.];
+        assert_eq!(backgrounds.len(), 1);
+        for (found, wanted) in rect(&backgrounds[0]).into_iter().zip(wanted) {
+            near(found, wanted, 0.01, modifiers);
+        }
+        near(f64::from(backgrounds[0].radius), (letters + 5.) / 2., 0.01, modifiers);
+        width
+    });
+    assert!(widths[0] > 80. && widths[1] <= 80., "{widths:?}");
+}
+
+#[test]
 fn a_wrapped_background_has_one_box_on_each_line() {
     let mut screen = styled(r#"Text { Span("See "); Span("this background runs over several lines").background(.red); Span(", then text") }.frame(width: 110)"#);
     let (backgrounds, _) = screen.painted();

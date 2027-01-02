@@ -29,7 +29,6 @@ final class FoundTextTests: DesktopTextTestCase {
         screen.runtime.set("word", .string("gone"))
         screen.updateNow()
         XCTAssertFalse(spoilers.reveals(other))
-        XCTAssertEqual(spoilers.shown(other, other.textRuns, drawing: true), 1)
         XCTAssertFalse(spoilers.cover(outside: root))
     }
 

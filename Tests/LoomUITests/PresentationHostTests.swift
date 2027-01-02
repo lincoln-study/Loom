@@ -5,6 +5,7 @@ import XCTest
 @_spi(LoomTools) @testable import LoomUI
 
 final class PresentationHostTests: LoomUITestCase {
+    private func reaches(_ l: CALayer, _ top: CALayer) -> Bool { l === top || l.isDescendant(of: top) }
     private let scene = """
     state taps = 0
     state backgroundTaps = 0
@@ -78,7 +79,7 @@ final class PresentationHostTests: LoomUITestCase {
         XCTAssertTrue(box.view.superview === host)
         XCTAssertEqual(box.view.frame, CGRect(x: 0, y: 0, width: 200, height: 120))
         let background = try XCTUnwrap(view.attachmentLayer(id: "container"))
-        XCTAssertTrue(LoomLayerOrder.reaches(background, try XCTUnwrap(host.layer)))
+        XCTAssertTrue(reaches(background, try XCTUnwrap(host.layer)))
     }
 
     func testAPresentedTextFieldMovesIntoItsHostAndBackWithItsSelection() throws {
@@ -101,7 +102,7 @@ final class PresentationHostTests: LoomUITestCase {
         view.present("container", in: host)
         view.updateNow()
         let field = try XCTUnwrap(view.attachmentLayer(id: "name"))
-        XCTAssertTrue(LoomLayerOrder.reaches(field, try XCTUnwrap(host.layer)))
+        XCTAssertTrue(reaches(field, try XCTUnwrap(host.layer)))
         XCTAssertTrue(window.firstResponder === view)
         XCTAssertTrue(view.hasPresentedHost)
         XCTAssertEqual(field.convert(field.bounds, to: host.layer).minX, 8)
@@ -109,7 +110,7 @@ final class PresentationHostTests: LoomUITestCase {
         XCTAssertEqual(view.selectedRange(), NSRange(location: 1, length: 0))
         view.present("container", in: nil)
         view.updateNow()
-        XCTAssertTrue(LoomLayerOrder.reaches(field, view.content))
+        XCTAssertTrue(reaches(field, view.content))
         XCTAssertTrue(window.firstResponder === view)
         XCTAssertFalse(view.hasPresentedHost)
         XCTAssertEqual(field.convert(field.bounds, to: view.content).minX, 58)
@@ -178,16 +179,16 @@ final class PresentationHostTests: LoomUITestCase {
         XCTAssertTrue(box.view.superview === host)
         XCTAssertEqual(box.view.frame, CGRect(x: 0, y: 0, width: 200, height: 120))
         let button = try XCTUnwrap(page.attachmentLayers(id: "button").first), dim = try XCTUnwrap(page.attachmentLayers(id: "dim").first)
-        XCTAssertTrue(LoomLayerOrder.reaches(button, layer))
+        XCTAssertTrue(reaches(button, layer))
         XCTAssertEqual(button.convert(button.bounds, to: layer), CGRect(x: 10, y: 10, width: 40, height: 30))
-        XCTAssertFalse(LoomLayerOrder.reaches(dim, layer))
+        XCTAssertFalse(reaches(dim, layer))
         XCTAssertLessThan(try XCTUnwrap(layer.sublayers?.firstIndex { $0 === page.display.root(route: 0, isForeground: false) }), try XCTUnwrap(layer.sublayers?.firstIndex { $0 === box.view.layer }))
         page.present("container", in: nil)
         page.updateNow()
         XCTAssertTrue(box.view.superview === page)
         XCTAssertEqual(box.view.frame, CGRect(x: 50, y: 40, width: 200, height: 120))
         XCTAssertTrue(try XCTUnwrap(page.attachmentLayers(id: "button").first).isDescendant(of: try XCTUnwrap(page.layer)))
-        XCTAssertFalse(LoomLayerOrder.reaches(try XCTUnwrap(page.attachmentLayers(id: "button").first), layer))
+        XCTAssertFalse(reaches(try XCTUnwrap(page.attachmentLayers(id: "button").first), layer))
     }
 
     func testClicksOnTheDirectPageReachThePresentedForegroundAndTheHostedNative() throws {
@@ -256,6 +257,6 @@ final class PresentationHostTests: LoomUITestCase {
         page.insertText("!", replacementRange: NSRange(location: NSNotFound, length: 0))
         page.updateNow()
         XCTAssertEqual(page.value(of: "name"), .string("Ada!"))
-        XCTAssertTrue(LoomLayerOrder.reaches(try XCTUnwrap(page.attachmentLayers(id: "name").first), try XCTUnwrap(host.layer)))
+        XCTAssertTrue(reaches(try XCTUnwrap(page.attachmentLayers(id: "name").first), try XCTUnwrap(host.layer)))
     }
 }

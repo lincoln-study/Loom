@@ -5,47 +5,41 @@ import LoomCore
 @_spi(LoomTools) import LoomUI
 import XCTest
 
-final class RightToLeftTests: TypesetterTestCase {
-    private func text(_ source: String) throws -> Element {
-        let session = LoomLayoutSession(document: try LoomCompiler.compile("VStack(alignment: .leading) { \(source) }"), measurer: type)
-        func find(_ e: Element) -> Element? { e.kind == .text ? e : e.children.lazy.compactMap(find).first }
-        return try XCTUnwrap(find(session.layout(in: CGSize(width: 400, height: 200))))
+final class RightToLeftTests: DesktopTextTestCase {
+    override var size: CGSize { CGSize(width: 400, height: 200) }
+
+    private func shown(_ source: String) throws -> (line: Element, letters: (Range<Int>) throws -> [CGRect], pointed: (CGPoint) -> PointedText?) {
+        let screen = try open(source), root = try XCTUnwrap(screen.runtime.root), line = try XCTUnwrap(root.kind == .text ? root : root.children.first)
+        return (line, { try screen.letters(line, $0) }, { screen.hostedPage?.text(line, at: $0) })
     }
 
-    private func shown(_ source: String) throws -> (placed: Typesetter.Placed, pointed: (CGRect) -> PointedText?) {
-        let size = CGSize(width: 400, height: 200), screen = try Screen(document: LoomCompiler.compile(source), title: "", size: size, state: [:])
-        screen.frame(size, scale: 1, time: 0)
-        let line = try XCTUnwrap(screen.runtime.root)
-        return (screen.type.placed(line), { screen.hostedPage?.text(line, at: CGPoint(x: $0.midX, y: $0.midY)) })
-    }
+    private func middle(_ rect: CGRect) -> CGPoint { CGPoint(x: rect.midX, y: rect.midY) }
 
     func testLinksOfAHebrewLineReadFromRightToLeft() throws {
-        let (placed, pointed) = try shown("Text(spans: [[\"text\": \"אחד \", \"link\": \"1\"], [\"text\": \"שתיים\", \"size\": 17, \"link\": \"2\"], [\"text\": \" שלוש\", \"link\": \"3\"]])")
-        let frames = placed.content.marks.compactMap { mark in placed.rects(mark.start..<mark.end).first.flatMap { pointed($0)?.link?.frame } }
+        let (_, letters, pointed) = try shown("Text(spans: [[\"text\": \"אחד \", \"link\": \"1\"], [\"text\": \"שתיים\", \"size\": 17, \"link\": \"2\"], [\"text\": \" שלוש\", \"link\": \"3\"]])")
+        let frames = try [0..<6, 7..<17, 18..<26].compactMap { try letters($0).first.flatMap { pointed(middle($0))?.link?.frame } }
         guard frames.count == 3 else { return XCTFail("\(frames)") }
         XCTAssertGreaterThan(frames[0].minX, frames[1].maxX - 1)
         XCTAssertGreaterThan(frames[1].minX, frames[2].maxX - 1)
     }
 
     func testAPictureAndASpoilerFollowTheDisplayedWords() throws {
-        let (placed, pointed) = try shown(#"Text(spans: [["text": "ראשון ", "link": "open"], ["text": "*", "image": "check"], ["text": " שני", "spoiler": true]])"#)
-        let marks = placed.content.marks
-        let hidden = try XCTUnwrap(marks.first { $0.spoiler })
-        let spoiler = try XCTUnwrap(placed.rects(hidden.start..<hidden.end).first)
-        let word = try XCTUnwrap(marks.first { $0.link != nil }), link = try XCTUnwrap(pointed(XCTUnwrap(placed.rects(word.start..<word.end).first))?.link).frame
-        let image = try XCTUnwrap(marks.first { $0.image == "check" })
-        let picture = try XCTUnwrap(placed.rects(image.start..<image.end).first)
-        XCTAssertFalse(picture.isEmpty)
-        XCTAssertLessThanOrEqual(spoiler.maxX, picture.minX + 0.01)
-        XCTAssertLessThanOrEqual(picture.maxX, link.minX + 2.01)
-        XCTAssertEqual(pointed(spoiler)?.isConcealed, true)
-        XCTAssertEqual(pointed(link)?.isConcealed, false)
+        let (line, letters, pointed) = try shown(#"Text(spans: [["text": "ראשון ", "link": "open"], ["text": "*", "image": "check"], ["text": " שני", "spoiler": true]])"#)
+        let link = try XCTUnwrap(pointed(middle(XCTUnwrap(letters(0..<10).first)))?.link).frame
+        let points = stride(from: 0, to: line.frame.width, by: 0.5).map { (x: $0, text: pointed(CGPoint(x: $0, y: link.midY))) }
+        let hidden = points.filter { $0.text?.isConcealed == true }.map(\.x)
+        let picture = points.filter { $0.text?.isOnLetters == true && $0.text?.isConcealed == false && $0.text?.link == nil }.map(\.x)
+        XCTAssertGreaterThan(try XCTUnwrap(hidden.last) - XCTUnwrap(hidden.first), 10)
+        XCTAssertGreaterThan(try XCTUnwrap(picture.last) - XCTUnwrap(picture.first), 4)
+        XCTAssertLessThan(try XCTUnwrap(hidden.last), try XCTUnwrap(picture.first))
+        XCTAssertLessThanOrEqual(try XCTUnwrap(picture.last), link.minX + 2.01)
     }
 
     func testNaturalAlignmentCountsAnyRun() throws {
-        let element = try text(#"Text("abc שלום").textAlign(.natural)"#)
-        let block = type.block(element, width: 400)
-        XCTAssertTrue(block.isRightToLeft(0))
+        let (_, letters, _) = try shown(#"VStack { Text("a longer first line\nabc שלום").textAlign(.natural).fillWidth() }"#)
+        let lines = try [0..<19, 20..<32].map { try XCTUnwrap(letters($0).last) }
+        XCTAssertLessThan(lines[1].width, lines[0].width - 20)
+        XCTAssertEqual(lines[1].maxX, lines[0].maxX, accuracy: 1)
     }
 
     func testNumbersSignsAndBracketsOfAMessageStandInReadingOrder() {
@@ -89,6 +83,7 @@ final class RightToLeftTests: TypesetterTestCase {
     }
 
     func testALetterAddedToAMessageTurnsTheSignBeforeIt() {
+        DesktopStage.install()
         let styles = [LoomFontWeight.regular, .bold].map { LoomClusterStyle(font: .systemFont(ofSize: 14, weight: $0)) }
         func order(_ added: String) -> [Int] {
             LoomClusterText(zip(["ab אב!", added], styles).map { .init($0, style: $1) }).breaker().rest(at: 0).glyphs.map(\.range.location)
@@ -99,9 +94,8 @@ final class RightToLeftTests: TypesetterTestCase {
     }
 
     func testASelectionAcrossBothDirectionsHasSeparateBoxes() throws {
-        let block = type.block(try text("Text(\"one שלום two\")"), width: 400)
         let from = "one ".utf8.count + 4, to = "one שלום tw".utf8.count
-        XCTAssertEqual(block.rects(from, to).count, 2)
-        XCTAssertEqual(type.block(try text("Text(\"one two\")"), width: 400).rects(1, 5).count, 1)
+        XCTAssertEqual(try shown("Text(\"one שלום two\")").letters(from..<to).count, 2)
+        XCTAssertEqual(try shown("Text(\"one two\")").letters(1..<5).count, 1)
     }
 }

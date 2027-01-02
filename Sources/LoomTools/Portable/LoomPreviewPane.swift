@@ -12,18 +12,13 @@ public final class LoomPreviewPane: LoomHostView, LoomConsentSubject {
     public private(set) var configuration: LoomEditorConfiguration
     public var preview: (any LoomPageView)? { page?.platformView }
     public var onChange: (() -> Void)?
-    public var maxTreeRows = 400
-    public var error: String? { session.error }
-    public var blocked: (title: String, detail: String)? { session.blocked }
-    public var events: [LoomPreviewEvent] { eventLog.events }
-    public var maxEvents: Int {
-        get { eventLog.maxEvents }
-        set { eventLog.maxEvents = newValue }
-    }
-    public var source: String { session.source(fallback: configuration.source) }
+    public private(set) var error: String?
+    public var blocked: (title: String, detail: String)? { waiting.map { ($0.title, $0.detail) } }
+    public private(set) var events: [LoomPreviewEvent] = []
+    public var source: String { (shown ?? waiting?.compiled)?.source ?? configuration.source }
 
-    private let eventLog = LoomPreviewEventLog()
-    private var session = LoomPreviewSessionState<EditorCompilation>(source: { $0.source })
+    private var shown: EditorCompilation?
+    private var waiting: (compiled: EditorCompilation, title: String, detail: String)?
     private var page: LoomApplicationPage?
     private var gate: LoomApplicationPage?
     var consentGate: (any LoomPageView)? { gate?.platformView }
@@ -75,7 +70,7 @@ public final class LoomPreviewPane: LoomHostView, LoomConsentSubject {
         release()
         self.configuration = configuration
         prepareCanvas()
-        eventLog.clear()
+        events = []
         update(source: configuration.source, immediately: true)
     }
 
@@ -104,22 +99,18 @@ public final class LoomPreviewPane: LoomHostView, LoomConsentSubject {
     }
 
     func apply(_ result: Result<EditorCompilation, Error>) {
-        switch result {
-        case let .failure(error): session.fail(error)
-        case let .success(compiled):
-            let problem = configuration.validatesBeforePreview ? configuration.validate?(compiled.document) : nil
-            let consent = problem == nil ? LoomEditorConsent.installed?.check(self, compiled.document, compiled.source) ?? .allowed : .allowed
-            switch session.evaluate(compiled, validatesBeforePreview: configuration.validatesBeforePreview, preValidationError: problem, consent: consent) {
-            case .show:
-                do {
-                    try show(compiled.document)
-                    session.activate(compiled)
-                    if !configuration.validatesBeforePreview, let problem = configuration.validate?(compiled.document) { throw LoomCompilation.Failure(message: problem) }
-                } catch { fail(error) }
-            case let .blocked(title, detail): block(title: title, detail: detail)
-            case .error, .recompile: break
+        do {
+            let compiled = try result.get()
+            switch LoomEditorConsent.installed?.check(self, compiled.document, compiled.source) ?? .allowed {
+            case .allowed:
+                try show(compiled.document)
+                (shown, waiting, error) = (compiled, nil, nil)
+                if let problem = configuration.validate?(compiled.document) { throw LoomCompilation.Failure(message: problem) }
+            case let .blocked(title, detail):
+                (waiting, error) = ((compiled, title, detail), nil)
+                block(title: title, detail: detail)
             }
-        }
+        } catch { fail(error) }
         onChange?()
     }
 
@@ -132,7 +123,8 @@ public final class LoomPreviewPane: LoomHostView, LoomConsentSubject {
     }
 
     private func fail(_ error: Error) {
-        session.fail(error is PageFailure ? LoomCompilation.Failure(message: "the preview can't show this document") : error)
+        guard let failure = error as? LoomCompilation.Failure else { return self.error = error is PageFailure ? "the preview can't show this document" : "\(error)" }
+        self.error = failure.line > 0 ? "\(failure.line):\(failure.column): \(failure.message)" : failure.message
     }
 
     private func show(_ document: Document) throws {
@@ -201,27 +193,25 @@ public final class LoomPreviewPane: LoomHostView, LoomConsentSubject {
     }
 
     public func reviewConsent() {
-        guard let pending = session.blockedCompilation, let consent = LoomEditorConsent.installed else { return }
+        guard let pending = waiting?.compiled, let consent = LoomEditorConsent.installed else { return }
         consent.review(self, pending.document, pending.source) { [weak self] in
             guard let self else { return }
-            switch session.reviewConsent(pending) {
-            case .show:
-                do { try show(pending.document) } catch { fail(error) }
-                onChange?()
-            case .recompile: update(source: source, immediately: true)
-            case .blocked, .error: break
-            }
+            guard waiting?.compiled.source == pending.source else { return update(source: source, immediately: true) }
+            (shown, waiting) = (pending, nil)
+            do { try show(pending.document) } catch { fail(error) }
+            onChange?()
         }
     }
 
     private func record(_ name: String, _ arguments: [Value]) {
         let redactor = preview?.runtime.redactor()
-        eventLog.append(name: name, arguments: arguments, redact: { redactor?.value($0) })
+        events.append(LoomPreviewEvent(time: Date(), name: name, arguments: arguments.map { (redactor?.value($0) ?? $0).literal }.joined(separator: ", ")))
+        if events.count > 200 { events.removeFirst() }
         notifySoon()
     }
 
     public func clearEvents() {
-        eventLog.clear()
+        events = []
         onChange?()
     }
 
@@ -235,15 +225,15 @@ public final class LoomPreviewPane: LoomHostView, LoomConsentSubject {
     }
 
     public var stateSlots: [LoomPreviewStateSlot] {
-        guard let preview, let compilation = session.compilation else { return [] }
+        guard let preview, let shown else { return [] }
         let redactor = preview.runtime.redactor()
-        return compilation.document.state.map { slot in
+        return shown.document.state.map { slot in
             LoomPreviewStateSlot(name: slot.name, value: redactor.value(preview.runtime.value(of: slot.name) ?? .null).literal)
         }
     }
 
     public func setState(_ name: String, literal: String) throws {
-        guard let preview, session.compilation?.document.state.contains(where: { $0.name == name }) == true,
+        guard let preview, shown?.document.state.contains(where: { $0.name == name }) == true,
               let value = try EditorCompilation.stateValue(literal, trust: configuration.trust) else { return }
         preview.runtime.set(name, value)
         preview.updateNow()
@@ -251,10 +241,10 @@ public final class LoomPreviewPane: LoomHostView, LoomConsentSubject {
     }
 
     public var treeRows: [LoomPreviewTreeRow] {
-        (preview?.agentTree(limit: maxTreeRows, details: true, tokens: 64000) ?? []).enumerated().map { index, row in
+        (preview?.agentTree(limit: 400, details: true, tokens: 64000) ?? []).enumerated().map { index, row in
             let frame = (row["frame"] as? [Int] ?? []).map { CGFloat($0) }
             return LoomPreviewTreeRow(index: index, depth: row["depth"] as? Int ?? 0, kind: row["kind"] as? String ?? "", identifier: row["id"] as? String ?? "",
-                                      frame: frame.count == 4 ? CGRect(x: frame[0], y: frame[1], width: frame[2], height: frame[3]) : .zero, layers: 0,
+                                      frame: frame.count == 4 ? CGRect(x: frame[0], y: frame[1], width: frame[2], height: frame[3]) : .zero,
                                       flags: row["offscreen"] != nil ? "offscreen" : row["visible"] as? Bool == false ? "hidden" : "")
         }
     }
@@ -270,7 +260,7 @@ public final class LoomPreviewPane: LoomHostView, LoomConsentSubject {
         }
         page?.onEvent = nil
         page = nil
-        session.stopPreview()
+        shown = nil
     }
 
     public func release() {
@@ -279,6 +269,6 @@ public final class LoomPreviewPane: LoomHostView, LoomConsentSubject {
         revision += 1
         closeGate()
         stopPreview()
-        session.release()
+        (waiting, error) = (nil, nil)
     }
 }

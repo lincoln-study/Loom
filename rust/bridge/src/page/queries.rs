@@ -507,6 +507,12 @@ pub(super) fn answer(id: u64, live: &mut LivePage, request: &[Input<'_>], reason
     if let [Input::Text("textAt"), way, x, y] = request {
         return live.text_at(*way, *x, *y);
     }
+    if let [Input::Text("textStyles"), way] = request {
+        return live.text_styles(*way);
+    }
+    if let [Input::Text("textRuler"), way, width] = request {
+        return live.text_ruler(*way, *width);
+    }
     if let [Input::Text("textMenu"), args @ .., way @ Input::List(_)] = request {
         return live.menu_on(*way, args);
     }
@@ -632,8 +638,9 @@ pub(super) fn answer(id: u64, live: &mut LivePage, request: &[Input<'_>], reason
                 let limit = number(limit)?;
                 if tree.content(element).height <= tree.n(element).frame.height { return None }
                 let (top, bottom) = tree.scroll(element).map_or((0., 0.), |s| (s.inset_top, s.inset_bottom));
+                let (_, [over_top, over_bottom]) = snap.layout.scroller_visibility_and_insets(snap.session, element).ok()?;
                 let frame = named_rect(live, name, false, Some(None), false, reason)?;
-                let (top, bottom) = (frame.y + top, frame.y + frame.height - bottom);
+                let (top, bottom) = (frame.y + top.max(over_top), frame.y + frame.height - bottom.max(over_bottom));
                 let past = y - y.max(top.min(bottom)).min(top.max(bottom));
                 if past == 0. { return None }
                 live.page.scroll_by_key(owner, past.max(-limit).min(limit), false)?;

@@ -3,11 +3,11 @@ use std::rc::Rc;
 
 const CATALOG: &str = include_str!("../../resources/agent.json");
 
-/// The tools that a command line lists. Three of them it lists only on the Mac.
+/// The tools that a command line lists. Two of them it lists only on the Mac.
 pub(super) fn specs() -> Vec<Value> {
     let mut specs = entries("app.settings");
     if !cfg!(target_os = "macos") {
-        let hosted = ["loom_version", "loom_pending_changes", "loom_demo"];
+        let hosted = ["loom_version", "loom_pending_changes"];
         specs.retain(|spec| {
             !spec
                 .string("name")
@@ -132,7 +132,7 @@ mod tests {
             let request = object([("topics", Value::list(vec![topic]))]);
             let result = json::parse(&bind(&request)).unwrap();
             let tools = result.as_list().unwrap();
-            assert_eq!(tools.len(), 33);
+            assert_eq!(tools.len(), 32);
             assert!(tools[0].string("description").unwrap().ends_with(" Host topics: checkout (Checkout guide)."));
         }
     }
@@ -206,7 +206,6 @@ mod tests {
             "loom_read_components",
             "loom_write_components",
             "loom_revert_components",
-            "loom_demo",
         ];
         let data = json::parse(&bind(&object([]))).unwrap();
         let rows = data.as_list().unwrap();
@@ -222,7 +221,7 @@ mod tests {
         );
         let listed = specs();
         let listed: Vec<_> = listed.iter().filter_map(|tool| tool.string("name")).collect();
-        let mac = ["loom_version", "loom_pending_changes", "loom_demo"];
+        let mac = ["loom_version", "loom_pending_changes"];
         let mut expected = names.to_vec();
         expected.retain(|name| cfg!(target_os = "macos") || !mac.contains(name));
         assert_eq!(listed, expected);

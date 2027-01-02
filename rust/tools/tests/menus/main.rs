@@ -128,6 +128,54 @@ fn open(event: &Event) -> Player {
 }
 
 #[test]
+fn a_menu_press_does_not_pick_the_item_that_took_its_place() {
+    use loom_runtime::controls::{Point, batch::Input};
+    use loom_tools::{
+        json,
+        runner::menus::{self, Menu},
+    };
+
+    let chrome = menus::chrome().unwrap();
+    let press = |initial, update| {
+        let initial = json::parse(initial).unwrap();
+        let menu = Menu::read(initial.as_list().unwrap(), &|_| false);
+        let surface = Surface {
+            viewport: Size { width: 240., height: 140. },
+            ..Surface::default()
+        };
+        let mut screen = sheet::Screen::open(&chrome, surface);
+        screen.set("items", &menu.shown(0));
+        let frame = screen.frame("menu.0").unwrap();
+        let point = Point { x: frame.mid_x(), y: frame.mid_y() };
+        screen.input(Input::ClickPress { point, clicks: 1 });
+        let update = json::parse(update).unwrap();
+        let next = menu.updated(update.as_list().unwrap(), &|_| false);
+        screen.set("items", &next.shown(0));
+        for _ in 0..2 {
+            screen.input(Input::Release { point, window_local: None, cancelled: false });
+        }
+        screen.calls
+    };
+    let mute = r#"[{"title":"Mute","id":"mute"}]"#;
+    assert_eq!(
+        press(mute, r#"[{"title":"Mute","id":"mute","checked":true}]"#),
+        [("menuPick".to_owned(), vec![Value::Int(0)])]
+    );
+    for update in [
+        r#"[{"title":"Delete","id":"delete"}]"#,
+        r#"[{"title":"Mute","id":"another"}]"#,
+        r#"[{"title":"Pin","id":"pin"},{"title":"Mute","id":"mute"}]"#,
+        "[]",
+    ] {
+        assert!(press(mute, update).is_empty(), "{update}");
+    }
+    assert!(press(r#"["Mute"]"#, r#"["Delete"]"#).is_empty());
+    let strip = r#"[{"strip":[{"id":1}]}]"#;
+    assert_eq!(press(strip, strip), [("tile".to_owned(), vec![Value::Int(1)])]);
+    assert!(press(strip, r#"[{"strip":[{"id":2}]}]"#).is_empty());
+}
+
+#[test]
 fn menus_follow_the_recording() {
     let mut player = None;
     let result = replay("menus", |event| {
