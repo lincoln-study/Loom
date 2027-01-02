@@ -52,6 +52,18 @@ final class DragTests: ScreenTestCase {
         XCTAssertEqual(events, ["over true", "over false"])
     }
 
+    func testALedWindowThatIsLeftClosesItsEditMenu() throws {
+        let screen = try open("TextField(\"Name\").frame(width: 200, height: 40)")
+        var active = true, opened = false
+        hold(Screen.isWindowActive, { active }) { Screen.isWindowActive = $0 }
+        try lead(screen) { step in
+            if step == 1 { loom_host_send_mouse(1, 100, 100, true, 1) }
+            if step == 4 { (opened, active) = (screen.showsMenu, false) }
+        }
+        XCTAssertTrue(opened)
+        XCTAssertFalse(screen.showsMenu)
+    }
+
     private func lead(_ screen: Screen, step: @escaping (Int) -> Void) throws {
         Desktop.screen = screen
         addTeardownBlock { Desktop.screen = nil }
