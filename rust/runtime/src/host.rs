@@ -57,6 +57,7 @@ pub struct TextFrame {
 pub struct TextFont {
     pub ascent: f64,
     pub descent: f64,
+    pub leading: f64,
     pub cap_height: f64,
     pub x_height: f64,
 }
@@ -73,6 +74,7 @@ pub struct TextCluster {
     pub index: Option<usize>,
     pub line: usize,
     pub edges: [f64; 2],
+    pub carets: Option<[f64; 2]>,
     pub is_backwards: bool,
     pub top: f64,
     pub baseline: f64,
@@ -156,9 +158,11 @@ pub trait SourceHost: Sync {
     fn initial(&self, name: &str, values: Values<'_>, args: &[Value]) -> Result<Option<Input<'_>>>;
 }
 
-struct Letters(TextQueries);
+type Measures<'a> = dyn Fn(&TextQuery<'_>) -> Option<TextFacts> + Sync + 'a;
 
-impl PureHost for Letters {
+struct Letters<'a>(&'a Measures<'a>);
+
+impl PureHost for Letters<'_> {
     fn text_facts(&self, query: &TextQuery<'_>) -> Option<TextFacts> {
         (self.0)(query)
     }
@@ -190,6 +194,10 @@ impl<'a, 'doc> LibraryCall<'a, 'doc> {
         self.answer
     }
 
+    pub fn answered(&self) -> Option<Value> {
+        self.answer
+    }
+
     pub fn values(&self) -> Values<'_> {
         Values {
             constants: self.constants,
@@ -218,10 +226,9 @@ impl<'a, 'doc> LibraryCall<'a, 'doc> {
         Ok(())
     }
 
-    pub fn answer_letters(&mut self, name: &str, args: &[Value], queries: TextQueries) -> Result<()> {
-        let known = crate::environment::letters(self.constants, self.arena, &Letters(queries), name, args)?;
-        self.answer = Some(known.unwrap_or(Value::Null));
-        Ok(())
+    pub fn answer_letters(&mut self, name: &str, args: &[Value], queries: &Measures<'_>) -> Result<Option<Value>> {
+        self.answer = crate::environment::letters(self.constants, self.arena, &Letters(queries), name, args)?;
+        Ok(self.answer)
     }
 }
 

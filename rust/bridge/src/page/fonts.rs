@@ -7,6 +7,7 @@ use loom_runtime::{
     session::packet,
     values::Values,
 };
+use loom_text_tools::MarkdownSearch;
 
 const MOST_LETTERS: usize = 65_536;
 const MONOSPACED: u8 = 1;
@@ -14,7 +15,12 @@ const DIGITS: u8 = 2;
 const WEIGHTED: u8 = 4;
 const SIZED: u8 = 8;
 
-struct Asked<'a>(Look<'a>);
+pub(crate) struct Asked<'a>(Look<'a>);
+
+pub(crate) struct Words<'a> {
+    pub(crate) runs: Vec<(String, Asked<'a>)>,
+    pub(crate) truncation: u8,
+}
 
 impl<'a> Asked<'a> {
     fn name(&self, v: Values<'a>, field: &str) -> Option<&'a str> {
@@ -24,9 +30,23 @@ impl<'a> Asked<'a> {
         }
     }
 
-    fn write(&self, v: Values<'a>, text: &str, out: &mut Writer) -> Option<()> {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn question(&self, v: Values<'a>, is_styled: bool) -> Option<Vec<u8>> {
+        let (mut look, mut question) = (self.0.clone(), Writer(Vec::new()));
+        if !is_styled {
+            look.set("style", Value::Null);
+        }
+        question.string("")?;
+        Asked(look).write(v, &mut question)?;
+        Some(question.0)
+    }
+
+    pub(crate) fn kern(&self, v: Values<'a>) -> f64 {
+        v.double(self.0.field("kern")).filter(|n| n.is_finite()).map_or(0., |n| n.clamp(-100., 100.))
+    }
+
+    fn write(&self, v: Values<'a>, out: &mut Writer) -> Option<()> {
         let size = v.double(self.0.field("size")).filter(|n| n.is_finite());
-        let kern = v.double(self.0.field("kern")).filter(|n| n.is_finite());
         let within = |field, most| self.name(v, field).filter(|name| name.len() <= most).unwrap_or_default();
         let weight = self.name(v, "weight");
         let design = self.name(v, "design").filter(|name| *name != "default").unwrap_or_default();
@@ -35,9 +55,8 @@ impl<'a> Asked<'a> {
             | is_on("digits", DIGITS)?
             | if weight.is_some() { WEIGHTED } else { 0 }
             | if size.is_some() { SIZED } else { 0 };
-        out.string(text)?;
         out.byte(flags)?;
-        out.floats(&[size.map_or(13., |n| n.clamp(1., 200.)), kern.map_or(0., |n| n.clamp(-100., 100.))])?;
+        out.floats(&[size.map_or(13., |n| n.clamp(1., 200.)), self.kern(v)])?;
         out.string(weight.unwrap_or("regular"))?;
         out.string(if self.0.is_rounded { "rounded" } else { design })?;
         out.string(&self.features(v)?)?;
@@ -61,8 +80,8 @@ impl<'a> Asked<'a> {
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Room {
-    width: f64,
-    lines: i64,
+    pub(crate) width: f64,
+    pub(crate) lines: i64,
 }
 
 impl Room {
@@ -89,6 +108,26 @@ fn asked(v: Values<'_>, options: u64, question: &[Value]) -> Option<Vec<u8>> {
         _ => return None,
     };
     let (source, font) = if name == "text.font" { (Value::Null, at(1)) } else { (at(1), at(2)) };
+    let words = words(v, name, source, font, crate::markdown::search(options))?;
+    let scale = match (name, at(3)) {
+        ("text.ink", Value::Null) => 0.,
+        ("text.ink", scale) => v.double(scale).and_then(ink_scale)?,
+        _ => 0.,
+    };
+    let mut out = Writer(Vec::with_capacity(64 + words.runs.iter().map(|(text, _)| 64 + text.len()).sum::<usize>()));
+    let room = Room::new(v.double(at(3)).unwrap_or(0.), v.integer(at(4)).unwrap_or(0));
+    out.floats(&[room.width, scale])?;
+    out.u64(room.lines as u64)?;
+    out.byte(words.truncation)?;
+    out.count(words.runs.len())?;
+    for (text, look) in &words.runs {
+        out.string(text)?;
+        look.write(v, &mut out)?;
+    }
+    Some(out.0)
+}
+
+pub(crate) fn words<'a>(v: Values<'a>, name: &str, source: Value, font: Value, search: MarkdownSearch) -> Option<Words<'a>> {
     let base = Asked(Look::new(v, font).ok()?);
     let markdown = base.name(v, "markdown").filter(|mode| mode.len() <= 16).unwrap_or_default();
     let mut runs = Vec::new();
@@ -107,10 +146,24 @@ fn asked(v: Values<'_>, options: u64, question: &[Value]) -> Option<Vec<u8>> {
                 }
             }
         }
+        Value::Spans(id) if takes_runs && !v.spans(id).ok()?.runs.is_empty() => {
+            let spans = v.spans(id).ok()?;
+            let units: Vec<u16> = v.string(spans.text).ok()?.encode_utf16().collect();
+            for run in spans.runs {
+                let start = run.location as usize;
+                let text = String::from_utf16_lossy(units.get(start..start.checked_add(run.length as usize)?)?);
+                if !text.is_empty() {
+                    runs.push((text, Asked(base.0.of_run(v, run.attributes).ok()?)));
+                }
+            }
+        }
         source => {
-            let text = v.text(source).ok()?;
+            let text = match source {
+                Value::Spans(id) => v.string(v.spans(id).ok()?.text).ok()?.to_owned(),
+                source => v.text(source).ok()?,
+            };
             if !markdown.is_empty() && matches!(name, "text.measure" | "text.size") {
-                for (is_bold, text) in weights(&text, markdown != "links", options)? {
+                for (is_bold, text) in weights(&text, markdown != "links", search)? {
                     let mut look = base.0.clone();
                     if is_bold {
                         look.set("weight", look.field("markdown"));
@@ -124,11 +177,6 @@ fn asked(v: Values<'_>, options: u64, question: &[Value]) -> Option<Vec<u8>> {
         }
     }
     let count = runs.iter().map(|(text, _)| text.encode_utf16().count()).sum::<usize>();
-    let scale = match (name, at(3)) {
-        ("text.ink", Value::Null) => 0.,
-        ("text.ink", scale) => v.double(scale).and_then(ink_scale)?,
-        _ => 0.,
-    };
     let is_answered = match name {
         "text.ink" => count > 0 && count <= LIMITS.ink,
         "text.lines" | "text.frames" | "text.containerSize" => count <= LIMITS.lines,
@@ -137,24 +185,16 @@ fn asked(v: Values<'_>, options: u64, question: &[Value]) -> Option<Vec<u8>> {
     if !is_answered || runs.len() > LIMITS.spans || !is_plain && count > MOST_LETTERS {
         return None;
     }
-    let mut out = Writer(Vec::with_capacity(64 + runs.len() * 64 + count * 3));
-    let room = Room::new(v.double(at(3)).unwrap_or(0.), v.integer(at(4)).unwrap_or(0));
-    out.floats(&[room.width, scale])?;
-    out.u64(room.lines as u64)?;
-    out.byte(match base.name(v, "truncation") {
+    let truncation = match base.name(v, "truncation") {
         Some("middle") => 1,
         Some("start") => 2,
         _ => 0,
-    })?;
-    out.count(runs.len())?;
-    for (text, look) in &runs {
-        look.write(v, text, &mut out)?;
-    }
-    Some(out.0)
+    };
+    Some(Words { runs, truncation })
 }
 
-fn weights(text: &str, takes_bold: bool, options: u64) -> Option<Vec<(bool, String)>> {
-    let md = loom_text_tools::parse_marked_text(text, takes_bold, crate::markdown::search(options));
+fn weights(text: &str, takes_bold: bool, search: MarkdownSearch) -> Option<Vec<(bool, String)>> {
+    let md = loom_text_tools::parse_marked_text(text, takes_bold, search);
     let mut parts = Vec::with_capacity(md.bold.len() * 2 + 1);
     let mut bytes = 0usize;
     let mut units = 0usize;

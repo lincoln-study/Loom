@@ -1,6 +1,12 @@
 #![forbid(unsafe_code)]
 
-use crate::border::system::{Chars, Line, List, Object, Setter, Text, Typesetter};
+use crate::{
+    border::system::{Chars, Font, Glyph, Line, List, Object, Setter, Text, Typesetter, Written},
+    page::{
+        fonts::{self, Room as Space},
+        host::Asker,
+    },
+};
 use loom_render::text::{
     MeasuredLine,
     block_layout::{Backdrop, Block, Options},
@@ -10,11 +16,104 @@ use loom_render::text::{
         walk::{self, BALANCE, LineSource, Lines, Measure, Room},
     },
     letter_breaks,
-    stack::Stacking,
+    stack::{Stack, Stacking},
+};
+use loom_runtime::{
+    environment::{ink_scale, outline},
+    host::{TextCluster, TextFacts, TextFont, TextFrame, TextQuery, TextRow},
+    layout::text::BaselineFont,
+    model::Value,
+    values::Values,
+};
+use loom_text_tools::MarkdownSearch;
+use std::{
+    collections::HashMap,
+    ops::Range,
+    sync::{LazyLock, Mutex, OnceLock},
 };
 
 const LINE_OFFSET: f64 = 100.;
 const WINDOW: usize = 64;
+const PROSE: isize = 128;
+const FILLER: u16 = 0x6d;
+const ELLIPSIS: &str = "\u{2026}";
+const MOST_ANSWERS: usize = 1024;
+const MOST_BYTES: usize = 1 << 20;
+const MOST_OF_ONE: usize = 64 << 10;
+
+static ANSWERS: LazyLock<Mutex<Answers>> = LazyLock::new(Mutex::default);
+
+type Looks = Vec<(Vec<u8>, Object<Font>)>;
+
+pub struct Fonts {
+    asker: Asker,
+    asked: Mutex<Looks>,
+}
+
+impl Fonts {
+    pub fn new(asker: Asker) -> Self {
+        Self { asker, asked: Mutex::default() }
+    }
+
+    fn font(&self, mut look: Vec<u8>) -> Option<Object<Font>> {
+        let mut asked = self.asked.lock().ok()?;
+        if let Some((_, font)) = asked.iter().find(|(known, _)| *known == look) {
+            return Some(font.clone());
+        }
+        let font = Object::<Font>::asked(self.asker, &mut look)?;
+        asked.push((look, font.clone()));
+        Some(font)
+    }
+
+    pub fn answer(self, packet: Vec<u8>) -> Option<Answer> {
+        Some(Answer { looks: self.asked.into_inner().ok()?, packet })
+    }
+}
+
+pub struct Answer {
+    looks: Looks,
+    pub packet: Vec<u8>,
+}
+
+#[derive(Default)]
+struct Answers {
+    recent: HashMap<Vec<u8>, Answer>,
+    earlier: HashMap<Vec<u8>, Answer>,
+    bytes: usize,
+}
+
+impl Answers {
+    fn take(&mut self, question: &[u8]) -> Option<Answer> {
+        let Some(known) = self.recent.remove(question) else { return self.earlier.remove(question) };
+        self.bytes -= question.len() + known.packet.len();
+        Some(known)
+    }
+
+    fn keep(&mut self, question: Vec<u8>, answer: Answer) {
+        self.take(&question);
+        let bytes = question.len() + answer.packet.len();
+        if bytes > MOST_OF_ONE {
+            return;
+        }
+        if self.recent.len() >= MOST_ANSWERS || self.bytes + bytes > MOST_BYTES {
+            (self.earlier, self.bytes) = (std::mem::take(&mut self.recent), 0);
+        }
+        self.bytes += bytes;
+        self.recent.insert(question, answer);
+    }
+}
+
+pub fn known(question: &[u8], asker: Asker) -> Option<Answer> {
+    let mut answer = ANSWERS.lock().ok()?.take(question)?;
+    let mut looks = answer.looks.iter_mut();
+    looks.all(|(look, font)| Object::<Font>::asked(asker, look).is_some_and(|now| now == *font)).then_some(answer)
+}
+
+pub fn keep(question: Vec<u8>, answer: Answer) {
+    if let Ok(mut answers) = ANSWERS.lock() {
+        answers.keep(question, answer);
+    }
+}
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -159,7 +258,7 @@ impl LineSource for Typeset<'_> {
     }
 
     fn composed(&mut self, start: isize) -> isize {
-        self.given.text.composed_length(start).unwrap_or(self.length - start)
+        self.given.text.composed(start).map_or(self.length - start, |(_, length)| length)
     }
 
     fn paragraph(&mut self, start: isize) -> Result<(isize, isize), Stop> {
@@ -359,4 +458,243 @@ fn stacked(source: &mut Typeset, ask: Ask, rows: &mut [Row]) -> Result<(Vec<Piec
     }
     let has_source = found.has_source;
     Ok((laid.lines.into_iter().chain(laid.source.filter(|_| has_source)).collect(), found))
+}
+
+struct Words {
+    text: Object<Text>,
+    units: Vec<u16>,
+    font: Object<Font>,
+    kern: f64,
+    height: f64,
+    spacing: f64,
+}
+
+impl Words {
+    fn of(v: Values<'_>, words: &fonts::Words<'_>, is_styled: bool, fonts: &Fonts) -> Option<Self> {
+        let font = |(_, look): &(String, fonts::Asked<'_>)| fonts.font(look.question(v, is_styled)?);
+        let fonts = words.runs.iter().map(font).collect::<Option<Vec<_>>>()?;
+        let units: Vec<Vec<u16>> = words.runs.iter().map(|(text, _)| text.encode_utf16().collect()).collect();
+        let runs = words.runs.iter().zip(&units).zip(&fonts).map(|(((_, look), units), font)| {
+            Written { units, font, kern: look.kern(v), is_mark: false }
+        });
+        let text = Object::<Text>::written(&runs.collect::<Vec<_>>())?;
+        let kern = words.runs.first()?.1.kern(v);
+        let font = fonts.into_iter().next()?;
+        let height = (font.ascent() + font.descent()).floor();
+        let spacing = (height * 0.12).floor();
+        Some(Self { text, units: units.concat(), font, kern, height, spacing })
+    }
+
+    fn lift(&self) -> f64 {
+        let name = self.font.name();
+        let baseline = |font: &Object<Font>, name| BaselineFont {
+            name,
+            monospaced: font.is_monospaced(),
+            line_height: (font.ascent() + font.descent()).floor(),
+            cap_height: font.cap_height(),
+        };
+        let system = if name.starts_with('.') { None } else { Object::<Font>::system(self.font.size()) };
+        baseline(&self.font, &name).lift(self.height, self.spacing, system.as_ref().map(|font| baseline(font, "")))
+    }
+
+    fn lines(&self, label: label::Ask, exact: bool, hard_breaks: bool) -> Option<(Vec<Object<Line>>, Found)> {
+        let length = self.text.len();
+        let (typesetter, filler) = (Object::<Typesetter>::new(&self.text)?, Object::<Chars>::of(&[FILLER])?);
+        let ask = Ask { label, first: 0, exact, hard_breaks, prose: length >= PROSE };
+        let laid = |mark, known| {
+            let given = Given { text: &self.text, setter: Setter::of(&typesetter, length), filler: &filler, mark, known };
+            lay(&given, ask, None, &[], &mut [], &mut [])
+        };
+        let (mut lines, mut found) = laid(None, None)?;
+        if found.wants_mark {
+            let units: Vec<u16> = ELLIPSIS.encode_utf16().collect();
+            let mark = Written { units: &units, font: &self.font, kern: self.kern, is_mark: true };
+            let mark = Object::<Line>::of(&Object::<Text>::written(&[mark])?)?;
+            let spans: Vec<Wanted> = made(&lines).map(|line| line.range()).map(|(start, length)| Wanted { start, length }).collect();
+            (lines, found) = laid(Some(&mark), Some(Known { lines: &lines, spans: &spans }))?;
+        }
+        let mut lines: Vec<_> = made(&lines).collect();
+        if found.has_source {
+            lines.pop();
+        }
+        Some((lines, found))
+    }
+
+    fn groups(&self, glyphs: &[Glyph]) -> Vec<(isize, Range<usize>)> {
+        let (mut groups, mut at) = (Vec::new(), 0);
+        while let Some(glyph) = glyphs.get(at) {
+            let (start, length) = self.text.composed(glyph.index).unwrap_or((glyph.index, 1));
+            let joined = glyphs[at + 1..].iter().take_while(|glyph| (start..start + length).contains(&glyph.index));
+            let end = at + 1 + joined.count();
+            groups.push((start, at..end));
+            at = end;
+        }
+        groups
+    }
+
+    fn clusters(&self, lines: &[Object<Line>]) -> Vec<TextCluster> {
+        let (length, lift) = (self.text.len(), self.lift());
+        let mut found = Vec::new();
+        for (line, shaped) in lines.iter().enumerate() {
+            let top = line as f64 * (self.height + self.spacing);
+            let (ascent, descent) = shaped.heights();
+            let mut before = 0;
+            for run in shaped.runs() {
+                let (glyphs, is_mark) = (run.glyphs(), run.is_mark());
+                let own = run.font();
+                let font = own.as_ref().unwrap_or(&self.font);
+                let (font, size) = (font.name(), font.size());
+                let groups = if is_mark { vec![(-1, 0..glyphs.len())] } else { self.groups(&glyphs) };
+                let last = run.end();
+                let mut starts: Vec<isize> = groups.iter().map(|(start, _)| *start).collect();
+                starts.sort_unstable();
+                for (start, part) in groups.into_iter().filter(|(_, part)| !part.is_empty()) {
+                    let (left, right) = glyphs[part.clone()].iter().fold((f64::MAX, f64::MIN), |(left, right), glyph| {
+                        (left.min(glyph.x), right.max(glyph.x + glyph.advance))
+                    });
+                    let right = right.max(left);
+                    let end = self.text.composed(start).map_or(start, |(at, count)| {
+                        let next = starts.get(starts.partition_point(|&other| other <= start)).copied().unwrap_or(last);
+                        (at + count).max(next.min(last)).min(length)
+                    });
+                    let units = usize::try_from(start).ok().map(|start| start..end as usize);
+                    let text = match &units {
+                        Some(units) => String::from_utf16_lossy(self.units.get(units.clone()).unwrap_or_default()),
+                        None => ELLIPSIS.into(),
+                    };
+                    let carets = if is_mark { [left, left + (right - left)] } else { [start, end].map(|at| shaped.caret(at)) };
+                    found.push(TextCluster {
+                        text,
+                        index: units.map(|units| units.start),
+                        line,
+                        edges: [left, right],
+                        carets: Some(carets),
+                        is_backwards: false,
+                        top,
+                        baseline: top + self.height - self.spacing * 2. + lift,
+                        ascent,
+                        descent,
+                        font: font.clone(),
+                        size,
+                        glyphs: part.len(),
+                        glyph_index: before + part.start,
+                    });
+                }
+                before += glyphs.len();
+            }
+        }
+        found
+    }
+}
+
+fn made(lines: &Object<List>) -> impl Iterator<Item = Object<Line>> {
+    (0..).map_while(|at| lines.line(at))
+}
+
+fn search() -> MarkdownSearch {
+    static KNOWN: OnceLock<MarkdownSearch> = OnceLock::new();
+    *KNOWN.get_or_init(|| {
+        let chars = |text: &str| Object::<Chars>::of(&text.encode_utf16().collect::<Vec<_>>());
+        let finds = |text| chars(text).zip(chars("**")).is_some_and(|(text, mark)| text.starts_with(&mark));
+        if !finds("**\u{1acf}") {
+            MarkdownSearch::Unicode17
+        } else if finds("**\u{cc7}") {
+            MarkdownSearch::Unicode15
+        } else {
+            MarkdownSearch::Unicode16
+        }
+    })
+}
+
+pub fn ink(v: Values<'_>, args: &[Value], fonts: &Fonts) -> Option<Option<[f64; 4]>> {
+    let at = |index: usize| args.get(index).copied().unwrap_or(Value::Null);
+    let scale = match at(2) {
+        Value::Null => None,
+        scale => match v.double(scale).and_then(ink_scale) {
+            None => return Some(None),
+            scale => scale,
+        },
+    };
+    let Some(words) = fonts::words(v, "text.ink", at(0), at(1), search()) else { return Some(None) };
+    let words = Words::of(v, &words, false, fonts)?;
+    let line = Object::<Line>::of(&words.text)?;
+    Some(line.outlined().map(|sides| match scale {
+        None => sides,
+        Some(scale) => {
+            let [x, y, width, height] = sides;
+            let found = outline(x - line.width() / 2., y, width, height, scale);
+            [found.x, found.y, found.width, found.height]
+        }
+    }))
+}
+
+pub fn facts(query: &TextQuery<'_>, fonts: &Fonts) -> Option<TextFacts> {
+    let v = query.values;
+    let is_sized = matches!(query.name, "text.measure" | "text.size");
+    if !is_sized && !matches!(query.name, "text.frames" | "text.clusters" | "text.lines" | "text.font") {
+        return None;
+    }
+    let holds_list = matches!(query.text, Value::List(_)) || matches!(query.text, Value::Spans(id) if !v.spans(id).ok()?.runs.is_empty());
+    let is_rendered = matches!(query.font, Value::Record(_)) && v.truth(v.lookup(query.font, "rendered").ok()?).ok()?;
+    if query.name == "text.measure" && holds_list && is_rendered {
+        return None;
+    }
+    let nothing = || match query.name {
+        "text.frames" => TextFacts::Frames(Vec::new()),
+        "text.clusters" => TextFacts::Clusters(Vec::new()),
+        "text.lines" => TextFacts::Rows(Vec::new()),
+        _ => TextFacts::Size([0.; 2], 0),
+    };
+    let Some(read) = fonts::words(v, query.name, query.text, query.font, search()) else {
+        return is_sized.then(nothing);
+    };
+    let Some((_, look)) = read.runs.first() else { return Some(nothing()) };
+    if query.name == "text.font" {
+        let font = fonts.font(look.question(v, false)?)?;
+        return Some(TextFacts::Font(TextFont {
+            ascent: font.ascent(),
+            descent: font.descent(),
+            leading: font.leading(),
+            cap_height: font.cap_height(),
+            x_height: font.x_height(),
+        }));
+    }
+    let words = Words::of(v, &read, query.name != "text.lines", fonts)?;
+    if words.units.is_empty() {
+        return Some(nothing());
+    }
+    let Space { width, lines: limit } = Space::new(query.max_width, query.line_limit);
+    let label = label::Ask { length: -1, width, truncation: read.truncation, ..label::Ask::default() };
+    if query.name == "text.lines" {
+        let (lines, _) = words.lines(label::Ask { truncation: 0, cuts_only_when_text_remains: true, ..label }, false, true)?;
+        let baseline = words.height - words.spacing * 2. + words.lift();
+        let row = |line: Object<Line>| {
+            let (start, length) = line.range();
+            let units = words.units.get(start as usize..(start + length) as usize)?;
+            let width = line.width() - line.trailing();
+            Some(TextRow { text: String::from_utf16_lossy(units), width, baseline, ink: line.drawn() })
+        };
+        return lines.into_iter().map(row).collect::<Option<_>>().map(TextFacts::Rows);
+    }
+    let label = label::Ask { stack: Stack { limit: limit as isize, mode: 0 }, ..label };
+    let Some((lines, found)) = words.lines(label, query.name == "text.size", !is_sized) else { return Some(nothing()) };
+    let advance = words.height + words.spacing;
+    Some(match query.name {
+        "text.clusters" => TextFacts::Clusters(words.clusters(&lines)),
+        "text.frames" => {
+            let baseline = words.height - words.spacing * 2. + words.lift();
+            let frame = |(at, line): (usize, &Object<Line>)| TextFrame {
+                y: at as f64 * advance + baseline,
+                width: line.width() - line.trailing(),
+                height: words.height,
+                is_right_to_left: if limit == at as i64 + 1 {
+                    line.contains_rtl()
+                } else {
+                    line.runs().next().is_some_and(|run| run.reads_rtl())
+                },
+            };
+            TextFacts::Frames(lines.iter().enumerate().map(frame).collect())
+        }
+        _ => TextFacts::Size([found.width, lines.len() as f64 * advance], lines.len() as i64),
+    })
 }
