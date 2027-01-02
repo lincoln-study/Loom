@@ -72,6 +72,11 @@ pub(super) fn open_speller() {
     SPELLER.set(spelling::loom_host_speller());
 }
 
+#[cfg(test)]
+pub(super) fn heard_words() -> usize {
+    WORDS.get()
+}
+
 pub(super) fn listen() {
     window::loom_host_attend(attend);
 }
