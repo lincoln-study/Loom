@@ -1583,7 +1583,9 @@ pub(super) fn receive(id: u64, asked: Asked<'_>) -> super::LoomBridgeAnswer {
                 let reset = surface.resources != live.surface.resources;
                 let total = live.metrics.size_with(&updates, reset)?;
                 live.library.replace(library::Replies::read(replies)?)?;
-                live.page.set_loop_pause(pause);
+                if !super::keeps_app_words(*settings) {
+                    live.page.set_loop_pause(pause);
+                }
                 live.metrics.install(updates, reset, total);
                 let asked = modifiers & DOCUMENT_ASKED != 0 || super::code::leaves_key(live, &input);
                 live.page.set_host_asked_document(asked);
@@ -1705,7 +1707,9 @@ pub(super) fn receive(id: u64, asked: Asked<'_>) -> super::LoomBridgeAnswer {
             let reset = surface.resources != live.surface.resources;
             let total = live.metrics.size_with(&updates, reset)?;
             live.library.replace(library::Replies::read(replies)?)?;
-            live.page.set_loop_pause(pause);
+            if !super::keeps_app_words(*settings) {
+                live.page.set_loop_pause(pause);
+            }
             live.metrics.install(updates, reset, total);
             if events.iter().any(|input| matches!(input.event, Control::Traverse { .. })) {
                 live.page.set_typing_system(SYSTEM);

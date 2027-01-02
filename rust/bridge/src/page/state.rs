@@ -1123,20 +1123,21 @@ pub(super) fn command(id: u64, handle: &PageHandle, asked: program::Asked<'_>) -
                         live.page.validate_render(surface, &scrolls, insets).ok()?;
                         theme(live, colors, backdrop)?;
                     }
-                    if !keeps_app_words {
-                        live.page.set_host_insets(insets).ok()?;
-                    }
-                    live.page.set_scroller_insets(scroller_insets(settings)?);
-                    live.page.set_looks_ahead(looks_ahead(settings));
                     let flags: u32 = integer(*list(settings)?.get(5)?)?;
                     live.display_link = flags & (1 << 25) != 0;
                     live.page.set_routes_keys(!live.display_link);
-                    live.page.follow_frame_ticks(live.display_link, flags & 1024 != 0);
-                    live.page.set_flat_tabs(flags & 2048 != 0);
-                    live.page.set_tab_motion(flags & 131072 != 0);
-                    live.page.set_lifts_over_media(flags & 2097152 != 0);
-                    live.page.set_host_rows(rows);
-                    live.page.set_loop_pause(pause);
+                    let emitters = if keeps_app_words { live.page.host_words().0[4] } else { flags & 1024 != 0 };
+                    live.page.follow_frame_ticks(live.display_link, emitters);
+                    if !keeps_app_words {
+                        live.page.set_host_insets(insets).ok()?;
+                        live.page.set_scroller_insets(scroller_insets(settings)?);
+                        live.page.set_looks_ahead(looks_ahead(settings));
+                        live.page.set_flat_tabs(flags & 2048 != 0);
+                        live.page.set_tab_motion(flags & 131072 != 0);
+                        live.page.set_lifts_over_media(flags & 2097152 != 0);
+                        live.page.set_host_rows(rows);
+                        live.page.set_loop_pause(pause);
+                    }
                     if let Some(names) = host_texts(settings)? {
                         live.register_host_texts(&names);
                     }
