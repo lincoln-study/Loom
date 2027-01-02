@@ -1,3 +1,4 @@
+import CLoomHost
 import Foundation
 import LoomCompiler
 import LoomCore
@@ -22,7 +23,7 @@ public final class Environment: LoomEnvironment {
 
     public func drawsSymbol(_ name: String) -> Bool? { symbols(name) }
 
-    public var textFontsKey: Int? { type?.generation }
+    public var textFontsKey: Int? { type.map { $0.looks + Int(loom_image_session()) } }
     public var textFonts: Value? { type?.palette.textFonts }
 
     private static let clusters = try? LoomCompiler.compile("""

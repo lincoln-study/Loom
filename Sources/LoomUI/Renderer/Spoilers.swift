@@ -67,16 +67,6 @@ final class Spoilers {
     func forget(_ e: Element) {
         if !reveals.isEmpty { reveals.removeValue(forKey: ObjectIdentifier(e)) }
     }
-
-    func shown(_ e: Element, _ text: LoomParsedSpans?, drawing: Bool) -> Double {
-        let id = ObjectIdentifier(e)
-        guard let reveal = reveals[id], reveal.link === e.link else { return 0 }
-        guard let text, text.hasSpoiler, reveal.matches(text) else {
-            if drawing { reveals.removeValue(forKey: id) }
-            return 0
-        }
-        return max(0, min(1, (time - reveal.since) / Self.duration))
-    }
 }
 
 enum Dust {

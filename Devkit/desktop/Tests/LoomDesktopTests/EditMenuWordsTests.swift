@@ -22,11 +22,11 @@ final class EditMenuWordsTests: DesktopTextTestCase {
     }
 
     private func middle(of screen: Screen) throws -> CGPoint {
-        let placed = screen.type.placed(screen.runtime.root), rect = try XCTUnwrap(placed.rects(0..<placed.text.utf8.count).first)
+        let text = try screen.painted(screen.runtime.root), rect = try XCTUnwrap(text.rects(0..<text.text.utf8.count).first)
         return CGPoint(x: rect.midX, y: rect.midY)
     }
 
-    private func width(_ word: String, on screen: Screen) -> CGFloat { screen.type.line(word, screen.type.palette.face(.init()), .clear).size.width }
+    private func width(_ word: String, on screen: Screen) -> CGFloat { shapedWidth(word, screen.type.palette.face(.init())) }
 
     func testTheMenuOfAFieldIsInTheLanguageOfTheApp() throws {
         for modifiers in ["", ".secure()", ".lineLimit(5)"] {

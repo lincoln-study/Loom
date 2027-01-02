@@ -93,21 +93,6 @@ impl<'a> Quote<'a> {
         Ok(Some(quote))
     }
 
-    pub(super) fn measured(space: f64, header: bool) -> Self {
-        Self {
-            id: "",
-            color: [0.; 4],
-            space,
-            code: false,
-            collapsible: false,
-            secondary: None,
-            tertiary: None,
-            icon: None,
-            header: header.then_some(""),
-            link: None,
-        }
-    }
-
     fn header_space(&self) -> f64 {
         if self.header.is_some() { HEADER_SPACE } else { 0. }
     }
@@ -208,17 +193,12 @@ impl<'a> Quotes<'_, 'a> {
         self.ranges.iter().map(titled).collect()
     }
 
-    pub(super) fn widths(&self, widths: impl Iterator<Item = f64>) -> Vec<(Option<Title>, f64)> {
-        self.ranges.iter().zip(widths).map(|(part, width)| (None, part.quote.header_room(width.ceil()))).collect()
-    }
-
     pub(super) fn layout(
         &self,
         block: &ShapedText,
         mut titles: Vec<(Option<Title>, f64)>,
         ends: impl Iterator<Item = u32>,
         [line_height, spacing]: [f64; 2],
-        (room, measured): (f64, &[[f64; 2]]),
         limit: usize,
         clips: bool,
     ) -> Result<Layout, Error> {
@@ -248,10 +228,7 @@ impl<'a> Quotes<'_, 'a> {
                 baseline += spacing;
             }
             height += line_height;
-            let beside = |inset: f64| {
-                let fits = measured.get(index).is_some_and(|[full, trailing]| full - trailing + inset <= room);
-                inset + if fits { line.width.ceil().min((room - inset).ceil()) } else { line.width.ceil() }
-            };
+            let beside = |inset: f64| inset + line.width.ceil();
             width = width.max(beside(inset));
             bands.push(Band { origin: [space.unwrap_or(0.) * 2., baseline], ascent, descent });
             if is_last && !clips {
@@ -298,7 +275,6 @@ impl<'a> Quotes<'_, 'a> {
         let boxes = boxed
             .into_iter()
             .map(|(part, frame)| QuoteFrame {
-                part,
                 frame: Frame {
                     width: widest,
                     ..frame
@@ -340,7 +316,6 @@ impl From<Quote<'_>> for Paint {
 }
 
 pub(super) struct QuoteFrame {
-    pub part: usize,
     pub frame: Frame,
     quote: Paint,
     pub title: Option<Title>,
@@ -501,6 +476,10 @@ fn line(block: u32, line: u32, [x, y]: [f64; 2]) -> TextLine {
 }
 
 #[cfg(all(test, feature = "capture"))]
+#[path = "desktop_quote_block_tests.rs"]
+mod block_tests;
+
+#[cfg(all(test, feature = "capture"))]
 mod tests {
     use super::{super::desktop_rows, *};
 
@@ -567,7 +546,6 @@ mod tests {
                     .unwrap(),
                 ends,
                 [16., 2.],
-                (0., &[]),
                 limit,
                 clips,
             )
@@ -638,6 +616,8 @@ mod tests {
         }
         let layout = laid_in(28., &[("a\n", None), ("one", Some(QUOTE))], usize::MAX, desktop_rows::Cut::End);
         assert_eq!((layout.size.height, lefts(&layout)), (24., vec![0.]));
+        let layout = laid_in(200., &[("one", Some(QUOTE))], usize::MAX, desktop_rows::Cut::End);
+        assert_eq!((layout.bands.len(), layout.boxes.len()), (1, 1));
     }
 
     #[test]

@@ -22,7 +22,7 @@ fn read(view: &str) -> Read {
             rects,
             widest: laid.block.measured_line(0, false)?.width,
             lines: laid.rows.len(),
-            truncated: laid.truncated(&request.text),
+            truncated: laid.rows[0].cut.is_some(),
         })
     })
 }
@@ -72,6 +72,21 @@ fn cut_text_is_not_found() {
     }
     let found = read(r#"Text("first\nsecond\nthird").lineLimit(2).frame(width: 300, height: 60)"#);
     assert_eq!(found.text.chars().take(8).collect::<String>(), "first\nse");
+}
+
+#[test]
+fn a_cut_in_the_middle_or_at_the_start_without_a_limit_keeps_one_line() {
+    for words in ["one two three four five six seven", r"Mara\n\nTy\noffice"] {
+        let found = |modifiers: &str| {
+            let found = read(&format!(r#"Text("{words}"){modifiers}.frame(width: 60)"#));
+            (found.lines, found.truncated, found.widest <= 60.5)
+        };
+        for mode in ["middle", "head"] {
+            assert_eq!(found(&format!(".truncation(.{mode})")), (1, true, true), "{mode} {words}");
+            assert_eq!(found(&format!(".truncation(.{mode}).lineLimit(3)")).0, 3, "{mode} {words}");
+        }
+        assert!(found(".truncation(.tail)").0 > 3, "{words}");
+    }
 }
 
 #[test]

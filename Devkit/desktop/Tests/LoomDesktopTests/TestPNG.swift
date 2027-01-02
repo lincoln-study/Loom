@@ -1,3 +1,4 @@
+@testable import LoomRenderer
 import Foundation
 
 enum TestPNG {
@@ -9,6 +10,11 @@ enum TestPNG {
         func rgb(_ x: Int, _ y: Int) -> (r: Int, g: Int, b: Int) {
             let i = (y * width + x) * 4
             return (Int(rgba[i]), Int(rgba[i + 1]), Int(rgba[i + 2]))
+        }
+
+        func holds(_ ink: Ink) -> Bool {
+            let color = [ink.r, ink.g, ink.b].map { Int(($0 * 255).rounded()) }
+            return stride(from: 0, to: rgba.count, by: 4).contains { at in color.indices.allSatisfy { abs(Int(rgba[at + $0]) - color[$0]) < 2 } }
         }
     }
 
