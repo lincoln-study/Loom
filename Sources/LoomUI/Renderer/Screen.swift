@@ -1682,10 +1682,10 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         }
         for gone in nested.values where !seated.values.contains(where: { $0 === gone }) { (gone.drawsRustPage, gone.wantedFocus) = (false, nil) }
         (nestedBefore, nested, slotRows) = (nested, seated, slotRows.filter { seated[$0.key] != nil })
-        closeStaleMenu()
+        if parent == nil { closeStaleMenu() }
         readEditMenu()
         finishRustPointer(clock.advanced)
-        if !loom_access_active() { _ = describe(at: clock.now) }
+        if parent == nil, !loom_access_active() { _ = describe(at: clock.now) }
         func bytes(_ number: some FixedWidthInteger) -> [UInt8] { stride(from: 0, to: number.bitWidth, by: 8).map { UInt8(truncatingIfNeeded: number >> $0) } }
         func text(_ text: String) -> [UInt8] { bytes(UInt32(text.utf8.count)) + Array(text.utf8) }
         func numbers(_ numbers: Double...) -> [UInt8] { numbers.flatMap { bytes($0.bitPattern) } }
