@@ -32,7 +32,7 @@ final class DirectTextScrollTests: LoomUITestCase {
         settle(view)
         let scroll = try XCTUnwrap(view.firstScroll())
         let sender = try XCTUnwrap(view.elements(where: { $0.style.text == "Sender number 0" }).first)
-        let first = TextSystem.key(text: sender.style.text, like: sender)
+        let first = view.text.key(sender.storedStyle, font: sender.effectiveFont, foreground: sender.effectiveForeground)
         XCTAssertFalse(view.text.cachedBoxes(first, \.isEmpty))
         for _ in 0..<120 {
             view.scroll(scroll, by: 37)

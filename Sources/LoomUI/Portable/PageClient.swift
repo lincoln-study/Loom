@@ -116,7 +116,7 @@ public struct LoomPlacement {
     public var image: String { target.style.image }
     public var text: String { target.style.text }
     public var attachment: LoomPlatformLayer? { view.attachmentLayer(for: target) }
-    public func firstBaseline(in system: TextSystem) -> CGFloat? { system.firstBaseline(target) }
+    public func firstBaseline(in system: TextSystem) -> CGFloat? { target.kind == .text ? system.box(target, maxWidth: target.frame.width).origins.first?.y : nil }
     public var isTextField: Bool { target.kind == .textField }
     public var isRendered: Bool { view.isRendered(target) }
     public var frame: CGRect { view.absoluteFrame(target) }

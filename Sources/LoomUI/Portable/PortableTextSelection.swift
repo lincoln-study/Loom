@@ -99,7 +99,8 @@ extension LoomView {
             return out
         }, spans: { range in
             if let host { return host.sourceSpans?.rich.slice(range) }
-            return TextSystem.key(text: text, like: e).selectedSpans(range, of: string)
+            let s = e.style, rich = TextSystem.spanText(s.spans, markdown: s.markdown, boldInk: s.markdownInk, linkWeight: s.markdownLink)
+            return !s.spans.isNull && rich.string.utf8.elementsEqual(text.utf8) ? rich.slice(range) : nil
         })
     }
 }
