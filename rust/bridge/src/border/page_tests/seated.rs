@@ -48,3 +48,31 @@ fn a_host_hears_only_what_the_window_did_to_its_page() {
     assert!(TOLD.take().is_empty());
     assert!(crate::seat_page(page.0).is_some());
 }
+
+#[test]
+fn the_window_leaves_the_fields_of_its_host_without_a_ground() {
+    use loom_runtime::{display::{Op, Step}, layout::tree::Kind};
+    const HOSTS_FIELDS: i64 = 128;
+    let page = Page::measured("VStack { TextField(\"Server\").frame(width: 200, height: 30) }", FRAMES | HOSTS_FIELDS, hear, &[]);
+    let grounds = || crate::with_page_snapshot(page.0, |shown| {
+        let at = shown.session.instances().iter().position(|item| item.kind == Kind::TextField as u8).unwrap();
+        let element = shown.layout.element(at).unwrap();
+        shown.display.drawing().unwrap().commands.iter().filter(|command| command.element == element).filter_map(|command| match command.step {
+            Step::Fill { color, .. } | Step::Content(Op::Fill { color, .. } | Op::Corners { color, .. }) => Some(color),
+            _ => None,
+        }).filter(|color| color[3] > 0.).count()
+    }).unwrap();
+    assert_eq!(grounds(), 0, "the host hosts its fields");
+    assert!(crate::seat_page(page.0).is_some());
+    let view = crate::View {
+        size: [300., 480.], scale: 1., now: 0.2, is_dark: false, is_right_to_left: false, is_fixture: false, is_capturing: false,
+        is_active: true, is_key: true, reduces_transparency: false, blurs: true, is_spoken: false, reduces_motion: false, forbids_selection: false,
+    };
+    assert!(view.with(|settings| crate::command_page(page.0, &[Input::Text("render"), settings, Input::List(&[])])).is_some());
+    assert_eq!(grounds(), 0, "after the window drew the page");
+    let place = [Input::Double(250.), Input::Double(450.), Input::Int(0), Input::Bool(true)];
+    let told = [Input::Int(crate::commands::control::OVERHEARD), Input::Bool(false)];
+    assert!(view.with(|settings| crate::input_page(page.0, &[settings, Input::List(&[]), Input::List(&place), Input::List(&[Input::List(&told)])])).is_some());
+    assert!(view.with(|settings| crate::command_page(page.0, &[Input::Text("render"), settings, Input::List(&[])])).is_some());
+    assert_eq!(grounds(), 0, "after the window gave the page its input");
+}
