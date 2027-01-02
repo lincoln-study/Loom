@@ -23,7 +23,7 @@ final class PageCompositionTests: XCTestCase {
             #endif
             let field = try XCTUnwrap(find(screen, id)), shown = try XCTUnwrap(window.field)
             let font = screen.fieldFont(field), lines = (shown.text as NSString).substring(to: Int(caret)).components(separatedBy: "\n")
-            let before = screen.type.line(try XCTUnwrap(lines.last), screen.type.palette.face(field.effectiveFont), Ink(0, 0, 0)).size.width
+            let before = shapedWidth(try XCTUnwrap(lines.last), screen.type.palette.face(field.effectiveFont))
             let top = (Field.multiline(field) ? 5 : (field.frame.height - font.line.height) / 2) + CGFloat(lines.count - 1) * font.line.advance
             let place = screen.window(field).bounds(CGRect(x: 10 + before, y: top + font.line.baseline - font.ascent, width: 1, height: font.ascent + font.descent))
             XCTAssertEqual(shown.text, expected, line: line)

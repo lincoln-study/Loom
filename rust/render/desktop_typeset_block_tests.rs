@@ -1,13 +1,11 @@
 use super::*;
 use super::super::resources::loom_paragraphs_open;
-use crate::desktop::text::{add_span, begin_text, end_rows, loom_text_free, loom_text_x, tests::install_with_system_fonts};
+use crate::desktop::text::{loom_text_x, tests::install_with_system_fonts};
 use loom_render::text::{
     editor::HOST,
     label::{Ask as LabelAsk, Label, Look, Missing, Source, Span, Stacked},
     stack::Stack,
 };
-
-const SYSTEM: &std::ffi::CStr = c".SystemUIFont";
 
 #[derive(Clone, Copy)]
 struct Piece<'a> {
@@ -24,19 +22,12 @@ fn piece(text: &str) -> Piece<'_> {
 #[derive(Clone, Copy)]
 struct Ask {
     width: f64,
-    limit: u32,
-    cut: u8,
-    editing: bool,
-    line_height: f64,
+    limit: usize,
+    cut: Cut,
     base: Option<f32>,
 }
 
-const END: u8 = 0;
-const MIDDLE: u8 = 1;
-const START: u8 = 2;
-const BALANCE: u8 = 3;
-const CLIP: u8 = 4;
-const WIDE: Ask = Ask { width: f64::INFINITY, limit: 0, cut: END, editing: false, line_height: -1., base: None };
+const WIDE: Ask = Ask { width: f64::INFINITY, limit: usize::MAX, cut: Cut::End, base: None };
 
 fn within(width: f64) -> Ask {
     Ask { width, ..WIDE }
@@ -44,40 +35,27 @@ fn within(width: f64) -> Ask {
 
 struct Block {
     text: String,
-    lines: Vec<LoomLaidLine>,
+    laid: Laid<'static>,
+    size: Size,
     widths: Vec<f64>,
-    laid: LoomLaidText,
-    id: u32,
 }
 
-impl Drop for Block {
-    fn drop(&mut self) {
-        loom_text_free(self.id);
-    }
-}
-
-fn push(spans: &[Piece], base: f32, ellipsis: u32) {
-    let weight = spans[0].weight;
-    begin_text(Some(SYSTEM.into()), base, weight, 0, 0xff, ellipsis);
-    for span in spans {
-        let text = std::ffi::CString::new(span.text.replace('\0', " ")).unwrap();
-        add_span(text.as_c_str().into(), SYSTEM.into(), span.size, span.weight, 0, 0xff, 0., span.kern, None.into());
-    }
-}
-
-fn spanned(spans: &[Piece], ask: Ask) -> Block {
+fn spanned(pieces: &[Piece], ask: Ask) -> Block {
     install_with_system_fonts();
-    let base = ask.base.unwrap_or(spans[0].size);
-    let mut lines = vec![LoomLaidLine::default(); 128];
-    push(spans, base, u32::MAX);
-    let shape = LoomLayAsk { width: ask.width, line_height: ask.line_height, limit: ask.limit, cut: ask.cut, editing: ask.editing, ..Default::default() };
-    let laid = loom_text_lay(shape, [].as_slice().into(), lines.as_mut_slice().into(), [].as_mut_slice().into());
-    lines.truncate(laid.lines as usize);
-    push(spans, base, laid.ellipsis);
-    let mut rows: Vec<LoomTextRow> = lines.iter().map(|line| line.row).collect();
-    let id = end_rows(rows.as_mut_slice().into());
-    let widths = rows.iter().map(|row| f64::from(row.width)).collect();
-    Block { text: spans.iter().map(|span| span.text).collect(), lines, widths, laid, id }
+    let face = |size, weight| Face { family: ".SystemUIFont", size, weight, flags: 0, color: 0xff };
+    let mut text = String::new();
+    let mut spans = Vec::new();
+    for piece in pieces {
+        let bytes = range(text.len() as u32, (text.len() + piece.text.len()) as u32);
+        text.push_str(piece.text);
+        spans.push(super::Span { bytes, face: face(piece.size, piece.weight), gap: 0., kern: piece.kern, attachment: None });
+    }
+    let base = face(ask.base.unwrap_or(pieces[0].size), pieces[0].weight);
+    let indent = loom_render::text::FirstLineIndent::new(0., ask.width, false);
+    let laid = faces(&mut Paragraphs::default(), &text, spans, base, ask.width, indent, Default::default(), ask.limit, ask.cut, Flow::Page(None)).unwrap();
+    let size = laid.measured(&mut Vec::new(), ask.width).unwrap().size;
+    let widths = (0..laid.rows.len()).map(|line| laid.block.measured_line(line as u32, false).unwrap().width).collect();
+    Block { text, laid, size, widths }
 }
 
 fn block(text: &str, ask: Ask) -> Block {
@@ -85,16 +63,29 @@ fn block(text: &str, ask: Ask) -> Block {
 }
 
 impl Block {
+    fn lines(&self) -> usize {
+        self.laid.rows.len()
+    }
+
+    fn start(&self, line: usize) -> usize {
+        self.laid.rows[line].bytes.start as usize
+    }
+
     fn end(&self, line: usize) -> usize {
-        self.lines.get(line).map_or(0, |line| line.row.end as usize)
+        let bytes = self.laid.rows[line].bytes;
+        (bytes.start + bytes.count) as usize
     }
 
     fn shown(&self) -> Vec<&str> {
-        self.lines.iter().map(|line| &self.text[line.row.start as usize..line.row.end as usize]).collect()
+        (0..self.lines()).map(|line| &self.text[self.start(line)..self.end(line)]).collect()
+    }
+
+    fn truncated(&self) -> bool {
+        (self.laid.end as usize) < self.text.len()
     }
 
     fn x(&self, line: u32, byte: usize) -> f64 {
-        f64::from(loom_text_x(self.id, line, byte as u32))
+        f64::from(loom_text_x(self.laid.block.handle(), line, byte as u32))
     }
 
     fn widest(&self) -> f64 {
@@ -134,8 +125,8 @@ fn thai_lines_end_between_words() {
     for width in steps(longest + 1., block(&text, WIDE).widths[0], 3.) {
         let made = block(&text, within(width));
         tried += 1;
-        assert!(made.lines.len() > 1, "{width}");
-        for line in 0..made.lines.len() {
+        assert!(made.lines() > 1, "{width}");
+        for line in 0..made.lines() {
             assert!(ends.contains(&made.end(line)), "{:?} {width}", made.shown());
         }
     }
@@ -152,13 +143,13 @@ fn painted_lines_are_as_wide_as_the_layout_says() {
         let bold = Piece { weight: 700., kern: 0.5, ..piece(rest) };
         for width in steps(60., 300., 20.) {
             let made = spanned(&[piece(first), bold], within(width));
-            assert_eq!(made.lines[0].row.start, 0);
-            assert_eq!(made.end(made.lines.len() - 1), made.text.len());
-            for pair in made.lines.windows(2) {
-                assert_eq!(pair[1].row.start, pair[0].row.end, "{first}");
+            assert_eq!(made.start(0), 0);
+            assert_eq!(made.end(made.lines() - 1), made.text.len());
+            for line in 1..made.lines() {
+                assert_eq!(made.start(line), made.end(line - 1), "{first}");
             }
             let widest = made.widest();
-            assert!((widest - made.laid.width).abs() <= 1.5, "{first} {width} {widest} {}", made.laid.width);
+            assert!((widest - made.size.width).abs() <= 1.5, "{first} {width} {widest} {}", made.size.width);
             assert!(widest <= width + 0.5, "{first} {width} {widest}");
         }
     }
@@ -171,35 +162,29 @@ fn breaking_inside_a_word_fits_the_glyphs_on_each_line() {
         assert_eq!(made.shown().concat(), text);
         let widest = made.widest();
         assert!(widest <= width + 0.5, "{text} {widest}");
-        assert!((widest - made.laid.width).abs() <= 1., "{text} {widest} {}", made.laid.width);
+        assert!((widest - made.size.width).abs() <= 1., "{text} {widest} {}", made.size.width);
     }
 }
 
 #[test]
-fn lines_end_before_the_newline_and_only_fields_keep_an_empty_last_one() {
-    let text = "\u{e9} one\n\ntwo\n";
-    let field = Ask { editing: true, ..WIDE };
-    assert_eq!(block(text, WIDE).shown(), ["\u{e9} one", "", "two"]);
-    assert_eq!(block(text, field).shown(), ["\u{e9} one", "", "two", ""]);
-    assert_eq!(block(text, field).laid.height, block(text, WIDE).laid.height / 3. * 4.);
-    assert_eq!(block("\n", field).shown(), ["", ""]);
+fn lines_end_before_the_newline() {
+    assert_eq!(block("\u{e9} one\n\ntwo\n", WIDE).shown(), ["\u{e9} one", "", "two"]);
     assert_eq!(block("a\0b", WIDE).end(0), 3);
 }
 
 #[test]
 fn paragraph_byte_offsets_keep_embedded_nuls_and_multibyte_cuts() {
     let text = "\u{e9}\0👩🏽\u{200d}💻\n\n五e\u{301}\n";
-    assert_eq!(block(text, Ask { editing: true, ..WIDE }).shown(), ["\u{e9}\0👩🏽\u{200d}💻", "", "五e\u{301}", ""]);
+    assert_eq!(block(text, WIDE).shown(), ["\u{e9}\0👩🏽\u{200d}💻", "", "五e\u{301}"]);
     let letters = ["汉", "字", "👩🏽\u{200d}💻", "\u{e9}"].repeat(8);
     let long = letters.concat();
     let boundaries: Vec<usize> = (0..=letters.len()).map(|count| letters[..count].concat().len()).collect();
-    for cut in [START, MIDDLE, END] {
-        let made = block(&long, Ask { limit: 1, cut, ..within(120.) });
-        let row = made.lines.last().unwrap().row;
-        assert!(row.cut, "{cut}");
-        assert!(boundaries.contains(&(row.head as usize)), "{cut} {}", row.head);
-        assert!(boundaries.contains(&(row.tail as usize)), "{cut} {}", row.tail);
-        assert!(row.head < row.tail, "{cut}");
+    for cut in [Cut::Start, Cut::Middle, Cut::End] {
+        let hidden = block(&long, Ask { limit: 1, cut, ..within(120.) }).laid.rows[0].cut.unwrap();
+        for edge in [hidden.start, hidden.start + hidden.count] {
+            assert!(boundaries.contains(&(edge as usize)), "{edge}");
+        }
+        assert!(hidden.count > 0);
     }
 }
 
@@ -209,8 +194,8 @@ fn a_zero_width_label_does_not_split_composed_characters() {
     let text = letters.concat();
     let collapsed = block(&text, within(0.));
     assert_eq!(collapsed.shown(), letters);
-    assert_eq!(collapsed.laid.height, block(&text, within(1.)).laid.height);
-    let clipped = block(&text, Ask { limit: 2, cut: CLIP, ..within(0.) });
+    assert_eq!(collapsed.size.height, block(&text, within(1.)).size.height);
+    let clipped = block(&text, Ask { limit: 2, cut: Cut::Clip, ..within(0.) });
     assert_eq!(clipped.end(1), "A👨🏽\u{200d}💻".len());
 }
 
@@ -218,36 +203,35 @@ fn a_zero_width_label_does_not_split_composed_characters() {
 fn a_limited_text_is_shortened_where_its_style_asks() {
     let text = "one two three four five six seven";
     let width = block(text, WIDE).widths[0] / 2.;
-    for cut in [END, MIDDLE, START] {
+    for (name, cut) in [("end", Cut::End), ("middle", Cut::Middle), ("start", Cut::Start)] {
         let made = block(text, Ask { limit: 1, cut, ..within(width) });
-        assert!(made.laid.truncated);
-        assert_eq!(made.lines.len(), 1);
-        assert!(made.widths[0] <= width + 0.5, "{cut} {}", made.widths[0]);
-        assert!(made.widths[0] > width * 0.7, "{cut} {}", made.widths[0]);
+        assert!(made.truncated());
+        assert_eq!(made.lines(), 1);
+        assert!(made.widths[0] <= width + 0.5, "{name} {}", made.widths[0]);
+        assert!(made.widths[0] > width * 0.7, "{name} {}", made.widths[0]);
         let tail_shown = made.x(0, text.len() - 1) < made.widths[0] - 1.;
-        assert_eq!(tail_shown, cut != END, "{cut}");
+        assert_eq!(tail_shown, name != "end", "{name}");
     }
-    assert_eq!(block(text, Ask { cut: MIDDLE, ..within(width) }).lines.len(), 1);
-    assert!(block(text, within(width)).lines.len() > 1);
-    let clipped = block(text, Ask { limit: 1, cut: CLIP, ..within(width) });
-    assert!(clipped.laid.truncated);
+    assert!(block(text, within(width)).lines() > 1);
+    let clipped = block(text, Ask { limit: 1, cut: Cut::Clip, ..within(width) });
+    assert!(clipped.truncated());
     assert!(clipped.end(0) < text.len());
     let first = block("one\ntwo", Ask { limit: 1, ..within(300.) });
-    assert!(first.laid.truncated);
+    assert!(first.truncated());
     assert!(first.widths[0] > block("one", WIDE).widths[0]);
 }
 
 #[test]
 fn lines_joined_in_one_row_are_measured_as_they_are_drawn() {
     let text = "Mara\n\nTy\noffice";
-    for cut in [MIDDLE, START] {
-        let whole = block(text, Ask { cut, ..WIDE });
-        assert_eq!(whole.lines.len(), 1);
-        assert!((whole.widths[0] - whole.laid.width).abs() <= 1., "{cut}");
+    for (name, cut) in [("middle", Cut::Middle), ("start", Cut::Start)] {
+        let whole = block(text, Ask { limit: 1, cut, ..WIDE });
+        assert_eq!(whole.lines(), 1);
+        assert!((whole.widths[0] - whole.size.width).abs() <= 1., "{name}");
         let widths: Vec<f64> = (0..8).map(|step| whole.widths[0] - 8. + f64::from(step)).collect();
         for width in widths {
-            let made = block(text, Ask { cut, ..within(width) });
-            assert!(made.widths[0] <= width + 0.5, "{cut} {width} {}", made.widths[0]);
+            let made = block(text, Ask { limit: 1, cut, ..within(width) });
+            assert!(made.widths[0] <= width + 0.5, "{name} {width} {}", made.widths[0]);
         }
     }
 }
@@ -257,8 +241,8 @@ fn balanced_lines_are_closer_in_width() {
     let text = "Balanced titles do not leave one word alone";
     let width = block(text, WIDE).widths[0] * 0.8;
     let plain = block(text, within(width));
-    let balanced = block(text, Ask { cut: BALANCE, ..within(width) });
-    assert_eq!((plain.lines.len(), balanced.lines.len()), (2, 2));
+    let balanced = block(text, Ask { cut: Cut::Balance, ..within(width) });
+    assert_eq!((plain.lines(), balanced.lines()), (2, 2));
     assert!((balanced.widths[0] - balanced.widths[1]).abs() < (plain.widths[0] - plain.widths[1]).abs());
 }
 
@@ -267,9 +251,8 @@ fn the_elements_own_font_sets_the_line_height() {
     let spans = [Piece { size: 10., ..piece("small") }, piece(" large")];
     let own = spanned(&spans, Ask { base: Some(14.), ..WIDE });
     let first = spanned(&spans, WIDE);
-    assert_eq!(own.laid.advance, block("x", WIDE).laid.advance);
-    assert!(first.laid.advance < own.laid.advance);
-    assert_eq!(spanned(&spans, Ask { line_height: 30., ..WIDE }).laid.height, 30.);
+    assert_eq!(own.laid.grid.advance(), block("x", WIDE).laid.grid.advance());
+    assert!(first.laid.grid.advance() < own.laid.grid.advance());
 }
 
 struct Measured(Label);

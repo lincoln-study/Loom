@@ -54,7 +54,7 @@ pub use interaction::{TypingHost, set_dictionary, set_typing_host};
 pub(crate) mod library;
 pub use library::{
     PageFonts, PageStyle, PageText, PageTexts, letters_arrived, letters_measured, page_fonts,
-    PageLetter, PageLetters, PageLine, PagePoint, PageSpots, PointedLink, set_page_spots, set_page_texts, set_text_queries,
+    PageFace, PageLetter, PageLetters, PageLine, PagePoint, PageRuler, PageSpots, PageStyles, PointedLink, set_page_spots, set_page_texts, set_text_queries,
 };
 mod list_moves;
 mod measurements;
@@ -630,6 +630,16 @@ impl Measurements {
             return;
         };
         hosted.last_broke = None;
+        for &instance in instances {
+            hosted.reset_scratch();
+            hosted.scratch.extend_from_slice(&0f64.to_le_bytes());
+            if host::append_element(session, instance, &mut hosted.scratch).is_some() {
+                hosted.scratch.push(host::BASELINE as u8);
+                if hosted.controls.remove(hosted.scratch.as_slice()).is_some() {
+                    hosted.bytes = hosted.bytes.saturating_sub(hosted.scratch.len() + 96);
+                }
+            }
+        }
         if hosted.texts.is_empty() {
             return;
         }
@@ -862,7 +872,11 @@ impl Hosted {
 
     fn own_text(&self, instance: u32, width: f64, session: &Session<'_>) -> Option<([f64; 2], Option<bool>, Option<f64>)> {
         if !self.measures(instance, session) { return None; }
-        let _fonts = self.library.as_ref()?.lend_fonts();
+        self.laid_text(instance, width, session)
+    }
+
+    fn laid_text(&self, instance: u32, width: f64, session: &Session<'_>) -> Option<([f64; 2], Option<bool>, Option<f64>)> {
+        let _fonts = self.library.as_ref().filter(|library| library.draws_texts())?.lend_fonts();
         library::page_texts()?(self, instance, width, session).map(measured)
     }
 
@@ -960,10 +974,10 @@ impl Hosted {
         }
         let ([w, h], broke, baseline) = if let Some(known) = self.own_text(item.instance, key_width, session) {
             known
-        } else if line_breaks != Some(false) {
-            self.text_sizes()?
         } else {
-            self.asker.ask_with(host::TEXT_SIZE, &mut self.scratch, input::text_size)?
+            let kind = if line_breaks == Some(false) { host::TEXT_SIZE } else { host::TEXT };
+            let asked = self.asker.ask_with(kind, &mut self.scratch, input::text_size);
+            asked.or_else(|| self.laid_text(item.instance, key_width, session))?
         };
         let answer = TextAnswer {
             size: Size { width: w, height: h },
@@ -1621,7 +1635,8 @@ impl TextHost for Measurements {
         if let Some((_, _, baseline)) = host.own_text(instance, f64::INFINITY, session) {
             return baseline;
         }
-        Some(host.control_metric(host::BASELINE, instance, 0.0, session)?.height)
+        let asked = host.control_metric(host::BASELINE, instance, 0.0, session).map(|size| size.height);
+        asked.or_else(|| host.laid_text(instance, f64::INFINITY, session)?.2)
     }
 
     fn field_baseline(&mut self, session: &Session<'_>, instance: u32, height: f64) -> Option<f64> {

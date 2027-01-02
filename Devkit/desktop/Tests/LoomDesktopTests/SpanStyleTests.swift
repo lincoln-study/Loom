@@ -11,7 +11,7 @@ final class SpanStyleTests: DesktopTextTestCase {
         screen.frame(size, scale: 1, time: 0)
         var found: Element?
         screen.change(0) { $0.root.forEachDescendant { if $0.kind == .text { found = $0 } } }
-        return screen.type.content(try XCTUnwrap(found)).spans.map(\.face)
+        return try XCTUnwrap(screen.hostedPage?.textStyles(XCTUnwrap(found))).faces.map(\.face)
     }
 
     func testAStyleTheThemeDoesNotKnowIsIgnored() throws {
@@ -27,6 +27,28 @@ final class SpanStyleTests: DesktopTextTestCase {
         XCTAssertEqual(faces.map(\.size), [20, 19, 20])
         XCTAssertEqual(faces.map(\.family), [Palette.system, Palette.monospaced, Palette.system])
         XCTAssertEqual(try self.faces("Text { Span(\"a\").code(); Span(\"b\").code().fontSize(9); Span(\"c\").monospaced() }").map(\.size), [12, 9, 13])
+    }
+
+    func testCodeChangesSizeAndOnlyMonoChangesTheFamily() throws {
+        let faces = try faces("""
+        Text(spans: [
+            ["text": "wide", "code": true],
+            ["text": "fixed", "code": true, "size": 18],
+            ["text": "mono", "mono": true],
+            ["text": "both", "code": true, "mono": true]
+        ]).font(size: 16).monospaced("digits")
+        """)
+        XCTAssertEqual(faces.map(\.family), [Palette.system, Palette.system, Palette.monospaced, Palette.monospaced])
+        XCTAssertEqual(faces.map(\.size), [15, 18, 16, 15])
+        XCTAssertEqual(faces.map(\.tabular), [true, true, false, false])
+    }
+
+    func testInlineCodeAndMarkdownStillUseTheMonospacedFace() throws {
+        for source in [#"Text { Span("abc").code() }"#, #"Text("`abc`").markdown(.rich)"#] {
+            let face = try XCTUnwrap(faces(source + ".font(size: 16)").first)
+            XCTAssertEqual(face.family, Palette.monospaced)
+            XCTAssertEqual(face.size, 15)
+        }
     }
 
     private func box(in picture: TestPNG.Picture, matching: (Int, Int, Int) -> Bool) -> CGRect? {
@@ -69,8 +91,7 @@ final class SpanStyleTests: DesktopTextTestCase {
         XCTAssertEqual(badge.size, CGSize(width: 80, height: 60))
         XCTAssertEqual(badge.minX, smile.minX - 78, accuracy: 2)
         XCTAssertEqual(badge.midY, smile.midY + 1, accuracy: 2)
-        let face = screen.type.palette.face(FontSpec(size: 16)), metrics = screen.type.shaper.metrics(face)
-        let advance = screen.type.shaper.width(of: "🙂", style: screen.type.shaper.style(face))
+        let face = screen.type.palette.face(FontSpec(size: 16)), metrics = HostTextShaper().metrics(face), advance = shapedWidth("🙂", face)
         let place = LoomInlineMediaFrame.rect(from: 80, to: 80 + CGFloat(advance), ascent: CGFloat(metrics.ascent), descent: CGFloat(metrics.descent)).size
         XCTAssertEqual(Double(smile.width), Double(place.width), accuracy: 2)
         XCTAssertEqual(Double(smile.height), Double(place.height), accuracy: 2)

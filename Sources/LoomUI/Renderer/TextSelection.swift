@@ -40,30 +40,3 @@ extension String {
         return NSRange(start..<utf8.index(start, offsetBy: bytes.count), in: self)
     }
 }
-
-extension Typesetter {
-    public struct Placed {
-        let content: Content
-        let block: TextBlock
-        let align: Align
-        let width: Double
-        let origin: CGPoint
-
-        var text: String { content.spans.map(\.text).joined() }
-        var string: String { text == "\u{200b}" ? "" : text }
-
-        func rects(_ range: Range<Int>) -> [CGRect] {
-            block.rects(range.lowerBound, range.upperBound) { CGPoint(x: Double(origin.x) + block.lead($0, width: width, align: align), y: Double(origin.y)) }
-        }
-    }
-
-    func placed(_ e: Element) -> Placed { placed(e, text(e)) }
-
-    func placed(_ e: Element, _ text: ElementText) -> Placed {
-        let s = e.style
-        let width = e.frame.width - s.padding.horizontal, height = e.frame.height - s.padding.top - s.padding.bottom
-        let block = block(e, text, width: width)
-        return Placed(content: text.content, block: block, align: s.textAlign, width: Double(width),
-                      origin: CGPoint(x: s.padding.leading, y: s.padding.top + max(0, ((height - block.size.height) / 2).rounded())))
-    }
-}

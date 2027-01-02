@@ -4837,7 +4837,7 @@ final class DesktopStageTests: LayerWindowTestCase {
         let selection = try XCTUnwrap(screen.painter.selection)
         XCTAssertNotNil(screen.type.hosted(hosted))
         XCTAssertEqual(view.selectedText, "we met דו")
-        XCTAssertEqual(rects(of: hosted, in: screen, selection.range), rects(of: hosted, in: screen, 0..<7) + rects(of: hosted, in: screen, 7..<11))
+        XCTAssertEqual(try rects(of: hosted, in: screen, selection.range), try rects(of: hosted, in: screen, 0..<7) + rects(of: hosted, in: screen, 7..<11))
         view.clearTextSelection()
         for word in ["met", "ורות", "דוד"] {
             press(try self.word(word, of: hosted, in: view))
@@ -5955,8 +5955,8 @@ final class DesktopStageTests: LayerWindowTestCase {
         return text.links.map { text.linkFrame($0.frames, in: element) }
     }
 
-    private func rects(of element: Element, in screen: Screen, _ range: Range<Int>) -> [CGRect] {
-        guard let text = screen.type.hosted(element) else { return screen.type.placed(element).rects(range) }
+    private func rects(of element: Element, in screen: Screen, _ range: Range<Int>) throws -> [CGRect] {
+        guard let text = screen.type.hosted(element) else { return try screen.letters(element, range) }
         let origin = text.origin(in: element)
         return text.frames(text.text.units(range)).map { $0.offsetBy(dx: origin.x, dy: origin.y) }
     }

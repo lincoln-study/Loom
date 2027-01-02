@@ -233,6 +233,11 @@ pub(super) fn without(range: Range<usize>, covered: &[Range<usize>]) -> Vec<Rang
     shown
 }
 
+fn written_face(w: &mut Writer, face: &super::PageFace) -> Option<()> {
+    w.string(&face.family)?;
+    w.floats(&[face.size, face.weight])
+}
+
 fn utf16(text: &str, at: usize) -> Option<usize> {
     Some(text.get(..at)?.encode_utf16().count())
 }
@@ -901,6 +906,49 @@ impl LivePage {
             (w.count(link.bytes.start)?, w.count(link.bytes.end)?);
             w.floats(&[link.frame.x, link.frame.y, link.frame.width, link.frame.height])?;
         }
+        Some(w.0)
+    }
+
+    fn spot_on(&self, way: Input<'_>) -> Option<(Snapshot<'_, '_>, TextSpot)> {
+        let id = super::row_ways::rows(&self.page, &[way])?.pop()??;
+        let snap = self.page.snapshot().ok()?;
+        let instance = snap.layout.mounted_instance(id)?;
+        if loom_runtime::controls::field_capture::withheld(snap.session, instance as usize) { return None }
+        let spot = snap.layout.text_spot(snap.session, instance, Point::default()).ok()??;
+        Some((snap, spot))
+    }
+
+    pub(super) fn text_styles(&self, way: Input<'_>) -> Option<Vec<u8>> {
+        let (snap, spot) = self.spot_on(way)?;
+        let host = self.metrics.hosted.as_ref()?;
+        let (spots, _fonts) = host.own_spots(host.measures_texts())?;
+        let styles = (spots.styles)(host, spot, snap.session)?;
+        let mut w = Writer(Vec::new());
+        w.string(&styles.text)?;
+        w.count(styles.faces.len())?;
+        for (range, face) in &styles.faces {
+            (w.count(range.start)?, w.count(range.end)?);
+            written_face(&mut w, face)?;
+            w.u32(face.flags)?;
+        }
+        w.count(styles.links.len())?;
+        for (range, target) in &styles.links {
+            (w.count(range.start)?, w.count(range.end)?);
+            w.string(target)?;
+        }
+        Some(w.0)
+    }
+
+    pub(super) fn text_ruler(&self, way: Input<'_>, width: Input<'_>) -> Option<Vec<u8>> {
+        let (snap, spot) = self.spot_on(way)?;
+        let host = self.metrics.hosted.as_ref()?;
+        let (spots, _fonts) = host.own_spots(host.measures_texts())?;
+        let width = match width { Input::Null => None, given => Some(number(given)?.max(0.)) };
+        let ruler = (spots.ruler)(host, spot, snap.session, width)?;
+        let mut w = Writer(Vec::new());
+        written_face(&mut w, &ruler.face)?;
+        w.floats(&[ruler.width])?;
+        w.count(ruler.lines)?;
         Some(w.0)
     }
 

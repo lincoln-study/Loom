@@ -116,6 +116,20 @@ fn a_growing_field_is_as_tall_as_the_lines_it_draws() {
 }
 
 #[test]
+fn a_line_break_at_the_end_gives_a_field_one_more_line() {
+    let _guard = exclusive();
+    let field = |text: &str| {
+        let seat = Seat::open("TextField", ".lineLimit(6)", 200., text, false);
+        (seat.rows().rows.iter().map(|row| row.units.len()).collect::<Vec<_>>(), seat.frame_of_field().height - 12.)
+    };
+    let (three, height) = field("\u{e9} one\n\ntwo");
+    let (four, taller) = field("\u{e9} one\n\ntwo\n");
+    assert_eq!((three, four), (vec![5, 0, 3], vec![5, 0, 3, 0]));
+    assert_eq!(taller, height / 3. * 4.);
+    assert_eq!(field("\n").0, [0, 0]);
+}
+
+#[test]
 fn the_caret_stays_in_view_after_trailing_spaces() {
     let _guard = exclusive();
     for (kind, text, right_to_left) in [

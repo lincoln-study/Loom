@@ -115,7 +115,7 @@ final class TextQueriesTests: ScreenTestCase {
             var theme = LoomTheme(colors: [:], isDark: false)
             theme.fontFamily = family
             let screen = try Screen(document: document, title: "", size: CGSize(width: 300, height: 100), state: [:], palette: Palette(theme))
-            let drawn = screen.type.oneLine("mmmm", screen.type.palette.face(FontSpec(size: 13))).size.width
+            let drawn = shapedWidth("mmmm", screen.type.palette.face(FontSpec(size: 13))).rounded(.up)
             return (screen.runtime.root.style.text, Value.double(drawn).text)
         }
         let system = try measured(nil), serif = try measured(.serif)
@@ -156,7 +156,7 @@ final class TextQueriesTests: ScreenTestCase {
         }
         let first = screen.runtime.root.style.text
         XCTAssertEqual(ruled(["style": "title"]), first)
-        XCTAssertEqual(first, Value.double(screen.type.oneLine("Title", screen.type.palette.face(FontSpec(style: "title"))).size.width).text)
+        XCTAssertEqual(first, Value.double(shapedWidth("Title", screen.type.palette.face(FontSpec(style: "title"))).rounded(.up)).text)
         wear(40)
         XCTAssertNotEqual(measured(["style": "title"]), first)
         XCTAssertEqual(measured(["style": "title"]), measured(["size": 40, "weight": "bold"]))

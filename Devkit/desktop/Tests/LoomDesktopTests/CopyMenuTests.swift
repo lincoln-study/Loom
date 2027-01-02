@@ -26,9 +26,9 @@ final class CopyMenuTests: ScreenTestCase {
             if runtime.root.kind == .text { label = runtime.root }
             runtime.root.forEachDescendant { if label == nil, $0.kind == .text { label = $0 } }
         }
-        let placed = screen.type.placed(try XCTUnwrap(label)), text = placed.text, found = try XCTUnwrap(text.range(of: word))
+        let painted = try screen.painted(XCTUnwrap(label)), text = painted.text, found = try XCTUnwrap(text.range(of: word))
         let start = text.utf8.distance(from: text.startIndex, to: found.lowerBound)
-        let rect = try XCTUnwrap(placed.rects(start..<start + word.utf8.count).first)
+        let rect = try XCTUnwrap(painted.rects(start..<start + word.utf8.count).first)
         return CGPoint(x: rect.midX, y: rect.midY)
     }
 

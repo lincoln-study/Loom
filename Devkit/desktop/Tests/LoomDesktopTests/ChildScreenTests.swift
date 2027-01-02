@@ -209,10 +209,10 @@ final class ChildScreenTests: DesktopTextTestCase {
         let child = try make("state title = \"\"\nVStack { Text(title).lineLimit(20).id(\"title\") }")
         window.embedded = { _ in child }
         draw(window)
-        let title = child.type.placed(try LoomDesktopTests.element(child, "title"))
-        XCTAssertGreaterThan(title.block.lines, 2)
+        let title = try LoomDesktopTests.element(child, "title"), lines = try child.letters(title, 0..<48)
+        XCTAssertGreaterThan(lines.count, 2)
         XCTAssertEqual(child.size.width, 80)
-        XCTAssertGreaterThanOrEqual(child.size.height, title.block.size.height)
+        XCTAssertGreaterThanOrEqual(child.size.height, try XCTUnwrap(lines.last).maxY)
     }
 
     func testAChildIsMeasuredAgainWhenItsTextChanges() throws {
@@ -308,9 +308,7 @@ final class ChildScreenTests: DesktopTextTestCase {
         XCTAssertGreaterThan(fresh.height, small * 2)
         XCTAssertEqual(try title(open), fresh)
         XCTAssertEqual(open.size.height, fresh.height)
-        open.type.recorded = []
         XCTAssertEqual(open.session.engine.measurePage(open.runtime, CGSize(width: size.width, height: .infinity)).height, fresh.height)
-        XCTAssertEqual(open.type.recorded?.count, 0)
     }
 
     func testAChildFollowsTheThemeOfItsParentAndKeepsItsState() throws {

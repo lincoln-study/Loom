@@ -1,4 +1,4 @@
-use super::{letters::fonts, *};
+use super::{letters::{fonts, record}, *};
 use crate::desktop::text::tests as engine;
 use std::{mem, sync::Mutex};
 
@@ -7,6 +7,7 @@ const TEXTS: [u32; 12] = [0, 8, 10, 14, 19, 20, 22, 23, 25, 28, 30, 31];
 
 static ASKED: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 static LETTERS: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+static PHOTO: Mutex<f64> = Mutex::new(37.);
 /// The rows and the shown words with its link, as an app that draws its text answers them.
 static LINKED: Mutex<Option<[Vec<u8>; 2]>> = Mutex::new(None);
 
@@ -21,7 +22,7 @@ extern "C" fn app(page: u64, kind: u32, request: u64, length: usize) {
         let mut name = vec![0; length];
         assert!(loom_bridge::loom_bridge_read(request, name.as_mut_ptr(), length));
         if name.get(4..) == Some(b"photo") {
-            let packet = [b"LPI1".to_vec(), list(&[num(37.), num(18.)])].concat();
+            let packet = [b"LPI1".to_vec(), list(&[num(*PHOTO.lock().unwrap()), num(18.)])].concat();
             assert!(loom_bridge::loom_page_answer(request, packet.as_ptr(), packet.len()));
         }
         return;
@@ -43,10 +44,19 @@ extern "C" fn app(page: u64, kind: u32, request: u64, length: usize) {
     answer(page, kind, request, length);
 }
 
+extern "C" fn silent(_: u64, kind: u32, _: u64, _: usize) {
+    ASKED.lock().unwrap().push(kind);
+}
+
 pub(super) fn opened(source: &str, fonts: Vec<u8>) -> Page {
+    opened_by(app, source, fonts)
+}
+
+fn opened_by(app: extern "C" fn(u64, u32, u64, usize), source: &str, fonts: Vec<u8>) -> Page {
     crate::desktop::fonts::loom_host_on_fonts(changed);
     ASKED.lock().unwrap().clear();
     LETTERS.lock().unwrap().clear();
+    *PHOTO.lock().unwrap() = 37.;
     placed(Page::shown(PAGE, test_page::open_with(source, &[], fonts, app, &["drawsTexts"])))
 }
 
@@ -248,6 +258,22 @@ fn pictures_use_their_width_but_emoji_and_missing_images_keep_the_placeholder() 
 }
 
 #[test]
+fn a_text_breaks_again_when_its_picture_changes_its_size() {
+    let _guard = exclusive();
+    let mut page = opened(r#"VStack { Text { Span("word "); Span("x").image("photo") }.frame(maxWidth: 80) }"#, vec![0]);
+    let sizes = |page: &Page| (places(page)[0][2], places(page)[0][3]);
+    let (small, line) = sizes(&page);
+    assert!(small > 37. && small <= 80.);
+    *PHOTO.lock().unwrap() = 70.;
+    page.frame(1.);
+    assert_eq!(sizes(&page), (small, line));
+    page.pictures += 1;
+    page.frame(2.);
+    assert_eq!(sizes(&page), (70., line * 2.));
+    assert_eq!(asked_texts(), 0);
+}
+
+#[test]
 fn a_page_whose_app_measures_its_texts_still_asks_it_after_another_page_drew_its_own() {
     let _guard = exclusive();
     let source = r#"VStack { Text("Plain words") Segments(titles: ["One"], selected: 0) }"#;
@@ -284,6 +310,26 @@ fn a_page_answers_a_press_on_its_link_and_its_spoiler_itself() {
     select_in(&mut page, 1, covered, 3, None, None).unwrap();
     assert_eq!(copied(&page), "hidden words");
     assert_eq!(asked_texts(), 0);
+}
+
+#[test]
+fn an_open_spoiler_is_covered_again_when_its_words_come_back() {
+    let _guard = exclusive();
+    let mut page = opened("state message = \"||MMMM||\"\nVStack { Text(message).markdown(.rich).selectable() }", vec![0]);
+    let spot = inside(&mut page, 0, 0.5);
+    let read = |page: &mut Page| {
+        select_in(page, 0, spot, 3, None, None).unwrap();
+        copied(page)
+    };
+    assert_eq!(read(&mut page), "");
+    page.click(spot);
+    page.frame(5.);
+    assert_eq!(read(&mut page), "MMMM");
+    for (now, message, copy) in [(6., "NNNN", "NNNN"), (7., "||MMMM||", "")] {
+        page.set("message", text(message));
+        page.frame(now);
+        assert_eq!(read(&mut page), copy, "{message}");
+    }
 }
 
 #[test]
@@ -1117,6 +1163,163 @@ fn a_search_finds_all_letters_of_a_text_with_padding() {
     }
 }
 
+#[test]
+fn a_page_tells_the_fonts_and_the_links_of_a_text() {
+    let _guard = exclusive();
+    let (page, _) = words_page(r#"Text(spans: [["text": "é", "size": 20], ["text": "one ", "link": "a"], ["text": "two", "italic": true, "link": "a"], ["text": "x", "strike": true, "underline": true]])
+        Text("see [one](https://a.b)").markdown()"#);
+    let asked = |index| {
+        let reply = observed(&page, &[text("textStyles"), way_to(&page, loom_render::Kind::Text, index)]).unwrap();
+        let mut reader = Reader(&reply);
+        let shown = reader.text();
+        let faces: Vec<_> = (0..reader.count())
+            .map(|_| {
+                let (start, end, family, size, weight) = (reader.count(), reader.count(), reader.text(), reader.number(), reader.number());
+                assert!(!family.is_empty() && weight == 400.);
+                (start..end, size, u32::from_le_bytes(reader.take(4).try_into().unwrap()) & 7)
+            })
+            .collect();
+        let links: Vec<_> = (0..reader.count()).map(|_| (reader.count()..reader.count(), reader.text())).collect();
+        (shown, faces, links)
+    };
+    let (shown, faces, links) = asked(0);
+    assert_eq!(shown, "éone twox");
+    assert_eq!(faces, [(0..2, 20., 0), (2..6, 13., 0), (6..9, 13., 1), (9..10, 13., 6)]);
+    assert_eq!(links, [(2..9, "a".to_owned())]);
+    let (shown, _, links) = asked(1);
+    assert_eq!((shown.as_str(), links), ("see one", vec![(4..7, "https://a.b".to_owned())]));
+    assert_eq!(asked_texts(), 0);
+}
+
+#[test]
+fn a_page_measures_a_text_at_another_width() {
+    let _guard = exclusive();
+    let (page, [_, _, width, _]) = words_page(r#"Text("one two three four").font(size: 15)"#);
+    let way = way_to(&page, loom_render::Kind::Text, 0);
+    let asked = |room: Option<f64>| {
+        let reply = observed(&page, &[text("textRuler"), way.clone(), room.map_or(vec![0], num)]).unwrap();
+        let mut reader = Reader(&reply);
+        let (family, size, weight) = (reader.text(), reader.number(), reader.number());
+        assert!(!family.is_empty());
+        (size, weight, reader.number(), reader.count())
+    };
+    let (size, weight, whole, lines) = asked(None);
+    assert_eq!((size, weight, lines), (15., 400., 0));
+    assert!((whole.ceil() - width).abs() <= 1., "{whole} {width}");
+    assert_eq!([width + 1., width * 0.6, width * 0.3].map(|room| asked(Some(room)).3), [1, 2, 4]);
+    assert_eq!([f64::NAN, -1.].map(|room| asked(Some(room)).3), [asked(Some(0.)).3; 2]);
+    assert!(observed(&page, &[text("textRuler"), way.clone(), text("bad")]).is_none());
+    let page = opened(r#"VStack { Text("") }"#, vec![0]);
+    let reply = observed(&page, &[text("textRuler"), way_to(&page, loom_render::Kind::Text, 0), num(80.)]).unwrap();
+    assert_eq!(reply[reply.len() - 4..], [0; 4]);
+}
+
+#[test]
+fn hidden_words_show_neither_their_letters_nor_their_background() {
+    let _guard = exclusive();
+    let shown = |spoiler: &str| {
+        let words = format!(r##"Text {{ Span("Code "); Span("1234").color("#ff0000").background("#ff0000"){spoiler} }}"##);
+        let mut page = Page::open(&format!(r##"VStack {{ {words} }}.frame(width: 100, height: 40).background("#ffffff")"##), [100., 40.]);
+        page.flags = SHARP;
+        pixels(&play(page, Vec::new()).1).pixels().filter(|pixel| pixel.0[0] > 200 && pixel.0[1] < 60).count()
+    };
+    assert!(shown("") > 100);
+    assert_eq!(shown(".spoiler()"), 0);
+}
+
+#[test]
+fn a_page_measures_a_text_as_it_shows_it() {
+    let _guard = exclusive();
+    let shown = [
+        r#"Text("[x](https://example.org/long)").markdown()"#,
+        r#"Text(spans: [["text": "WW", "size": 40], ["text": "w"]])"#,
+        r#"Text("wide letters").kerning(3)"#,
+        r#"Text { Span("x").image("photo"); Span(" beside") }"#,
+        r#"Text("after an indent").firstLineIndent(30)"#,
+        r#"Text(spans: [["text": "quoted", "quote": ["space": 10]]])"#,
+    ];
+    let limited = r#"Text("one two three four five").lineLimit(1).truncation(.middle).frame(width: 60)
+        Text("one two three four five")"#;
+    let (page, _) = words_page(&format!("{}\n{limited}", shown.join("\n")));
+    let ruler = |index, room| {
+        let reply = observed(&page, &[text("textRuler"), way_to(&page, loom_render::Kind::Text, index), num(room)]).unwrap();
+        let mut reader = Reader(&reply);
+        (reader.text(), reader.number(), reader.number(), reader.number(), reader.count())
+    };
+    let frames = places(&page);
+    for (index, source) in shown.iter().enumerate() {
+        let (.., width, lines) = ruler(index, frames[index][2]);
+        assert_eq!((width, lines), (frames[index][2], 1), "{source}");
+    }
+    assert!(frames[0][2] < 40. && frames[1][2] > 40.);
+    assert_eq!(ruler(0, 40.).4, 1);
+    assert_eq!(ruler(6, 60.), ruler(7, 60.));
+    assert!(ruler(6, 60.).4 > 1);
+    assert_eq!(ruler(6, 60.).3, frames[7][2]);
+}
+
+#[test]
+fn a_page_measures_a_background_in_its_own_colors() {
+    let _guard = exclusive();
+    let mut page = opened(r#"VStack { Text { Span("word").background("card") } Text { Span("word").background("hollow") } Text("word") }"#, vec![0]);
+    let colors = [("card", [1., 0., 0., 1.]), ("hollow", [0.; 4])].map(|(name, color)| (name, list(&color.map(num))));
+    page.request(&[text("theme"), record(&colors), vec![0]]);
+    page.frame(1.);
+    let [filled, hollow, plain] = [0, 1, 2].map(|index| {
+        let reply = observed(&page, &[text("textRuler"), way_to(&page, loom_render::Kind::Text, index), vec![0]]).unwrap();
+        let mut reader = Reader(&reply);
+        reader.text();
+        [reader.number(), reader.number(), reader.number()][2]
+    });
+    assert!(plain > 20.);
+    assert_eq!((filled, hollow), (plain + 4., plain));
+}
+
+#[test]
+fn a_protected_text_tells_neither_its_fonts_nor_its_width() {
+    let _guard = exclusive();
+    let told = |page: &Page| {
+        let way = way_to(page, loom_render::Kind::Text, 0);
+        [vec![text("textStyles"), way.clone()], vec![text("textRuler"), way, num(40.)]].map(|request| observed(page, &request).is_some())
+    };
+    let words = [r#"Text("PIN 491731")"#, r#"Text("PIN **491731**").markdown()"#];
+    let guards = [(".preventsCapture()", ""), ("", ".preventsCapture()"), (".secure()", ""), ("", ".secure()")];
+    for (at, (own, around)) in guards.into_iter().enumerate() {
+        for words in words {
+            let page = opened(&format!("VStack {{ {words}{own} }}{around}"), vec![0]);
+            assert_eq!(told(&page), [false; 2], "{words} {own} {around}");
+            if at < 2 {
+                engine::assert_private("491731");
+            }
+        }
+    }
+    assert_eq!(told(&opened(r#"VStack { Text("").secretText("pin") }"#, vec![0])), [false; 2]);
+    for words in words {
+        let page = opened(&format!("VStack {{ {words} }}"), vec![0]);
+        assert_eq!(told(&page), [true; 2], "{words}");
+        let label = loom_bridge::with_page_snapshot(page.id, |s| {
+            s.session.instances().iter().find(|item| item.kind == loom_render::Kind::Text as u8).unwrap().identity.0
+        });
+        let guard = [b"LPS1LPI1".to_vec(), list(&[text("protectFromCapture"), int(label.unwrap() as i64), flag(true)])].concat();
+        assert_eq!(read(loom_bridge::loom_page_advance(page.id, guard.as_ptr(), guard.len())), [1]);
+        assert_eq!(told(&page), [false; 2], "{words}");
+    }
+}
+
+#[test]
+fn a_text_the_app_does_not_know_yet_is_laid_by_the_page() {
+    let _guard = exclusive();
+    let page = opened_by(silent, r#"HStack(alignment: .firstBaseline) { Text(spans: [["text": "Reply", "link": "a", "host": "hint"]]) Text(spans: [["text": "Reply", "link": "a"]]) }"#, vec![0]);
+    let [[_, top, width, height], plain] = places(&page)[..] else { panic!() };
+    assert!(asked_texts() > 0 && width > 20. && height > 10.);
+    assert_eq!([top, width, height], plain[1..]);
+    let told = |index| {
+        let way = way_to(&page, loom_render::Kind::Text, index);
+        [vec![text("textStyles"), way.clone()], vec![text("textRuler"), way, num(40.)]].map(|request| observed(&page, &request).unwrap())
+    };
+    assert_eq!(told(0), told(1));
+}
+
 fn host_letters(shown: &str, rows: &[&[(i64, i64, f64, f64, bool)]]) -> Vec<u8> {
     let rows: Vec<_> = rows.iter().enumerate().map(|(index, row)| {
         let letters: Vec<_> = row.iter().map(|&(from, to, left, right, turned)| list(&[int(from), int(to), num(left), num(right), flag(turned)])).collect();
@@ -1476,3 +1679,26 @@ fn looking_up_a_never_link_keeps_the_selection_in_another_text() {
 
 #[path = "hosted_indent_tests.rs"]
 mod indent_tests;
+
+static BASELINE: Mutex<Option<f64>> = Mutex::new(None);
+
+extern "C" fn late(_: u64, kind: u32, request: u64, _: usize) {
+    if let (10, Some(baseline)) = (kind, *BASELINE.lock().unwrap()) {
+        let packet = [b"LPI1".to_vec(), list(&[num(0.), num(baseline)])].concat();
+        assert!(loom_bridge::loom_page_answer(request, packet.as_ptr(), packet.len()));
+    }
+}
+
+#[test]
+fn a_baseline_that_the_app_gives_late_replaces_the_one_of_the_page() {
+    let _guard = exclusive();
+    *BASELINE.lock().unwrap() = None;
+    let mut page = opened_by(late, r#"HStack(alignment: .firstBaseline) { Text(spans: [["text": "Reply", "host": "hint", "gen": 1]]).frame(width: 30) Text("Reply") }"#, vec![0]);
+    let before = places(&page)[1][1];
+    *BASELINE.lock().unwrap() = Some(40.);
+    let ready = list(&[text("hint"), int(1), int(0), num(60.), num(50.), vec![0], int(1), list(&[])]);
+    observed(&page, &[text("hostTextLayouts"), list(&[ready])]).unwrap();
+    page.frame(1.);
+    let after = places(&page)[1][1];
+    assert!(after > before + 10., "{before} {after}");
+}

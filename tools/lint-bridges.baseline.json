@@ -134,7 +134,6 @@
     "loom_stack_unlock",
     "loom_style_kind_flags",
     "loom_text_image_place",
-    "loom_text_lay",
     "loom_text_link_batch",
     "loom_text_morph_edit",
     "loom_text_morph_tracks",

@@ -14,7 +14,6 @@ extension Screen {
 }
 
 final class SecretTextTests: DesktopTextTestCase {
-    private var retained = Set<String>()
     override var size: CGSize { CGSize(width: 400, height: 200) }
 
     private func open(_ source: String = """
@@ -23,22 +22,12 @@ final class SecretTextTests: DesktopTextTestCase {
         Text("plain").id("plain")
     }
     """) throws -> Screen {
-        let screen = try super.open(source)
-        #if LOOM_CAPTURE
-        screen.type.shaper.onRetainedParagraph = { [weak self] in self?.retained.insert($0) }
-        #endif
-        return screen
+        try super.open(source)
     }
 
     private func hostValue(_ screen: Screen, _ id: String) throws -> String {
         let e = try element(screen, id)
-        return e.style.secretText.isEmpty ? screen.type.content(e).spans.map(\.text).joined() : screen.type.secret(e.style)
-    }
-
-    private func holds(_ screen: Screen, _ text: String) -> Bool {
-        let type = screen.type
-        return (Array(type.blocks.keys) + type.layouts.keys).contains { $0.spans.contains { $0.text == text } }
-            || retained.contains(text)
+        return e.style.secretText.isEmpty ? screen.text(of: e) ?? "" : screen.type.secret(e.style)
     }
 
     private func set(_ screen: Screen, _ text: String?, at time: Double = 0) {
@@ -144,11 +133,6 @@ final class SecretTextTests: DesktopTextTestCase {
         XCTAssertNil(try element(screen, "word").textLayout)
         let block = try XCTUnwrap(screen.privateBlocks.first)
         XCTAssertTrue(isKept(block))
-        let plain = try element(screen, "plain")
-        XCTAssertFalse(screen.type.isOutdated(plain))
-        _ = screen.type.placed(plain)
-        XCTAssertFalse(holds(screen, "abandon"))
-        XCTAssertTrue(holds(screen, "plain"))
         set(screen, nil)
         XCTAssertFalse(isKept(block))
     }
@@ -158,8 +142,10 @@ final class SecretTextTests: DesktopTextTestCase {
         set(screen, "1234")
         set(screen, "1734", at: 1)
         screen.frame(size, scale: 1, time: 1.05)
-        XCTAssertFalse(holds(screen, "7"))
-        XCTAssertFalse(holds(screen, "1734"))
+        let blocks = screen.privateBlocks
+        XCTAssertTrue(!blocks.isEmpty && blocks.allSatisfy(isKept))
+        set(screen, nil, at: 2)
+        XCTAssertFalse(blocks.contains(where: isKept))
     }
 
     func testTheRollingDigitsOfACounterStayUntilTheFrameIsDrawn() throws {

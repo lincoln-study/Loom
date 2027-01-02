@@ -77,7 +77,7 @@ final class PrimarySelectionTests: DesktopTextTestCase {
 
     func testAMouseSelectionInTextIsOffered() throws {
         let screen = try open()
-        let end = try XCTUnwrap(screen.type.placed(element(screen, "text")).rects(0..<10).first).maxX
+        let end = try XCTUnwrap(screen.letters(element(screen, "text"), 0..<10).first).maxX
         press(screen, CGPoint(x: 3, y: 20))
         XCTAssertEqual(offered, [])
         press(screen, CGPoint(x: 3, y: 20), clicks: 2)
@@ -92,7 +92,7 @@ final class PrimarySelectionTests: DesktopTextTestCase {
 
     func testDraggingBackToThePressOffersOnlyWhatIsStillSelected() throws {
         let screen = try open()
-        let first = try XCTUnwrap(screen.type.placed(element(screen, "text")).rects(0..<1).first)
+        let first = try XCTUnwrap(screen.letters(element(screen, "text"), 0..<1).first)
         let start = CGPoint(x: first.midX - 0.75, y: first.midY), near = CGPoint(x: first.midX + 0.75, y: first.midY)
         for clicks in 1...2 {
             screen.down(start, button: 0, clicks: clicks, modifiers: 0)

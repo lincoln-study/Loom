@@ -479,6 +479,21 @@ final class RustHostedPage: ElementBodies, HostTextCache {
         return found
     }
 
+    func textStyles(_ e: Element) -> (text: String, faces: [(range: Range<Int>, face: Face, flags: UInt64)], links: [(range: Range<Int>, target: String)])? {
+        guard let way = path(e), var reply = observe([.string("textStyles"), .list(way)]), let text = reply.text(),
+              let faces = reply.items({ item in item.offsets().flatMap { range in item.face().flatMap { face in
+                  item.integer(4).map { (range, Face(family: face.family, size: face.size, weight: face.weight, tabular: $0 & 8 != 0), $0) }
+              } } }),
+              let links = reply.items({ item in item.offsets().flatMap { range in item.text().map { (range, $0) } } }) else { return nil }
+        return (text, faces, links)
+    }
+
+    func ruler(_ e: Element, _ width: CGFloat?) -> (face: Face, width: CGFloat, lines: Int)? {
+        guard let way = path(e), var reply = observe([.string("textRuler"), .list(way), width.map { .double(Double($0)) } ?? .null]),
+              let face = reply.face(), let full = reply.double(), let lines = reply.count() else { return nil }
+        return (face, CGFloat(full), lines)
+    }
+
     var selectedText: String? { var reply = observe([.string("selectionCopy")]); return reply?.text() }
 
     func selection(_ e: Element, _ ask: [Value] = []) -> (text: TextSelection, isCovered: Bool)? {
@@ -914,5 +929,17 @@ extension Screen {
         if velocity != .zero { events.append([.int(22), .double(Double(velocity.x)), .double(Double(velocity.y))]) }
         events.append(wheel)
         return inputRustPage(at: p, events: events)
+    }
+}
+
+private extension LoomRustReader {
+    mutating func offsets() -> Range<Int>? {
+        guard let start = count(), let end = count(), start <= end else { return nil }
+        return start..<end
+    }
+
+    mutating func face() -> Face? {
+        guard let family = text(), let size = double(), let weight = double() else { return nil }
+        return Face(family: family, size: size, weight: weight)
     }
 }

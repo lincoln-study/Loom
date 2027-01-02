@@ -384,13 +384,9 @@ extension Screen: LoomViewSurface, DocumentEventHost {
     public func textStyles(of element: Element) -> [LoomSurfaceTextStyle] {
         guard element.kind == .text else { return [] }
         if let hosted = hostingView?.hostText(element.style.spans) { return hosted.layout.textStyles }
-        let placed = type.placed(element), content = placed.content, text = placed.text
-        var end = 0
-        return content.spans.map { span in
-            defer { end += span.text.utf16.count }
-            return LoomSurfaceTextStyle(NSRange(location: end, length: span.text.utf16.count), font: span.face.font(italic: span.flags & 1 != 0),
-                                        underline: span.flags & 2 != 0, strikethrough: span.flags & 4 != 0 || span.legacyStrike)
-        } + content.marks.compactMap { mark in mark.link.map { LoomSurfaceTextStyle(text.units(mark.start..<mark.end), link: $0) } }
+        guard let (text, faces, links) = hostedPage?.textStyles(element) else { return [] }
+        return faces.map { LoomSurfaceTextStyle(text.units($0.range), font: $0.face.font(italic: $0.flags & 1 != 0), underline: $0.flags & 2 != 0, strikethrough: $0.flags & 4 != 0) }
+            + links.map { LoomSurfaceTextStyle(text.units($0.range), link: $0.target) }
     }
 
     public func textAction(at point: CGPoint) -> (id: String, payload: Value, frame: CGRect, cursor: String)? {

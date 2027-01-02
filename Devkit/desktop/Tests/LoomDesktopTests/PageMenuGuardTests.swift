@@ -125,8 +125,7 @@ final class PageMenuGuardTests: ScreenTestCase {
         set(screen)
         draw(screen)
         let e = try element(screen, "text")
-        let rect = try XCTUnwrap(screen.type.placed(e).rects(0..<4).first)
-        screen.click(screen.window(e).apply(CGPoint(x: rect.midX, y: rect.midY)), button: 1)
+        screen.click(screen.window(e).apply(CGPoint(x: 10, y: e.frame.height / 2)), button: 1)
         draw(screen)
         XCTAssertNil(screen.openMenu, line: line)
     }

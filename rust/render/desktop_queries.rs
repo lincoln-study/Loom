@@ -27,6 +27,8 @@ pub(crate) fn answer_pages() {
         letters: super::desktop_measure::page_letters,
         shown: super::desktop_measure::page_shown,
         point: super::desktop_measure::page_point,
+        styles: super::desktop_measure::page_styles,
+        ruler: super::desktop_measure::page_ruler,
         press: super::desktop_measure::page_press,
         links: super::desktop_measure::page_links,
         field: super::desktop_measure::page_field,

@@ -138,8 +138,8 @@ extension LoomElementInspector {
     init(_ view: any LoomPageView, _ runtime: LoomRustSession) {
         self.init(runtime: runtime, bounds: view.bounds, drawnFrameInRoot: \.frame, isInteractive: { $0.isInteractive(nativeKinds: []) },
                   inspectionColor: { view.theme.color($0, default: "text").converted(to: LoomRasterSpace.sRGB, intent: .defaultIntent, options: nil)?.components },
-                  inspectionText: { style, width in
-            let font = view.theme.font(style.font)
+                  inspectionText: { element, width in
+            let style = element.style.snapshot, font = view.theme.font(style.font)
             func shape(_ width: CGFloat) -> LoomTextMeasure.Shaped? { LoomTextMeasure.shape(style.text, font: font, kern: style.kerning, maxWidth: width, lineLimit: nil) }
             guard let full = shape(1_000_000) else { return ("\(font.fontName) \(font.pointSize)", nil, 0) }
             return ("\(font.fontName) \(font.pointSize)", full.width, width.flatMap(shape)?.lines.count ?? 0)

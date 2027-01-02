@@ -28,35 +28,20 @@ final class HostTests: ScreenTestCase {
         XCTAssertEqual(events, ["tap false", LoomSystem.current == .mac ? "menu" : "tap true", "menu"])
     }
 
-    func testThemeSwitchReusesPlainTextLayoutAndPreservesSpanColors() throws {
-        let runtime = LoomTestPage(document: try LoomCompiler.compile("""
-        VStack {
-            Text("Hello 👋").id("plain")
-            Text(spans: [["text": "one", "color": "red"], ["text": "two"]]).id("rich")
-        }.font(size: 16).lineHeight(1.25).color(.accent)
-        """))
-        var plain: Element?, rich: Element?
-        runtime.root.forEachDescendant {
-            if $0.style.id == "plain" { plain = $0 }
-            if $0.style.id == "rich" { rich = $0 }
-        }
-        let label = try XCTUnwrap(plain), formatted = try XCTUnwrap(rich)
-        let type = try Typesetter(palette: Palette(file: nil, name: "Day"), images: Images(icons: nil, media: nil))
-        let day = type.content(label)
-        let block = type.block(label, content: day, width: 120)
-        XCTAssertEqual(day.tint, type.palette.colors["accent"])
-        XCTAssertEqual(block.height, 20)
-
-        type.palette = try Palette(file: nil, name: "Night")
-        let night = type.content(label)
-        XCTAssertEqual(night.tint, type.palette.colors["accent"])
-        XCTAssertNotEqual(night.tint, day.tint)
-        XCTAssertTrue(block === type.block(label, content: night, width: 120))
-        XCTAssertFalse(block === type.block(label, content: night, width: 60))
-        let runs = type.content(formatted)
-        XCTAssertNil(runs.tint)
-        XCTAssertEqual(runs.spans.map(\.ink), [try XCTUnwrap(type.palette.colors["red"]), try XCTUnwrap(night.tint)])
-        XCTAssertEqual(runs.lineHeight, 20)
+    func testAThemeChangeKeepsTheFramesOfTextsAndTheColorOfASpan() throws {
+        let screen = try open("""
+        VStack(alignment: .leading) {
+            Text("MMM").id("plain")
+            Text(spans: [["text": "MMM", "color": "red"], ["text": "MMM"]]).id("rich")
+        }.font(size: 32, weight: .heavy).lineHeight(1.25).color(.accent)
+        """)
+        let day = screen.type.palette, texts = try ["plain", "rich"].map { try element(screen, $0) }, frames = texts.map(\.frame)
+        XCTAssertEqual(frames.map(\.height), [40, 40])
+        screen.wear(try Palette(file: nil, name: "Night"))
+        let picture = try XCTUnwrap(TestPNG.decode(pictureData(screen, ["--scale", "1"]))), colors = ["accent", "red"]
+        XCTAssertEqual(texts.map(\.frame), frames)
+        XCTAssertEqual(try colors.map { try picture.holds(XCTUnwrap(screen.type.palette.colors[$0])) }, [true, true])
+        XCTAssertEqual(try colors.map { try picture.holds(XCTUnwrap(day.colors[$0])) }, [false, false])
     }
 
     func testRichTextRunBoundariesPreserveMarkByteOffsets() throws {
@@ -64,17 +49,13 @@ final class HostTests: ScreenTestCase {
         let spans = Value.list([.record(["text": .string(pieces[0])]),
                                 .record(["text": .string(pieces[1]), "link": .string("target")]),
                                 .record(["text": .string(pieces[2]), "italic": .bool(true)])])
-        let document = try LoomCompiler.compile("state runs = []; VStack { Text(spans: runs) }")
-        let runtime = LoomTestPage(document: document, initialState: ["runs": spans])
-        var label: Element?
-        runtime.root.forEachDescendant { if $0.kind == .text { label = $0 } }
-        let type = try Typesetter(palette: Palette(file: nil, name: "Day"), images: Images(icons: nil, media: nil))
-        let content = type.content(try XCTUnwrap(label))
-        XCTAssertEqual(content.spans.map { Array($0.text.utf8) }, pieces.map { Array($0.utf8) })
-        XCTAssertEqual(content.marks.count, 1)
-        let mark = try XCTUnwrap(content.marks.first)
-        XCTAssertEqual(mark.link, "target")
-        XCTAssertEqual(mark.start..<mark.end, 5..<11)
+        let screen = try open("state runs = []; VStack { Text(spans: runs).id(\"text\") }", ["runs": spans])
+        let styles = try XCTUnwrap(screen.hostedPage?.textStyles(element(screen, "text")))
+        XCTAssertEqual(Array(styles.text.utf8), pieces.flatMap { Array($0.utf8) })
+        XCTAssertEqual(styles.faces.map(\.range), [0..<5, 5..<11, 11..<14])
+        XCTAssertEqual(styles.faces.map { $0.flags & 1 }, [0, 0, 1])
+        XCTAssertEqual(styles.links.map(\.target), ["target"])
+        XCTAssertEqual(styles.links.map(\.range), [5..<11])
     }
 
     func testSourcesFeedTheirState() throws {
@@ -436,16 +417,10 @@ final class HostTests: ScreenTestCase {
         XCTAssertEqual(widths, [23, 22, 60])
     }
 
-    func testAnUnboundedIndentIsRecheckedAtTheWidthLimit() throws {
-        let label = "Text(\" \").firstLineIndent(60)"
-        let screen = try make(label)
-        let engine = LoomHostLayout(measurer: screen.type)
-        for source in [label, "ZStack { \(label) }"] {
-            let runtime = try XCTUnwrap(LoomHeadlessPage.open(document: LoomCompiler.compile(source), trust: .untrusted))
-            let natural = engine.measurePage(runtime, CGSize(width: CGFloat.infinity, height: 100))
-            let constrained = engine.measurePage(runtime, CGSize(width: natural.width, height: 100))
-            XCTAssertEqual(natural.width, 60, source)
-            XCTAssertEqual(constrained.width, 59, source)
+    func testAnIndentIsRecheckedAtTheWidthLimit() throws {
+        for (room, width) in [(200, 60), (60, 59)] {
+            let screen = try open("ZStack { Text(\" \").firstLineIndent(60).id(\"text\") }", size: CGSize(width: room, height: 100))
+            XCTAssertEqual(try element(screen, "text").frame.width, CGFloat(width), "\(room)")
         }
     }
 

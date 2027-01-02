@@ -507,6 +507,12 @@ pub(super) fn answer(id: u64, live: &mut LivePage, request: &[Input<'_>], reason
     if let [Input::Text("textAt"), way, x, y] = request {
         return live.text_at(*way, *x, *y);
     }
+    if let [Input::Text("textStyles"), way] = request {
+        return live.text_styles(*way);
+    }
+    if let [Input::Text("textRuler"), way, width] = request {
+        return live.text_ruler(*way, *width);
+    }
     if let [Input::Text("textMenu"), args @ .., way @ Input::List(_)] = request {
         return live.menu_on(*way, args);
     }

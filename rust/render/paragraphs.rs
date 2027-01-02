@@ -498,14 +498,6 @@ fn append(result: &mut Vec<Cluster>, line: &[Cluster], offset: u32) {
 
 use safer_ffi::prelude::*;
 
-#[derive_ReprC]
-#[repr(C)]
-#[derive(Default)]
-pub struct LoomParagraphResult {
-    pub width: f64,
-    pub retained: bool,
-}
-
 fn plain(text: &str) -> std::borrow::Cow<'_, str> {
     if text.contains('\0') { text.replace('\0', " ").into() } else { text.into() }
 }
@@ -607,7 +599,7 @@ pub fn loom_paragraphs_shape(
     flags: u32,
     kern: f32,
     tags: char_p::Ref<'_>,
-) -> LoomParagraphResult {
+) -> f64 {
     let clusters = shaped(
         source.to_str(),
         Face {
@@ -620,13 +612,7 @@ pub fn loom_paragraphs_shape(
         kern,
         tags.to_str(),
     );
-    LoomParagraphResult {
-        width: clusters
-            .iter()
-            .map(|cluster| f64::from(cluster.advance))
-            .sum(),
-        retained: Rc::strong_count(&clusters) > 1,
-    }
+    clusters.iter().map(|cluster| f64::from(cluster.advance)).sum()
 }
 
 #[cfg(all(test, feature = "capture"))]
