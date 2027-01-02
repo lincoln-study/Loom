@@ -1563,7 +1563,7 @@ pub(super) fn receive(id: u64, asked: Asked<'_>) -> super::LoomBridgeAnswer {
             let modifiers = integer(mods)?;
             let mut surface = surface(*settings)?;
             if super::keeps_app_words(*settings) {
-                surface.fields = guard.as_ref()?.surface.fields;
+                super::keep_host_words(&mut surface, guard.as_ref()?.surface);
             }
             let pause = super::loop_pause(*settings)?;
             let rows = list(*inputs)?;

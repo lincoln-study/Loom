@@ -1117,7 +1117,7 @@ pub(super) fn command(id: u64, handle: &PageHandle, asked: program::Asked<'_>) -
                     let keeps_app_words = keeps_app_words(settings);
                     let (insets, rows, pause) = (insets(settings)?, host_rows(settings)?, loop_pause(settings)?);
                     if keeps_app_words {
-                        (surface.indicator, surface.draws_below, surface.fields) = (live.surface.indicator, live.surface.draws_below, live.surface.fields);
+                        keep_host_words(&mut surface, live.surface);
                     }
                     if let Some((colors, backdrop)) = appearance {
                         live.page.validate_render(surface, &scrolls, insets).ok()?;

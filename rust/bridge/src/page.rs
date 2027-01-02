@@ -550,6 +550,12 @@ fn keeps_app_words(value: Input<'_>) -> bool {
     matches!(list(value).and_then(|all| all.get(8)), Some(Input::Bool(true)))
 }
 
+fn keep_host_words(surface: &mut Surface, host: Surface) {
+    (surface.fields, surface.indicator, surface.draws_below, surface.overflows_viewport) = (host.fields, host.indicator, host.draws_below, host.overflows_viewport);
+    (surface.button_feedback, surface.app_pointer, surface.never_key, surface.gives_outlines) = (host.button_feedback, host.app_pointer, host.never_key, host.gives_outlines);
+    (surface.raises_thumbs, surface.hosts_glass, surface.row_keep, surface.resources) = (host.raises_thumbs, host.hosts_glass, host.row_keep, host.resources);
+}
+
 fn insets(value: Input<'_>) -> Option<Option<[f64; 2]>> {
     match list(value)?.get(8..)? {
         &[] => Some(None),
