@@ -1558,6 +1558,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     }
 
     public func leadPage() -> UInt64? {
+        if document.uses(.physics, .game) { _ = setPhysicsBudget() }
         let reason = updateHostedPage(size, scale: scale, time: clock.now)
         (isLed, drawsRustPage) = (reason == nil, reason == nil && permitsRustDisplay)
         if let reason { _ = decline(reason); return nil }
@@ -1596,6 +1597,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         let resumingFrames = !shown
         (size, shown) = (room, true)
         follow(scale: scale)
+        if document.uses(.physics, .game) { _ = setPhysicsBudget() }
         clock.advance(to: time, resumingFrames: resumingFrames, with: top.clock, holdsTimers: clockHoldsTimers)
         if top === self { flights?.step(at: time, in: self) }
         followFlights(of: top)
@@ -1638,11 +1640,18 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         }
     }
 
+    private func tellAnnouncements() -> UInt8 {
+        let said = RenderWindows.current.announcements.nodes(at: clock.now, on: self).nodes
+        for node in said { node.send(marked: Access.hostRow) }
+        return UInt8(said.count)
+    }
+
     private func answerWindow(_ question: [UInt8]) -> [UInt8]? {
         if question.first == 1 || question.first == 2 { answerReader(question) }
         if question == [3] { return Array((inputCaptureHint ?? "Press Esc to exit").utf8) }
         if question == [9] { hostingView?.userScrolled() }
         if question == [10] { letGoOfPictures() }
+        if question == [11] { return [tellAnnouncements()] }
         if question.first == 6 || question.first == 7 { return located?(question) }
         if question.first == 8, question.count > 17 {
             func number(_ at: Int) -> Double { Double(bitPattern: Self.whole(question[at ..< at + 8])) }
@@ -1680,6 +1689,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         }
         for gone in nested.values where !seated.values.contains(where: { $0 === gone }) { (gone.drawsRustPage, gone.wantedFocus) = (false, nil) }
         (nestedBefore, nested, slotRows) = ([:], seated, slotRows.filter { seated[$0.key] != nil })
+        if parent == nil, !loom_access_active() { _ = describe(at: clock.now) }
         func bytes(_ number: some FixedWidthInteger) -> [UInt8] { stride(from: 0, to: number.bitWidth, by: 8).map { UInt8(truncatingIfNeeded: number >> $0) } }
         func text(_ text: String) -> [UInt8] { bytes(UInt32(text.utf8.count)) + Array(text.utf8) }
         func numbers(_ numbers: Double...) -> [UInt8] { numbers.flatMap { bytes($0.bitPattern) } }

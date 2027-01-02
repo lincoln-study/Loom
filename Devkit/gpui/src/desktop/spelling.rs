@@ -1,6 +1,6 @@
 use loom_bridge::{Surroundings, SystemChecker};
 use safer_ffi::prelude::*;
-use std::sync::Arc;
+use std::sync::{Arc, atomic::{AtomicU64, Ordering::Relaxed}};
 
 #[cfg(target_os = "windows")]
 mod windows_checker {
@@ -64,9 +64,17 @@ fn system() -> Option<Arc<dyn SystemChecker>> {
     None
 }
 
+static HOSTED: AtomicU64 = AtomicU64::new(0);
+
 #[ffi_export]
 pub fn loom_host_speller() -> u64 {
-    loom_bridge::open_speller(system())
+    let speller = loom_bridge::open_speller(system());
+    HOSTED.store(speller, Relaxed);
+    speller
+}
+
+pub(super) fn window_speller() -> u64 {
+    loom_bridge::share_speller(HOSTED.load(Relaxed)).unwrap_or_else(|| loom_bridge::open_speller(system()))
 }
 
 pub fn spell(text: &str, verbose: bool) -> i32 {

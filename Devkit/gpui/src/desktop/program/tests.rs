@@ -2535,3 +2535,101 @@ fn only_an_app_document_turns_full_screen() {
 mod keys;
 mod rules;
 mod switch_rules;
+
+const SPELLS: &str = r#"
+    state text = ""
+    TextField("In", text: $text).lineLimit(3).frame(width: 90, height: 60)
+"#;
+
+#[test]
+fn the_words_typed_into_an_inner_page_are_checked() {
+    let heard = Heard::default();
+    let mut inside = None;
+    let checked = Cell::new(false);
+    film(r#"Media("one").frame(width: 100, height: 100)"#, [100., 100.], |index, page| {
+        match index {
+            0 => {
+                super::system::open_speller();
+                inside = Some(put_inside(page, "one", SPELLS, &heard, "one"));
+            }
+            1 => click(page, 20., 40.),
+            2 => page.type_character("a"),
+            3 => {
+                let inner = inside.as_ref().unwrap();
+                let field = loom_bridge::with_page(inner.0.id, |page| page.focused_identity()).flatten().unwrap();
+                let name = "spelling";
+                let packet = [&b"LPI1\x06\x02\0\0\0\x05"[..], &(name.len() as u32).to_le_bytes(), name.as_bytes(), &[3], &field.0.to_le_bytes()].concat();
+                let answer = loom_bridge::loom_page_observe(inner.0.id, packet.as_ptr(), packet.len());
+                checked.set(answer.state == 0);
+                loom_bridge::loom_bridge_free(answer.id);
+            }
+            _ => return false,
+        }
+        true
+    });
+    super::system::forget();
+    assert!(checked.get());
+}
+
+#[test]
+fn a_word_ignored_through_the_speller_of_the_host_is_ignored_by_the_window() {
+    let host = super::super::spelling::loom_host_speller();
+    let word: Vec<u16> = "zzqqx".encode_utf16().collect();
+    let mut heard = 0;
+    film(SPELLS, [100., 100.], |index, page| {
+        match index {
+            0 => super::system::open_speller(),
+            1 => click(page, 20., 30.),
+            2 => _ = loom_bridge::accept_word(host, &word, false),
+            3 => page.type_character("a"),
+            4 => heard = super::system::heard_words(),
+            _ => return false,
+        }
+        true
+    });
+    super::system::forget();
+    loom_bridge::loom_bridge_free(host);
+    assert_eq!(heard, 1);
+}
+
+#[test]
+fn a_held_row_of_a_page_and_of_an_inner_page_hears_its_long_press() {
+    const ROWS: &str = r#"VStack(spacing: 0) { for row in ["a", "b"] key row { Rect().frame(width: 100, height: 40).id(row).onLongPress { emit("hold") } }.onMove { emit("move", from, to) } }.frame(width: 100, height: 100, alignment: .top)"#;
+    let (root, _) = film(ROWS, [100., 100.], |index, page| {
+        match index {
+            0 => hold(page, 50., 20.),
+            1..=3 => page.wait(0.3),
+            _ => return false,
+        }
+        true
+    });
+    let heard = Heard::default();
+    film(r#"Media("inner").frame(width: 100, height: 100)"#, [100., 100.], |index, page| {
+        match index {
+            0 => _ = put_inside(page, "inner", ROWS, &heard, "inner"),
+            1 => hold(page, 50., 20.),
+            2..=4 => page.wait(0.3),
+            _ => return false,
+        }
+        true
+    });
+    assert_eq!(root, ["hold"]);
+    assert_eq!(heard.take(), ["inner hold"]);
+}
+
+#[test]
+fn an_inner_page_that_leaves_under_the_pointer_hears_that_the_pointer_left() {
+    let heard = Heard::default();
+    film(r#"state shown = true
+    VStack(spacing: 0) { if shown { Media("inner").frame(width: 100, height: 100) } }.frame(width: 100, height: 100)"#, [100., 100.], |index, page| {
+        match index {
+            0 => _ = put_inside(page, "inner", r#"Rect().fillWidth().fillHeight().onHover { emit("over", hovering) }"#, &heard, "inner"),
+            1 => mouse_at(page, 50., 50., false),
+            2 => _ = page.set("shown", Input::Bool(false)),
+            3 | 4 => page.wait(0.3),
+            _ => return false,
+        }
+        true
+    });
+    assert_eq!(heard.take(), ["inner over Bool(true)", "inner over Bool(false)"]);
+}
