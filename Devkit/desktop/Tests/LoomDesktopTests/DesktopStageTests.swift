@@ -7822,6 +7822,35 @@ final class DesktopStageTests: LayerWindowTestCase {
         }
     }
 
+    func testAPressedButtonOfALedWindowReadsTwoSecretFields() throws {
+        for isBound in [true, false] {
+            try openWindow("Loom", with: LoomHostView(frame: CGRect(x: 0, y: 200, width: 20, height: 20)))
+            sendLed { }
+            let page = LoomView(document: try LoomCompiler.compile("""
+            VStack(alignment: .leading, spacing: 0) {
+                TextField("New").secure().secretField("password").id("new").frame(width: 200, height: 10)
+                TextField("Again").secure().secretField("again").id("again").frame(width: 200, height: 10)
+                Button("Done") { emit("done") }.frame(width: 200, height: 20)
+            }
+            """), context: context(.standard), frame: CGRect(x: 0, y: 0, width: 200, height: 40), trust: .app)
+            let fields = ["password", "again"]
+            if isBound { for name in fields { page.bindSecretField(name, LoomSecretField()) } }
+            window.root.addSubview(page)
+            let seat = try XCTUnwrap(page.surface as? Screen)
+            var read: [[String]] = []
+            page.onEmit = { [weak page] _, _ in read.append(fields.map { page?.secretField($0).text ?? "" }) }
+            ledSteps([
+                { XCTAssertTrue(seat.focus(on: "new")) },
+                { self.typeLed("abc") },
+                { XCTAssertTrue(seat.focus(on: "again")) },
+                { self.typeLed("abcd") },
+                { for kind: UInt32 in 0...2 { loom_host_send_mouse(kind, 100, 30, false, 1) } },
+                { XCTAssertTrue(fields.allSatisfy { page.secretField($0).isAttached }) },
+            ])
+            XCTAssertTrue(read == [["abc", "abcd"]], "bound \(isBound) \(read.map { $0.map(\.count) })")
+        }
+    }
+
     func testASecretOfAClosedPageOfALedWindowIsGone() throws {
         let secret = LoomSecretField()
         weak var closed: Screen?
