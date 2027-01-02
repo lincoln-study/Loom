@@ -1557,7 +1557,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     }
 
     public func leadPage() -> UInt64? {
-        let reason = updateHostedPage(size, scale: scale, time: clock.now)
+        _ = document.uses(.physics, .game) && setPhysicsBudget(); let reason = updateHostedPage(size, scale: scale, time: clock.now)
         (isLed, drawsRustPage) = (reason == nil, reason == nil && permitsRustDisplay)
         if let reason { _ = decline(reason); return nil }
         _ = stirHostedPage()
@@ -1592,7 +1592,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     private func enter(_ room: CGSize, scale: Double, time: Double) {
         let resumingFrames = !shown
         (size, shown) = (room, true)
-        follow(scale: scale)
+        follow(scale: scale); _ = document.uses(.physics, .game) && setPhysicsBudget()
         clock.advance(to: time, resumingFrames: resumingFrames, with: top.clock, holdsTimers: clockHoldsTimers)
         if top === self { flights?.step(at: time, in: self) }
         followFlights(of: top)
