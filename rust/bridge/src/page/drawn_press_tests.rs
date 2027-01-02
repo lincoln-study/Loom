@@ -648,6 +648,7 @@ fn switch_page(body: &str) -> (Stage, [f64; 2]) {
         {body}"#));
     stage.size = [200., 100.];
     stage.on_mac = true;
+    super::motion_tests::hosted(stage.id);
     stage.draw(1., &[]);
     let at = stage.instance("switch");
     let frame = stage.page(|live| live.page.scroll_frame(at, None).unwrap().unwrap());
