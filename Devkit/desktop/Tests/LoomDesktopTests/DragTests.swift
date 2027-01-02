@@ -24,4 +24,38 @@ final class DragTests: ScreenTestCase {
         })
         XCTAssertEqual(events, ["drag 20 false true", "drag 20 true false", "drag 20 false true", "drag 20 true false"])
     }
+
+    func testAHeldRowOfALedWindowHearsItsLongPress() throws {
+        let screen = try open("""
+        VStack(spacing: 0) {
+            for row in ["a", "b"] key row {
+                Rect().frame(width: 200, height: 40).id(row).onLongPress { emit("hold") }
+            }.onMove(hold: true) { emit("move", from, to) }
+        }
+        """)
+        try lead(screen) { if $0 == 1 { loom_host_send_mouse(1, 100, 20, false, 1) } }
+        XCTAssertEqual(events, ["hold"])
+    }
+
+    func testAPageThatLeftALedWindowHearsThatThePointerIsGone() throws {
+        let window = try open("""
+        state shown = true
+        VStack(spacing: 0) { if shown { Media("screen:child").frame(width: 200, height: 120) } }
+        """)
+        let child = try open("Rect().fillWidth().fillHeight().onHover { emit(\"over\", hovering) }")
+        window.embedded = { $0 == "screen:child" ? child : nil }
+        events = []
+        try lead(window) { step in
+            if step == 2 { loom_host_send_mouse(0, 100, 60, false, 0) }
+            if step == 6 { window.runtime.set("shown", .bool(false)) }
+        }
+        XCTAssertEqual(events, ["over true", "over false"])
+    }
+
+    private func lead(_ screen: Screen, step: @escaping (Int) -> Void) throws {
+        Desktop.screen = screen
+        addTeardownBlock { Desktop.screen = nil }
+        loom_host_open_window(0, "Loom", Float(size.width), Float(size.height), false, false, try XCTUnwrap(screen.leadPage()))
+        _ = try captureData(size, wait: 0.1, frame: { _ in }, step: { step($0); return $0 < 12 })
+    }
 }
