@@ -1643,7 +1643,7 @@ public final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     private func tellAnnouncements() -> UInt8 {
         let said = RenderWindows.current.announcements.nodes(at: clock.now, on: self).nodes
         for node in said { node.send(marked: Access.hostRow) }
-        return UInt8(said.count)
+        return UInt8(clamping: said.count)
     }
 
     private func answerWindow(_ question: [UInt8]) -> [UInt8]? {
