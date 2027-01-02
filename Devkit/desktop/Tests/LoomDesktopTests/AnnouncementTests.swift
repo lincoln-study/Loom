@@ -2,7 +2,7 @@
 @testable import LoomRenderer
 @testable import LoomUI
 import LoomCompiler
-import LoomCore
+@testable import LoomCore
 import XCTest
 
 final class AnnouncementTests: ScreenTestCase {
